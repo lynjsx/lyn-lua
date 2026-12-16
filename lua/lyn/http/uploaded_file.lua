@@ -15,11 +15,21 @@ local IMAGE_SIGNATURES = {
   { mime = "image/webp", magic = "RIFF" },
 }
 
+M.MAX_PARTS = 1000 -- multipart parts per request (H-06)
+
+-- A client file name made safe to show or reuse (H-29): no path, no control characters, no leading dots.
+function M.sanitize_name(raw, fallback)
+  local name = tostring(raw or ""):gsub(".*[/\\]", ""):gsub("[%z\1-\31\127]", ""):gsub("^[%.%s]+", "")
+  name = name:gsub("%s+$", "")
+  if #name > 200 then name = name:sub(1, 200) end
+  if name == "" then name = fallback or "upload.bin" end
+  return name
+end
+
 function M.new(opts)
   opts = opts or {}
   local data = tostring(opts.data or "")
-  local name = tostring(opts.name or "upload.bin"):gsub(".*[/\\]", ""):gsub("[%z\r\n]", "")
-  if name == "" then name = "upload.bin" end
+  local name = M.sanitize_name(opts.name, "upload.bin")
   return setmetatable({
     is_uploaded_file = true,
     name = name,
@@ -56,6 +66,40 @@ end
 function M:extension()
   local ext = fs.extname(self.name)
   return ext:sub(1, 1) == "." and ext:sub(2):lower() or ""
+end
+
+-- Client extensions kept when the content doesn't contradict them: plain data that browsers won't run.
+local TEXT_EXTENSIONS = { txt = true, csv = true, tsv = true, md = true, log = true, json = true }
+local ZIP_EXTENSIONS = { zip = true, docx = true, xlsx = true, pptx = true, odt = true, ods = true, odp = true, epub = true }
+
+local function looks_like_markup(data)
+  local head = data:sub(1, 1024):lower()
+  return head:find("<%s*[%a!?/]") ~= nil
+end
+
+-- The extension to store an upload under, from its content, not its client name or MIME (H-29).
+-- Images, PDF and zip-based documents are sniffed; plain-text names keep .txt/.csv/... unless the bytes look like
+-- markup; anything else (HTML, SVG, XML, scripts, unknown) becomes "bin".
+function M:safe_extension()
+  local img = self:detect_image_mime()
+  if img then
+    return ({ ["image/png"] = "png", ["image/jpeg"] = "jpg", ["image/gif"] = "gif", ["image/webp"] = "webp" })[img]
+  end
+  local data = self.data
+  if data:sub(1, 5) == "%PDF-" then return "pdf" end
+  local ext = self:extension()
+  if data:sub(1, 4) == "PK\3\4" then
+    return ZIP_EXTENSIONS[ext] and ext or "zip"
+  end
+  if TEXT_EXTENSIONS[ext] and not data:find("%z") and not looks_like_markup(data) then
+    return ext
+  end
+  return "bin"
+end
+
+-- A random server-side file name with the content-derived extension.
+function M:safe_filename()
+  return crypto.random_hex(16) .. "." .. self:safe_extension()
 end
 
 function M:is_valid()
@@ -123,8 +167,8 @@ end
 
 function M:store(dir, disk_name, custom_name)
   local Storage = require("lyn.storage.storage")
-  local ext = self:extension()
-  local fname = custom_name or (crypto.random_hex(16) .. (ext ~= "" and ("." .. ext) or ""))
+  local fname = custom_name and M.sanitize_name(custom_name, nil) or self:safe_filename()
+  if fname == "" or fname == nil then fname = self:safe_filename() end
   local rel = (dir and dir ~= "") and (dir:gsub("^/+", ""):gsub("/+$", "") .. "/" .. fname) or fname
   local disk = Storage.disk(disk_name)
   disk:put(rel, self.data, { content_type = self.mime_type })
@@ -146,8 +190,13 @@ function M.parse_multipart(content_type, body)
   local delim = "--" .. boundary
   local pos = 1
   local len = #body
+  local parts = 0
 
   while pos <= len do
+    parts = parts + 1
+    if parts > M.MAX_PARTS then
+      error("Too many multipart parts (max " .. M.MAX_PARTS .. ")", 0)
+    end
     local s, e = body:find(delim, pos, true)
     if not s then break end
     local after = e + 1

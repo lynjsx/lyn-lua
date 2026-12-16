@@ -5,7 +5,7 @@ Full-stack **LuaJIT + JSX** web framework with zero LuaRocks dependencies — a 
 ## Highlights
 
 - **`.lynl` JSX-in-Lua Compiler**: Server-renders HTML on LuaJIT, compiles reactive event handlers & derived state to minimal tree-shaken JavaScript, emits **0 bytes of JS** for static pages, and generates SourceMap v3 VLQ maps.
-- **Zero External Dependencies**: Uses LuaJIT's built-in `ffi` + `bit` for native `libsqlite3`, POSIX filesystem & `flock`, non-blocking HTTP + SSE push dev server, and pure-Lua SHA-256/SHA-1/HMAC-SHA256/PBKDF2/JSON/Base64/RESP2/SigV4/HS256.
+- **Zero External Dependencies**: Uses LuaJIT's built-in `ffi` + `bit` for native `libsqlite3`, POSIX filesystem & `flock`, non-blocking HTTP + SSE push dev server, and pure-Lua SHA-256/SHA-1/HMAC-SHA256/PBKDF2/JSON/Base64/RESP2/SigV4/HS256 (PBKDF2 uses the system's OpenSSL `libcrypto` through the FFI when it is installed, which keeps 600k-iteration password hashing fast).
 - **Lyn Studio (`/_lyn/studio`)**: Dark & light PHP.net-inspired developer dashboard with 7 top tabs, masked `.env`, Routes/Endpoints/RPC Playground, Account Impersonation & Middleware Matrix, Database browser/SQL Runner/Migrations/Queue Monitor, Shareable UI Kit + Online Explorer + CRUD Generator, Request/SQL Profiler, and Diagnostics.
 - **Application Admin Console (`/_lyn/admin`)**: Production-ready auto-discovered admin console with 9 typed renderers (`stats`, `table`, `chart`, `log`, `detail`, `form`, `import` CSV, `action`, `custom`), built-in Login + Localhost Dev Quick Admin Sign-In, Access Control RBAC tabs (Roles, User Groups, Permission Objects, User Inspector), Tab Docs, and fixed 9-guide Documentation dock.
 - **Instant HMR (`GET /_lyn/hmr`)**: Push-first SSE + JSON polling fallback with state-preserving component hot swaps, live CSS reload, and Ignition-style Dev ErrorPage.
@@ -24,9 +24,12 @@ Full-stack **LuaJIT + JSX** web framework with zero LuaRocks dependencies — a 
 ./bin/lynlua check examples/kanban
 ./bin/lynlua list examples/kanban
 
-# Run full Lua test suite with line-coverage verification (>= 98%) and JS browser runtime tests
-luajit tests/coverage.lua
+# Run the Lua test suite and the JS browser runtime tests (what CI runs)
+luajit tests/run.lua
 node tests/test_browser_js_runtime.mjs
+
+# Line-coverage report (slow; gate defaults to 98%, pass --min=0 for a report only)
+luajit tests/coverage.lua
 ```
 
 ## Demo Applications

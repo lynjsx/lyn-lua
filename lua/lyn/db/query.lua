@@ -72,9 +72,16 @@ function M:distinct()
   return q
 end
 
+-- The boolean joining a where clause goes into SQL as-is, so only AND / OR are accepted (H-22).
+local function norm_boolean(b)
+  local up = tostring(b or "AND"):upper()
+  if up ~= "AND" and up ~= "OR" then error("Invalid where boolean (expected AND or OR): " .. tostring(b), 3) end
+  return up
+end
+
 function M:where(col_or_fn, op_or_val, val, boolean)
   local q = clone_query(self)
-  boolean = (boolean or "AND"):upper()
+  boolean = norm_boolean(boolean)
   if boolean == "OR" then q.has_or = true end
 
   if type(col_or_fn) == "function" then
@@ -125,7 +132,7 @@ end
 
 function M:where_in(column, values, boolean, is_not)
   local q = clone_query(self)
-  boolean = (boolean or "AND"):upper()
+  boolean = norm_boolean(boolean)
   if boolean == "OR" then q.has_or = true end
   q.wheres[#q.wheres + 1] = {
     kind = "in",
@@ -143,7 +150,7 @@ end
 
 function M:where_null(column, boolean, is_not)
   local q = clone_query(self)
-  boolean = (boolean or "AND"):upper()
+  boolean = norm_boolean(boolean)
   if boolean == "OR" then q.has_or = true end
   q.wheres[#q.wheres + 1] = {
     kind = "null",

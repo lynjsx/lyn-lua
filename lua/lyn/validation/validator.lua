@@ -254,6 +254,32 @@ local function custom_msg(messages, field, rule_name, default_msg)
   return default_msg
 end
 
+-- Every rule the checker understands (H-23): anything else is a programming error, not a silent pass.
+M.KNOWN_RULES = {}
+for _, r in ipairs({
+  "alpha", "alpha_num", "array", "between", "bool", "boolean", "closure", "confirmed", "date", "different", "email",
+  "exists", "float", "in", "int", "integer", "ip", "max", "min", "not_in", "numeric", "regex", "required", "same",
+  "slug", "string", "unique", "url", "uuid", "nullable", "sometimes",
+}) do M.KNOWN_RULES[r] = true end
+
+local function check_rule_spec(name, param, pattern)
+  if not M.KNOWN_RULES[name] then
+    error("Unknown validation rule '" .. tostring(name) .. "' for field '" .. tostring(pattern) .. "'", 0)
+  end
+  if name == "min" or name == "max" then
+    if not tonumber(param) then
+      error("Validation rule '" .. name .. "' for field '" .. tostring(pattern) .. "' needs a number, got '"
+        .. tostring(param) .. "'", 0)
+    end
+  elseif name == "between" then
+    local parts = str.split(param or "", ",")
+    if not tonumber(parts[1]) or not tonumber(parts[2]) then
+      error("Validation rule 'between' for field '" .. tostring(pattern) .. "' needs two numbers, got '"
+        .. tostring(param) .. "'", 0)
+    end
+  end
+end
+
 function M.check(data, rules, messages)
   data = type(data) == "table" and data or {}
   rules = rules or {}
@@ -278,6 +304,7 @@ function M.check(data, rules, messages)
     local has_numeric_rule = false
     for _, rr in ipairs(raw_rules) do
       local name, param = parse_rule(rr)
+      check_rule_spec(name, param, pattern)
       if name == "nullable" then is_nullable = true
       elseif name == "sometimes" then is_sometimes = true
       elseif name == "required" then is_required = true; parsed[#parsed + 1] = { name, param }

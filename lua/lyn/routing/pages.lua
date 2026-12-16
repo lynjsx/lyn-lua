@@ -55,6 +55,7 @@ function M.render(project, route, route_params, req, opts)
     local ok, body_res = pcall(ComponentRegistry.render, route.component, props)
     if not ok then
       if Page.is_redirect_signal(body_res) then
+        if body_res.external then return Response.redirect_external(body_res.url, body_res.status) end
         return Response.redirect(body_res.url, body_res.status)
       end
       if Page.is_not_found_signal(body_res) then
@@ -74,6 +75,7 @@ function M.render(project, route, route_params, req, opts)
       local lok, lres = pcall(ComponentRegistry.render, layout_fqn, { children = Html.raw(slot_html) })
       if not lok then
         if Page.is_redirect_signal(lres) then
+          if lres.external then return Response.redirect_external(lres.url, lres.status) end
           return Response.redirect(lres.url, lres.status)
         end
         if Page.is_not_found_signal(lres) then
@@ -109,7 +111,7 @@ function M.render(project, route, route_params, req, opts)
     if hot then
       metas[#metas + 1] = '<meta name="lyn-hmr" content="' .. Html.escape(opts.hmr_path or "/_lyn/hmr") .. '">'
     end
-    local csrf = Session.csrf_token()
+    local csrf = Session.peek_csrf_token() -- no new session per cookieless page view (H-11)
     if csrf and csrf ~= "" then
       metas[#metas + 1] = '<meta name="csrf-token" content="' .. Html.escape(csrf) .. '">'
     end

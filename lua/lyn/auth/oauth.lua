@@ -43,13 +43,8 @@ local providers = {}
 local http_sender = nil
 local cookie_secret = nil
 
-local function get_secret()
-  if cookie_secret then return cookie_secret end
-  local k = Env.get("APP_KEY") or Env.get("LYN_APP_KEY")
-  if k and #k >= 16 then return k end
-  cookie_secret = crypto.random_hex(32)
-  return cookie_secret
-end
+local Signing = require("lyn.auth.signing")
+local SESSION_KEY = "_lyn_oauth_state"
 
 local function send_http(method, url, headers, body)
   if http_sender then
@@ -87,24 +82,19 @@ function M.provider(name)
   return providers[name]
 end
 
+-- The state cookie uses the "oauth-state" purpose (H-17). The state is also kept in the session (H-20), so a
+-- state cookie only works in the session that started the flow, and only once.
 local function sign_state(payload)
-  local raw = crypto.base64url_encode(json.encode(payload))
-  local sig = crypto.base64url_encode(crypto.hmac_sha256_raw(get_secret(), raw))
-  return raw .. "." .. sig
+  return (Signing.sign("oauth-state", payload, cookie_secret))
 end
 
 local function verify_state(cookie_val)
-  if type(cookie_val) ~= "string" then return nil end
-  local raw, sig = cookie_val:match("^([A-Za-z0-9_%-]+)%.([A-Za-z0-9_%-]+)$")
-  if not raw or not sig then return nil end
-  local expected = crypto.base64url_encode(crypto.hmac_sha256_raw(get_secret(), raw))
-  if not crypto.timing_safe_equal(sig, expected) then return nil end
-  local decoded = crypto.base64url_decode(raw)
-  if not decoded then return nil end
-  local tbl, err = json.decode(decoded)
-  if err or type(tbl) ~= "table" then return nil end
-  if tbl.exp and tbl.exp < os.time() then return nil end
-  return tbl
+  return (Signing.verify("oauth-state", cookie_val, cookie_secret))
+end
+
+-- Expires the state cookie; apply it to the response of the callback route.
+function M.forget_state(res)
+  return res:with_cookie(COOKIE_NAME, "", { http_only = true, same_site = "Lax", path = "/", max_age = 0 })
 end
 
 function M.redirect(name, req, extra_params)
@@ -128,7 +118,8 @@ function M.redirect(name, req, extra_params)
   end
 
   local url = p.authorize_url .. "?" .. str.build_query(params)
-  local res = Response.redirect(url, 302)
+  Session.put(SESSION_KEY, crypto.sha256(name .. ":" .. state))
+  local res = Response.redirect_external(url, 302)
   res = res:with_cookie(COOKIE_NAME, sign_state({
     provider = name,
     state = state,
@@ -155,8 +146,13 @@ function M.callback(name, req)
   local code = req.query.code
   local state = req.query.state
   local saved = verify_state(req:cookie(COOKIE_NAME))
-  if not saved or saved.provider ~= name or not state or not crypto.timing_safe_equal(state, saved.state) then
+  local bound = Session.get(SESSION_KEY)
+  Session.forget(SESSION_KEY) -- single use, whatever the outcome
+  if not saved or saved.provider ~= name or type(state) ~= "string" or not crypto.timing_safe_equal(state, saved.state) then
     return nil, "Invalid or expired OAuth state"
+  end
+  if type(bound) ~= "string" or not crypto.timing_safe_equal(bound, crypto.sha256(name .. ":" .. state)) then
+    return nil, "OAuth state does not belong to this session (or was already used)"
   end
   if not code or code == "" then
     return nil, "Missing authorization code"

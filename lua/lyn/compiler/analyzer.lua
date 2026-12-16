@@ -91,6 +91,10 @@ local function parse_annotations_above(lines, func_line, src, path)
           max = tonumber(tbl.max or args[1]) or 60,
           decay = tonumber(tbl.decay or tbl.decay_seconds or tbl.decaySeconds or args[2]) or 60,
         }
+      elseif tlow == "csrf" then
+        -- @csrf(false): a cross-origin API endpoint (Bearer tokens / its own checks); skips the Origin check (H-07)
+        local args = eval_annotation_args(args_raw or "", src, 1, path)
+        meta.csrf = args[1] ~= false
       elseif tlow == "middleware" then
         local args = eval_annotation_args(args_raw or "", src, 1, path)
         for _, mw in ipairs(args) do
@@ -232,6 +236,7 @@ function M.discover_functions(template, src, path)
           }
         end
       end
+      if (params_raw or ""):find("...", 1, true) then meta.variadic = true end
       funcs[#funcs + 1] = {
         name = fname,
         is_component = fname:sub(1, 1):match("[A-Z]") ~= nil,

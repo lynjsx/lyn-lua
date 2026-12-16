@@ -11,6 +11,8 @@ local BrowserRuntime = require("lyn.runtime.browser_runtime")
 local ServerRegistry = require("lyn.runtime.server_registry")
 local Context = require("lyn.runtime.context")
 local Env = require("lyn.config.env")
+local Security = require("lyn.http.security")
+local Signing = require("lyn.auth.signing")
 local fs = require("lyn.util.fs")
 local str = require("lyn.util.str")
 
@@ -42,8 +44,31 @@ local function refuse_in_production(what)
   end
 end
 
+local function csv_list(v)
+  local out = {}
+  for item in tostring(v or ""):gmatch("[^,%s]+") do out[#out + 1] = item end
+  return out
+end
+
+-- opts (all optional):
+--   trusted_proxies = { "10.0.0.0/8", ... }   (else LYN_TRUSTED_PROXIES, comma-separated)
+--   redirect_hosts  = { "pay.example.com" }   (else LYN_REDIRECT_HOSTS) hosts Response.redirect may send users to
+--   allowed_origins = { "https://app.example" } (else LYN_ALLOWED_ORIGINS) cross-origin callers allowed on endpoints
+--   max_body_bytes / max_json_bytes           (else LYN_MAX_BODY_BYTES / LYN_MAX_JSON_BYTES; 10 MiB / 1 MiB)
 function M.new(project, opts)
   opts = opts or {}
+  -- H-03: production refuses to boot without an APP_KEY of at least 32 bytes.
+  Signing.require_app_key()
+  local proxies = opts.trusted_proxies or csv_list(Env.get("LYN_TRUSTED_PROXIES"))
+  if #proxies > 0 then Request.trust_proxies(proxies) end
+  local rhosts = opts.redirect_hosts or csv_list(Env.get("LYN_REDIRECT_HOSTS"))
+  if #rhosts > 0 then Security.allow_redirect_hosts(rhosts) end
+  local origins = opts.allowed_origins or csv_list(Env.get("LYN_ALLOWED_ORIGINS"))
+  if #origins > 0 then Security.allow_origins(origins) end
+  Request.configure_limits({
+    max_body_bytes = opts.max_body_bytes or tonumber(Env.get("LYN_MAX_BODY_BYTES") or ""),
+    max_json_bytes = opts.max_json_bytes or tonumber(Env.get("LYN_MAX_JSON_BYTES") or ""),
+  })
   local RateLimiter = require("lyn.auth.rate_limiter")
   RateLimiter.use_default_directory(fs.join(project:cache_path(), "ratelimit"))
   project:boot()
@@ -55,6 +80,7 @@ function M.new(project, opts)
     lang = opts.lang or "en",
     middlewares = {},
     security_headers = true,
+    hsts = opts.hsts,
     _hmr = nil,
     _studio = nil,
     _admin = nil,
@@ -175,9 +201,13 @@ end
 function M:serve_static(path)
   local pub = self.project:public_path()
   if not pub then return nil end
-  if path:find("..", 1, true) or path:find("%z") then return nil end
+  if path:find("..", 1, true) or path:find("[%z\\]") then return nil end
   local rel = path:gsub("^/+", "")
   if rel == "" then return nil end
+  -- H-10: no dotfiles or dot-directories (.env, .git/...), except /.well-known/.
+  for seg in rel:gmatch("[^/]+") do
+    if seg:sub(1, 1) == "." and not (seg == ".well-known" and rel:sub(1, 12) == ".well-known/") then return nil end
+  end
   local candidate = fs.join(pub, rel)
   local real_pub = fs.realpath(pub)
   local real_file = fs.realpath(candidate)
@@ -246,7 +276,7 @@ function M:apply_security_headers(res, req)
   for _, mw in ipairs(self.middlewares) do
     if type(mw) == "table" and mw.is_security_headers then return res end
   end
-  return SecurityHeaders.new():handle(req, function() return res end)
+  return SecurityHeaders.new(nil, { hsts = self.hsts }):handle(req, function() return res end)
 end
 
 -- Core request dispatcher: accepts Request object OR (method, uri, headers, body)
@@ -269,12 +299,12 @@ function M:handle(req_or_method, uri, headers, body)
   -- 1. Studio (bypass app middlewares; uses raw_peer for localhost check)
   if self._studio and self._studio:handles(path) then
     local res = self._studio:handle(req)
-    return Session.attach_cookie(res, req)
+    return self:apply_security_headers(Session.attach_cookie(res, req), req)
   end
 
-  -- 2. HMR endpoint (dev only, bypasses app CORS)
+  -- 2. HMR endpoint (dev only, bypasses app CORS; loopback peer only, like Studio)
   if self._hmr and path == "/_lyn/hmr" then
-    local refused = self._studio and self._studio:refuse_request(req)
+    local refused = self._studio and (self._studio:refuse_request(req) or self._studio:refuse_peer(req))
     if refused then return refused end
     return self._hmr:response()
   end
@@ -290,6 +320,16 @@ function M:handle(req_or_method, uri, headers, body)
     if path:match("/nav%.js$") then req.query.part = "nav"
     elseif path:match("/hmr%.js$") then req.query.part = "hmr" end
     return self:apply_security_headers(self:serve_runtime_asset(req), req)
+  end
+
+  -- H-06: over-limit bodies were not parsed (Request.new); refuse them before any handler sees the request.
+  if req.body_too_large then
+    return self:apply_security_headers(Response.json({ ok = false, error = "Payload Too Large" }, 413,
+      { Connection = "close" }), req)
+  end
+  if req.body_error then
+    local status = req.body_error:find("Too many multipart parts", 1, true) and 413 or 400
+    return self:apply_security_headers(Response.json({ ok = false, error = req.body_error }, status), req)
   end
 
   -- Main pipeline with optional Profiler & Dev ErrorPage

@@ -36,24 +36,35 @@ function M.describe(meta)
   return out
 end
 
+function M.has_middleware(name)
+  return named_middlewares[name] ~= nil
+end
+
+-- Unknown @middleware names fail closed (H-13): the request is refused with an error naming the middleware,
+-- rather than running the handler without it.
 local function resolve_middlewares(meta)
   local list = {}
   for _, name in ipairs((meta and meta.middlewares) or {}) do
     local mw = named_middlewares[name]
-    if mw then list[#list + 1] = mw end
+    if not mw then
+      error("Unknown middleware '" .. tostring(name) .. "': register it with Attributes.register_middleware() "
+        .. "before serving requests", 0)
+    end
+    list[#list + 1] = mw
   end
   return list
 end
 
--- Enforce attributes for an RPC / Admin invoke call (raises RpcError on 401/403/429)
-function M.call_for_rpc(meta, req, fn)
+-- Enforce attributes for an RPC / Admin invoke call (raises RpcError on 401/403/429).
+-- `fqn` names the function: each rate-limited function gets its own bucket per client (H-13/H-14).
+function M.call_for_rpc(meta, req, fn, fqn)
   meta = meta or {}
   local RateLimiter = require("lyn.auth.rate_limiter")
   local Auth = require("lyn.auth.auth")
   local Permissions = require("lyn.permissions")
 
   if meta.rate_limit then
-    local bucket = "rpc:" .. (req and req.ip or "127.0.0.1") .. ":" .. tostring(meta.rate_limit.bucket or "fn")
+    local bucket = "rpc:" .. (req and req.ip or "127.0.0.1") .. ":" .. tostring(meta.rate_limit.bucket or fqn or "fn")
     local ok = RateLimiter.attempt(bucket, meta.rate_limit.max or 60, meta.rate_limit.decay or 60)
     if not ok then
       local retry = RateLimiter.available_in(bucket)

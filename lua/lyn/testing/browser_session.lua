@@ -25,8 +25,9 @@ function M:visit_and_run(path, js_assertions)
   local AppTester = require("lyn.testing.app_tester")
   local tester = AppTester.new(self.app)
   local res = tester:get(path)
-  local tmp_html = fs.join("/tmp", "lyn_e2e_" .. crypto.random_hex(8) .. ".html")
-  local tmp_js = fs.join("/tmp", "lyn_e2e_" .. crypto.random_hex(8) .. ".cjs")
+  local tmp_dir = fs.mkdtemp("lyn-e2e")
+  local tmp_html = fs.join(tmp_dir, "page.html")
+  local tmp_js = fs.join(tmp_dir, "run.cjs")
   fs.write_atomic(tmp_html, res.body or "")
 
   local runner = string.format([[
@@ -45,12 +46,18 @@ const { installBrowser, settle } = require(%q);
 ]], fs.join(self.root, "tests", "js", "fake-browser.js"), tmp_html, path, path, fs.join(self.root, "runtime", "dist", "lyn.js"), js_assertions or "")
 
   fs.write_atomic(tmp_js, runner)
-  local p = io.popen("node " .. tmp_js .. " 2>&1")
-  local output = p and p:read("*a") or ""
-  local ok_close = p and p:close()
-  fs.remove(tmp_html)
-  fs.remove(tmp_js)
-  if not ok_close then
+  -- B3: a real exit status (LuaJIT's popen():close() is always true), a timeout, and a clear error without node.
+  local ChildProcess = require("lyn.util.child_process")
+  local ok_run, res_or_err = pcall(ChildProcess.run, { M.node_binary or "node", tmp_js }, { timeout = M.timeout or 60 })
+  fs.rm_rf(tmp_dir)
+  if not ok_run then
+    error("BrowserSession needs Node.js: " .. tostring(res_or_err), 2)
+  end
+  local output = res_or_err.output
+  if res_or_err.timed_out then
+    return false, "node timed out after " .. tostring(M.timeout or 60) .. "s\n" .. output
+  end
+  if res_or_err.code ~= 0 then
     return false, output
   end
   local dec = json.decode(output:match("(%b{})%s*$") or "{}")

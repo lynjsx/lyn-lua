@@ -34,14 +34,29 @@ function Task:weekly() return self:cron("0 0 * * 0") end
 function Task:monthly() return self:cron("0 0 1 * *") end
 function Task:without_overlapping() self.no_overlap = true; return self end
 function Task:describe(d) self.description = tostring(d or ""); return self end
-function Task:is_due(ts) return CronExpression.parse(self.expression):is_due(ts) end
-function Task:next_run(ts) return CronExpression.parse(self.expression):next_run_date(ts) end
+local zone = nil -- IANA zone for due-time evaluation (nil: LYN_SCHEDULE_TZ, else the process zone)
+
+function M.timezone(tz)
+  if tz ~= nil then zone = tz ~= "" and tz or nil end
+  return zone or fs.getenv("LYN_SCHEDULE_TZ")
+end
+
+function Task:is_due(ts) return CronExpression.parse(self.expression):is_due(ts, self.tz or M.timezone()) end
+function Task:next_run(ts) return CronExpression.parse(self.expression):next_run_date(ts, self.tz or M.timezone()) end
+function Task:timezone(tz) self.tz = tz; return self end
 
 local tasks = {}
-local lock_dir = "/tmp/lyn_schedule_locks"
+-- Overlap locks: a private 0700 directory (not a shared, predictable /tmp path). The CLI points this at the
+-- project cache; otherwise a fresh per-process temp dir is created on first use.
+local lock_dir = nil
 
 function M.use_lock_directory(dir)
   lock_dir = dir
+end
+
+local function get_lock_dir()
+  if not lock_dir then lock_dir = fs.mkdtemp("lyn-schedule-locks") end
+  return lock_dir
 end
 
 function M.call(name, fn)
@@ -69,8 +84,9 @@ function M.run_due(ts)
       local fd = nil
       local skipped = false
       if t.no_overlap then
-        fs.mkdir_p(lock_dir)
-        local lpath = fs.join(lock_dir, crypto.sha256(t.name) .. ".lock")
+        local dir = get_lock_dir()
+        fs.mkdir_private(dir)
+        local lpath = fs.join(dir, crypto.sha256(t.name) .. ".lock")
         fd = fs.flock_try(lpath)
         if not fd then
           skipped = true
@@ -95,7 +111,8 @@ end
 
 function M.reset()
   tasks = {}
-  lock_dir = "/tmp/lyn_schedule_locks"
+  lock_dir = nil
+  zone = nil
 end
 
 return M

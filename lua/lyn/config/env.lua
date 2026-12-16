@@ -188,6 +188,19 @@ function M.require(key)
   return tostring(v)
 end
 
+-- The raw string value (no "true"/"42"/"null" coercion), for secrets and other opaque strings.
+function M.raw(key)
+  local v = values[key]
+  if v == nil then v = fs.getenv(key) end
+  if v == nil or v == "" then return nil end
+  return tostring(v)
+end
+
+function M.unset(key)
+  values[key] = nil
+  fs.unsetenv(key)
+end
+
 function M.set(key, value)
   values[key] = tostring(value)
   fs.setenv(key, tostring(value))

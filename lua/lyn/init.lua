@@ -38,6 +38,8 @@ local Cors = require("lyn.http.cors")
 local SecurityHeaders = require("lyn.http.security_headers")
 local Attributes = require("lyn.http.attributes")
 local Outbound = require("lyn.http.outbound")
+local Security = require("lyn.http.security")
+local Signing = require("lyn.auth.signing")
 
 local M = {
   VERSION = Version.VERSION,
@@ -80,7 +82,31 @@ local M = {
   SecurityHeaders = SecurityHeaders,
   Attributes = Attributes,
   Outbound = Outbound,
+  Security = Security,
+  Signing = Signing,
 }
+
+-- Resets every process-wide registry and cache (B4): databases and their "tables ready" flags, sessions, auth,
+-- tokens, rate-limit buckets, permissions, queue, live, schedule, storage, mail, mesh, service auth, OAuth,
+-- outbound sender, security settings, request limits, runtime caches, loaded config and .env values.
+-- For tests and long-running workers that switch tenants/databases. App code registered at boot must be loaded again.
+function M.reset_all()
+  local mods = {
+    Db, Session, Auth, Permissions, Queue, Live, Schedule, Storage, Mailer, Mesh, ServiceAuth, OAuth, RateLimiter,
+    Outbound, Security, Signing, Request, Attributes, ServerRegistry, ComponentRegistry, BrowserRuntime, Context,
+    Page, ZIndex, Config, Env,
+  }
+  for _, m in ipairs(mods) do
+    if type(m.reset) == "function" then m.reset() end
+  end
+  local optional = { "lyn.admin.admin", "lyn.runtime.browser_functions", "lyn.runtime.component_context" }
+  for _, name in ipairs(optional) do
+    local m = package.loaded[name]
+    if type(m) == "table" and type(m.reset) == "function" then pcall(m.reset) end
+  end
+  local rr = package.loaded["lyn.ui.remote_registry"]
+  if type(rr) == "table" and type(rr.clear_cache) == "function" then pcall(rr.clear_cache) end
+end
 
 function M.compile_source(source, filename)
   return FileCompiler.compile(source, filename or "inline.lynl")

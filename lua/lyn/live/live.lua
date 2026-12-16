@@ -14,17 +14,15 @@ local tracking_reads = nil   -- nil or table set of read tables during SSR/RPC
 local active_transport = nil -- optional RedisTransport or MercureTransport
 local publish_listeners = {} -- list of fn(ev) for instant local SSE push (e.g. DevServer)
 local tables_ready = {}
+-- Forget "tables ready" when the connection changes (B4): a fresh database must get its tables again.
+Db.on_change(function(name)
+  if name then tables_ready[name] = nil else tables_ready = {} end
+end)
 local connection = "default"
 local token_secret = nil
 local hub_url = nil
 
-local function get_secret()
-  if token_secret and #token_secret >= 16 then return token_secret end
-  local k = Env.get("APP_KEY") or Env.get("LYN_APP_KEY")
-  if k and #k >= 16 then return k end
-  token_secret = crypto.random_hex(32)
-  return token_secret
-end
+local Signing = require("lyn.auth.signing")
 
 local function compile_pattern(pattern)
   local keys = {}
@@ -148,6 +146,17 @@ end
 
 function M.notify_table(table_name, op, ctx, conn_name)
   if not watched_tables[table_name] then return end
+  -- H-19: table events go to every subscriber of "table:<name>", so they carry the filtered column names, not the
+  -- filter values (which can be private: emails, tokens, other users' ids).
+  if type(ctx) == "table" and type(ctx.where) == "table" then
+    local cols = {}
+    for k in pairs(ctx.where) do cols[#cols + 1] = tostring(k) end
+    table.sort(cols)
+    local clean = {}
+    for k, v in pairs(ctx) do if k ~= "where" then clean[k] = v end end
+    clean.columns = json.array(cols)
+    ctx = clean
+  end
   local c = conn_name or connection
   local emit = function()
     M.publish("table:" .. table_name, { table = table_name, op = op or "write", ctx = ctx }, c)
@@ -180,8 +189,14 @@ function M.set_hub_url(url)
   hub_url = url
 end
 
+-- Publishes an event. Inside a transaction (framework or raw BEGIN) the event is held until the outermost COMMIT
+-- and dropped on ROLLBACK (B1); the return value is then { pending = true, channel = ..., payload = ... }.
 function M.publish(channel, payload, conn)
   conn = conn or connection
+  if Db.has(conn) and Db.is_connected(conn) and Db.in_transaction(conn) then
+    Db.after_commit(function() M.publish(channel, payload, conn) end, conn)
+    return { pending = true, channel = channel, payload = payload or {} }
+  end
   local now = os.time()
   local encoded = json.encode(payload or {})
   local event_id = now
@@ -273,28 +288,17 @@ function M.prune(older_than_seconds, conn)
   return Db.execute("DELETE FROM _lyn_live_events WHERE created_at < ?", { cutoff }, conn)
 end
 
+-- Live hub tokens use the "live" purpose key and claim (H-17).
 function M.sign_token(channels, ttl_seconds)
-  local payload = {
+  return (Signing.sign("live", {
     channels = channels,
     exp = os.time() + (tonumber(ttl_seconds) or 300),
-  }
-  local body = crypto.base64url_encode(json.encode(payload))
-  local sig = crypto.base64url_encode(crypto.hmac_sha256_raw(get_secret(), body))
-  return body .. "." .. sig
+  }, token_secret))
 end
 
 function M.verify_token(token)
-  if type(token) ~= "string" then return nil end
-  local body, sig = token:match("^([A-Za-z0-9_%-]+)%.([A-Za-z0-9_%-]+)$")
-  if not body or not sig then return nil end
-  local expected = crypto.base64url_encode(crypto.hmac_sha256_raw(get_secret(), body))
-  if not crypto.timing_safe_equal(sig, expected) then return nil end
-  local raw = crypto.base64url_decode(body)
-  if not raw then return nil end
-  local dec, err = json.decode(raw)
-  if err or type(dec) ~= "table" then return nil end
-  if dec.exp and dec.exp < os.time() then return nil end
-  return dec
+  local claims = Signing.verify("live", token, token_secret)
+  return claims
 end
 
 function M.hub_connection_for(channels)

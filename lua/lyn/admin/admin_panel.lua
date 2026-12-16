@@ -764,11 +764,11 @@ function M:_api_invoke(req)
   end
 
   local t0 = fs.hrtime_ms()
-  local bound, n_args = ServerRegistry.bind_args(target.sym, args, req)
   local ok, res = pcall(function()
+    local bound, n_args = ServerRegistry.bind_args(target.sym, args, req)
     return Attributes.call_for_rpc(target.sym.meta, req, function()
       return target.fn(unpack(bound, 1, n_args))
-    end)
+    end, target.sym.fqn)
   end)
   local ms = math.floor((fs.hrtime_ms() - t0) * 100) / 100
 
@@ -793,6 +793,7 @@ function M:_api_invoke(req)
     if res.data ~= nil then out.data = res.data end
     return Response.json(out, res.status)
   end
+  ServerRegistry.report(res, "admin invoke " .. tostring(id))
   local msg = (self.allow_loopback_dev or ServerRegistry.is_debug()) and tostring(res) or "Internal Server Error"
   return Response.json({ ok = false, status = 500, error = msg, durationMs = ms }, 500)
 end
@@ -1004,7 +1005,10 @@ function M:handle(req, raw_peer)
       return Response.json({ ok = false, error = "Unknown admin API endpoint" }, 404)
     end)
     if not ok then
-      return with_security_headers(Response.json({ ok = false, error = tostring(res) }, 500))
+      -- H-02: error details only in dev; logged server-side otherwise
+      ServerRegistry.report(res, "admin api " .. tostring(action))
+      local msg = (self.allow_loopback_dev or ServerRegistry.is_debug()) and tostring(res) or "Internal Server Error"
+      return with_security_headers(Response.json({ ok = false, error = msg }, 500))
     end
     return with_security_headers(res)
   end

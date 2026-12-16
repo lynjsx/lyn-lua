@@ -13,10 +13,20 @@ function M.configure(secret)
 end
 
 function M.secret()
-  if secret_override and #secret_override >= 16 then return secret_override end
-  local env_s = Env.get("LYN_SERVICE_SECRET")
-  if env_s and #env_s >= 16 then return env_s end
-  return nil
+  local sec = nil
+  if secret_override and #secret_override >= 16 then sec = secret_override end
+  if not sec then
+    local env_s = Env.raw("LYN_SERVICE_SECRET")
+    if env_s and #env_s >= 16 then sec = env_s end
+  end
+  -- H-03/H-18: production needs a 32-byte service secret
+  if sec and Env.is_production() then Env.check_secret(sec, "LYN_SERVICE_SECRET") end
+  return sec
+end
+
+-- H-18: the token covers the request, not just its claims: "bh" = sha256(METHOD \n path \n body).
+function M.request_hash(method, path, body)
+  return crypto.sha256(tostring(method or "POST"):upper() .. "\n" .. tostring(path or "/") .. "\n" .. tostring(body or ""))
 end
 
 function M.keygen()
@@ -36,6 +46,9 @@ function M.issue(opts)
     exp = now + (tonumber(opts.ttl) or 30),
     user = opts.user,
   }
+  if opts.method or opts.path or opts.body then
+    claims.bh = M.request_hash(opts.method, opts.path, opts.body)
+  end
   local header = crypto.base64url_encode(json.encode({ alg = "HS256", typ = "JWT" }))
   local payload = crypto.base64url_encode(json.encode(claims))
   local input = header .. "." .. payload
@@ -65,6 +78,9 @@ function M.verify(token, opts)
   if opts.audience and claims.aud ~= "*" and claims.aud ~= opts.audience then
     return false, "Service token audience mismatch"
   end
+  if opts.request_hash and claims.bh ~= opts.request_hash then
+    return false, "Service token does not match this request (method, path or body changed)"
+  end
   if claims.jti then
     -- Prune expired replay cache entries
     for k, exp in pairs(seen_jti) do
@@ -85,6 +101,9 @@ function M.verify_request(req, opts)
   if not opts.audience then
     local Mesh = require("lyn.service.mesh")
     if Mesh.self_name() then opts.audience = Mesh.self_name() end
+  end
+  if opts.request_hash == nil then
+    opts.request_hash = M.request_hash(req.method, req.path, req.body)
   end
   return M.verify(tok, opts)
 end

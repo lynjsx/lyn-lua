@@ -133,7 +133,27 @@ function SmtpTransport.new(opts)
     helo = opts.helo or "localhost",
     auth_mode = opts.auth_mode or "plain",
     stream_factory = opts.stream_factory,
+    require_tls = opts.require_tls == true,
+    allow_insecure_auth = opts.allow_insecure_auth == true,
   }, SmtpTransport)
+end
+
+-- H-28: credentials only travel encrypted. The stream from stream_factory is encrypted when it says so
+-- (stream.tls = true, e.g. an SMTPS / OpenResty sslhandshake(verify) socket), or after STARTTLS: when the server
+-- offers it and the stream has starttls() (which must do the TLS handshake AND verify the certificate), it is used
+-- automatically. AUTH over plain text is refused unless the host is loopback or allow_insecure_auth is set.
+-- require_tls refuses to send anything over an unencrypted connection.
+local function is_loopback_host(h)
+  h = tostring(h or ""):lower()
+  return h == "localhost" or h == "127.0.0.1" or h == "::1" or h == "[::1]"
+end
+
+local function check_address(addr)
+  addr = tostring(addr or "")
+  if addr == "" or addr:find("[%z\1-\32<>\127]") then
+    error("Invalid SMTP address: " .. addr:gsub("%c", "?"), 0)
+  end
+  return addr
 end
 
 function SmtpTransport.dot_stuff(mime)
@@ -146,15 +166,17 @@ function SmtpTransport:_expect(stream, expected_code)
   local line = stream.read_line()
   if not line then error("SMTP connection closed unexpectedly") end
   local code = tonumber(line:sub(1, 3))
+  local all = { line }
   while line:sub(4, 4) == "-" do
     line = stream.read_line()
     if not line then break end
+    all[#all + 1] = line
     code = tonumber(line:sub(1, 3)) or code
   end
   if code ~= expected_code then
     error("SMTP expected " .. tostring(expected_code) .. ", got: " .. tostring(line))
   end
-  return line
+  return line, all
 end
 
 function SmtpTransport:_cmd(stream, cmd, expected_code)
@@ -169,7 +191,26 @@ function SmtpTransport:send(message)
   local stream = self.stream_factory(self.host, self.port)
   local ok, err = pcall(function()
     self:_expect(stream, 220)
-    self:_cmd(stream, "EHLO " .. self.helo, 250)
+    local _, ehlo = self:_cmd(stream, "EHLO " .. self.helo, 250)
+    local encrypted = stream.tls == true
+    local offers_starttls = false
+    for _, l in ipairs(ehlo or {}) do
+      if l:sub(5):upper():match("^STARTTLS") then offers_starttls = true end
+    end
+    if not encrypted and offers_starttls and type(stream.starttls) == "function" then
+      self:_cmd(stream, "STARTTLS", 220)
+      if stream.starttls() ~= true then error("SMTP STARTTLS handshake or certificate verification failed", 0) end
+      encrypted = true
+      self:_cmd(stream, "EHLO " .. self.helo, 250)
+    end
+    if not encrypted and self.require_tls then
+      error("SMTP: the connection to " .. tostring(self.host) .. " is not encrypted (require_tls)", 0)
+    end
+    if self.username and self.password and not encrypted and not self.allow_insecure_auth
+      and not is_loopback_host(self.host) then
+      error("SMTP: refusing to send AUTH credentials over an unencrypted connection to " .. tostring(self.host)
+        .. " (use an SMTPS/STARTTLS stream, or allow_insecure_auth for a trusted relay)", 0)
+    end
     if self.username and self.password then
       if self.auth_mode == "login" then
         self:_cmd(stream, "AUTH LOGIN", 334)
@@ -181,9 +222,9 @@ function SmtpTransport:send(message)
       end
     end
     local from_email = message._from and message._from.email or "noreply@localhost"
-    self:_cmd(stream, "MAIL FROM:<" .. from_email .. ">", 250)
+    self:_cmd(stream, "MAIL FROM:<" .. check_address(from_email) .. ">", 250)
     for _, rcpt in ipairs(message:all_recipients()) do
-      self:_cmd(stream, "RCPT TO:<" .. rcpt .. ">", 250)
+      self:_cmd(stream, "RCPT TO:<" .. check_address(rcpt) .. ">", 250)
     end
     self:_cmd(stream, "DATA", 354)
     stream.write(SmtpTransport.dot_stuff(message:to_mime()) .. "\r\n.\r\n")

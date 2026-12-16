@@ -362,6 +362,16 @@ function M:handle_client(cfd, peer_ip)
   self:read_pending(cfd)
 end
 
+M.MAX_HEADER_BYTES = 65536
+
+local function reject(cfd, status, msg)
+  send_all(cfd, Response.json({ ok = false, error = msg }, status):to_http_bytes(false))
+  ffi.C.close(cfd)
+end
+
+-- Reads what is available on a pending connection. Headers are parsed once (at most MAX_HEADER_BYTES); then the
+-- Content-Length is checked against the body limit and an over-limit request gets 413 at once, before its body is
+-- read (H-06). Chunks are joined only when the whole request is in, so reading stays linear.
 function M:read_pending(cfd)
   local cl = self.pending_clients[cfd]
   if not cl then return end
@@ -370,14 +380,44 @@ function M:read_pending(cfd)
     local n = tonumber(ffi.C.recv(cfd, buf, 16384, 0))
     if n > 0 then
       cl.chunks[#cl.chunks + 1] = ffi.string(buf, n)
-      local req, perr = M.parse_http_request(table.concat(cl.chunks), cl.peer_ip)
-      if req then
+      cl.total = (cl.total or 0) + n
+      if not cl.need then
+        local head = table.concat(cl.chunks)
+        cl.chunks = { head }
+        local hdr_end, sep_len = head:find("\r\n\r\n", 1, true), 4
+        if not hdr_end then hdr_end, sep_len = head:find("\n\n", 1, true), 2 end
+        if not hdr_end then
+          if #head > M.MAX_HEADER_BYTES then
+            self.pending_clients[cfd] = nil
+            return reject(cfd, 431, "Request Header Fields Too Large")
+          end
+        else
+          local hdr = head:sub(1, hdr_end - 1):lower()
+          local cl_raw = hdr:match("\ncontent%-length:%s*([^\r\n]*)")
+          local body_len = 0
+          if cl_raw then
+            body_len = tonumber(str.trim(cl_raw):match("^%d+$") or "")
+            if not body_len then
+              self.pending_clients[cfd] = nil
+              return reject(cfd, 400, "Invalid Content-Length")
+            end
+          end
+          local ct = hdr:match("\ncontent%-type:%s*([^\r\n]*)") or ""
+          if body_len > Request.body_limit_for(ct) then
+            self.pending_clients[cfd] = nil
+            return reject(cfd, 413, "Payload Too Large")
+          end
+          cl.need = hdr_end + sep_len - 1 + body_len
+        end
+      end
+      if cl.need and cl.total >= cl.need then
+        local req, perr = M.parse_http_request(table.concat(cl.chunks), cl.peer_ip)
         self.pending_clients[cfd] = nil
-        self:dispatch_request(cfd, req)
-        return
-      elseif perr == "malformed" then
-        self.pending_clients[cfd] = nil
-        ffi.C.close(cfd)
+        if req then
+          self:dispatch_request(cfd, req)
+        else
+          ffi.C.close(cfd)
+        end
         return
       end
     elseif n == 0 then

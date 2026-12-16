@@ -38,6 +38,7 @@ local function encode_string(s, hex_tag)
   end)
   if hex_tag then
     out = out:gsub("<", "\\u003c"):gsub(">", "\\u003e"):gsub("&", "\\u0026"):gsub("'", "\\u0027")
+      :gsub("\226\128\168", "\\u2028"):gsub("\226\128\169", "\\u2029") -- H-27: U+2028/U+2029
   end
   return '"' .. out .. '"'
 end

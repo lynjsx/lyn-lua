@@ -6,6 +6,7 @@ local Session = require("lyn.auth.session")
 local TokenRevocations = require("lyn.auth.token_revocations")
 local RpcError = require("lyn.runtime.rpc_error")
 local Env = require("lyn.config.env")
+local Signing = require("lyn.auth.signing")
 
 local M = {}
 
@@ -19,7 +20,7 @@ local config = {
   loader = nil,
   token_secret = nil,
   revocations = nil,
-  pbkdf2_iterations = tonumber(Env.get("LYN_PBKDF2_ITERATIONS")) or 20000,
+  pbkdf2_iterations = tonumber(Env.get("LYN_PBKDF2_ITERATIONS")) or crypto.DEFAULT_PBKDF2_ITERS,
 }
 
 local gates = {}
@@ -36,13 +37,8 @@ local function get_dummy_hash()
   return dummy_hash
 end
 
-local function get_token_secret()
-  if config.token_secret and #config.token_secret >= 16 then return config.token_secret end
-  local env_key = Env.get("APP_KEY") or Env.get("LYN_APP_KEY")
-  if env_key and #env_key >= 16 then return env_key end
-  config.token_secret = crypto.random_hex(32)
-  return config.token_secret
-end
+-- API bearer tokens use the "api" purpose (H-17): a Live token, OAuth state or session signature never verifies here.
+local TOKEN_PURPOSE = "api"
 
 local function get_revocations()
   if not config.revocations then
@@ -62,7 +58,10 @@ function M.configure(opts)
   if opts.loader ~= nil then config.loader = opts.loader end
   if opts.token_secret ~= nil then config.token_secret = opts.token_secret end
   if opts.revocations ~= nil then config.revocations = opts.revocations end
-  if opts.pbkdf2_iterations then config.pbkdf2_iterations = tonumber(opts.pbkdf2_iterations) or 20000 end
+  if opts.pbkdf2_iterations then
+    config.pbkdf2_iterations = tonumber(opts.pbkdf2_iterations) or crypto.DEFAULT_PBKDF2_ITERS
+    dummy_hash = nil
+  end
 end
 
 function M.config()
@@ -211,26 +210,14 @@ function M.issue_token(user_or_id, opts)
       if payload[k] == nil then payload[k] = v end
     end
   end
-  local body = crypto.base64url_encode(json.encode(payload))
-  local sig = crypto.base64url_encode(crypto.hmac_sha256_raw(get_token_secret(), body))
-  return body .. "." .. sig, payload
+  payload.pur = nil
+  local token, signed = Signing.sign(TOKEN_PURPOSE, payload, config.token_secret)
+  return token, signed
 end
 
 function M.verify_token(token)
-  if type(token) ~= "string" then return nil, "Missing token" end
-  local body, sig = token:match("^([A-Za-z0-9_%-]+)%.([A-Za-z0-9_%-]+)$")
-  if not body or not sig then return nil, "Malformed token" end
-  local expected = crypto.base64url_encode(crypto.hmac_sha256_raw(get_token_secret(), body))
-  if not crypto.timing_safe_equal(sig, expected) then
-    return nil, "Invalid signature"
-  end
-  local decoded, derr = crypto.base64url_decode(body)
-  if not decoded then return nil, derr or "Invalid encoding" end
-  local claims, jerr = json.decode(decoded)
-  if jerr or type(claims) ~= "table" then return nil, "Invalid claims" end
-  if claims.exp and claims.exp < os.time() then
-    return nil, "Token expired"
-  end
+  local claims, err = Signing.verify(TOKEN_PURPOSE, token, config.token_secret)
+  if not claims then return nil, err end
   local rev = get_revocations()
   if claims.jti and rev:is_revoked(claims.jti) then
     return nil, "Token revoked"
@@ -373,8 +360,9 @@ function M.reset()
     loader = nil,
     token_secret = nil,
     revocations = nil,
-    pbkdf2_iterations = tonumber(Env.get("LYN_PBKDF2_ITERATIONS")) or 20000,
+    pbkdf2_iterations = tonumber(Env.get("LYN_PBKDF2_ITERATIONS")) or crypto.DEFAULT_PBKDF2_ITERS,
   }
+  dummy_hash = nil
 end
 
 return M

@@ -12,6 +12,11 @@ local grants = {}         -- key -> fn(user) -> bool
 local user_cache = {}     -- tostring(uid) -> effective set
 local connection = "default"
 local tables_ready = {}
+-- Forget "tables ready" when the connection changes (B4): a fresh database must get its tables again.
+Db.on_change(function(name)
+  if name then tables_ready[name] = nil else tables_ready = {} end
+  user_cache = {}
+end)
 
 function M.is_active()
   if next(defined) ~= nil or #resolvers > 0 or next(grants) ~= nil then return true end

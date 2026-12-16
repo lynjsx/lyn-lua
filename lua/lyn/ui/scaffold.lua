@@ -237,6 +237,33 @@ function M.scaffold_app(dir, opts)
 }
 ]], app_name))
 
+  -- H-34: keep secrets, databases and caches out of the app's git repo
+  if not fs.exists(fs.join(dir, ".gitignore")) then
+    fs.write_atomic(fs.join(dir, ".gitignore"), [[# Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+# Local databases, uploads and other runtime data
+storage/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+*.db-*
+# Lyn caches
+.lyn/
+.lyn-cache/
+# Tooling
+node_modules/
+coverage/
+*.log
+.DS_Store
+]])
+  end
+
   fs.write_atomic(fs.join(dir, "bootstrap.lua"), [[local Lyn = require("lyn")
 local fs = require("lyn.util.fs")
 

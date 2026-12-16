@@ -10,13 +10,29 @@ M.DEFAULTS = {
   ["X-Frame-Options"] = "SAMEORIGIN",
   ["Referrer-Policy"] = "strict-origin-when-cross-origin",
   ["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()",
+  ["Cross-Origin-Opener-Policy"] = "same-origin",
 }
 
-function M.new(overrides)
+M.HSTS_VALUE = "max-age=31536000; includeSubDomains"
+
+-- overrides: header map (a value of "" removes a default). opts.hsts: true, or a header value, to send
+-- Strict-Transport-Security; also on when LYN_HSTS is set (1/true or a header value). HSTS is opt-in (H-05) and only
+-- sent on requests that are HTTPS (TLS socket, or X-Forwarded-Proto from a trusted proxy).
+function M.new(overrides, opts)
+  opts = opts or {}
   local headers = str.merge(M.DEFAULTS, overrides)
+  local hsts = opts.hsts
+  if hsts == nil then
+    local env = os.getenv("LYN_HSTS")
+    if env and env ~= "" and env ~= "0" and env:lower() ~= "false" then
+      hsts = (env == "1" or env:lower() == "true") and true or env
+    end
+  end
+  if hsts == true then hsts = M.HSTS_VALUE end
   return setmetatable({
     is_security_headers = true,
     headers = headers,
+    hsts = type(hsts) == "string" and hsts or nil,
   }, M)
 end
 
@@ -27,8 +43,8 @@ function M:handle(req, next_fn)
       res = res:with_header(k, v)
     end
   end
-  if req and req:is_https() and not res:header("Strict-Transport-Security") then
-    res = res:with_header("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+  if self.hsts and req and req:is_https() and not res:header("Strict-Transport-Security") then
+    res = res:with_header("Strict-Transport-Security", self.hsts)
   end
   return res
 end

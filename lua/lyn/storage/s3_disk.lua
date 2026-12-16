@@ -52,8 +52,23 @@ function M.new(opts)
   }, M)
 end
 
+-- Object keys can't step out of the configured prefix or be rewritten by a proxy (H-30): no empty, "." or ".."
+-- segments, backslashes or control characters.
+function M.check_key(key)
+  local k = tostring(key or "")
+  if k:find("[%z\1-\31\127\\]") then error("Invalid storage key (control character or backslash): " .. k:gsub("%c", "?"), 0) end
+  local trimmed = k:gsub("^/+", "")
+  if trimmed == "" then error("Invalid storage key: empty", 0) end
+  for seg in (trimmed .. "/"):gmatch("([^/]*)/") do
+    if seg == "" or seg == "." or seg == ".." then
+      error("Invalid storage key (empty, '.' or '..' segment): " .. k, 0)
+    end
+  end
+  return trimmed
+end
+
 function M:_full_key(key)
-  local k = tostring(key or ""):gsub("^/+", "")
+  local k = M.check_key(key)
   if self.prefix ~= "" then
     return self.prefix .. "/" .. k
   end
@@ -173,7 +188,14 @@ end
 
 function M:files(prefix)
   local out = {}
-  local full_prefix = self:_full_key(prefix or "")
+  local full_prefix
+  if prefix == nil or tostring(prefix):gsub("^/+", "") == "" then
+    full_prefix = self.prefix ~= "" and (self.prefix .. "/") or ""
+  else
+    -- a listing prefix may end with "/" ("photos/"): check it without the trailing slash
+    local p = tostring(prefix)
+    full_prefix = self:_full_key((p:gsub("/+$", ""))) .. (p:match("/$") and "/" or "")
+  end
   local token = nil
   for _ = 1, 100 do
     local q = { ["list-type"] = "2" }

@@ -4,6 +4,7 @@ local Attributes = require("lyn.http.attributes")
 local Response = require("lyn.http.response")
 local RpcError = require("lyn.runtime.rpc_error")
 local UploadedFile = require("lyn.http.uploaded_file")
+local Security = require("lyn.http.security")
 local json = require("lyn.util.json")
 
 local M = {}
@@ -38,11 +39,26 @@ local function coerce_value(raw, p)
   return raw
 end
 
+-- CSRF for endpoints (H-07): unsafe methods from another site are refused before the handler runs, whatever the
+-- Content-Type (form, multipart and text/plain need no preflight). Same-origin requests, Sec-Fetch-Site: none,
+-- Bearer-only requests without cookies, origins in Security.allow_origins() and a valid X-CSRF-Token pass.
+-- @csrf(false) on the endpoint turns the check off (public cross-origin APIs).
+function M.csrf_check(ep, req)
+  if ep and ep.meta and ep.meta.csrf == false then return nil end
+  local refusal = Security.csrf_refusal(req)
+  if not refusal then return nil end
+  local tok = req:header("x-csrf-token")
+  if tok and tok ~= "" and require("lyn.auth.session").verify_csrf(tok) then return nil end
+  return Response.json({ ok = false, error = refusal }, 403)
+end
+
 function M.dispatch(ep, route_params, req)
   local sym = ServerRegistry.get_symbol(ep.fn)
   if not sym then
     return Response.json({ ok = false, error = "Endpoint handler not loaded: " .. tostring(ep.fn) }, 500)
   end
+  local refused = M.csrf_check(ep, req)
+  if refused then return refused end
 
   return Attributes.wrap_http(ep.meta, false, req, function()
     local jbody = req:json() or {}

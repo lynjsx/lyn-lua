@@ -1,0 +1,107 @@
+name: tests
+
+# The Lua suite (tests/run.lua: compiler, HTTP, batteries, admin/RBAC, CLI/LSP, demo apps, common hardening) on
+# LuaJIT, plus the browser-runtime tests in Node and a check that runtime/dist is built from runtime/*.js.
+# Lyn Lua needs LuaJIT (it uses the FFI, bit and jit.util); PUC Lua 5.x can't run it, so there is no 5.x job.
+# The FFI loads libsqlite3 (libsqlite3-dev gives the unversioned .so) and, for PBKDF2, libcrypto (OpenSSL).
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: LuaJIT ${{ matrix.luajit }} (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Ubuntu's packaged LuaJIT 2.1 snapshot: the oldest build we claim to support
+          - os: ubuntu-latest
+            luajit: distro
+          # The LuaJIT v2.1 rolling branch, built from source: the newest
+          - os: ubuntu-latest
+            luajit: v2.1
+          # Homebrew's LuaJIT on macOS (what most developers run)
+          - os: macos-latest
+            luajit: brew
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: System packages (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsqlite3-dev libssl-dev curl
+      - name: LuaJIT (distro)
+        if: matrix.luajit == 'distro'
+        run: sudo apt-get install -y luajit
+      - name: LuaJIT (v2.1 rolling, from source)
+        if: matrix.luajit == 'v2.1'
+        run: |
+          git clone --depth 1 --branch v2.1 https://github.com/LuaJIT/LuaJIT.git "$RUNNER_TEMP/luajit"
+          make -C "$RUNNER_TEMP/luajit" -j"$(nproc)"
+          sudo make -C "$RUNNER_TEMP/luajit" install
+          if [ ! -e /usr/local/bin/luajit ]; then sudo ln -sf "$(ls /usr/local/bin/luajit-2.1* | head -1)" /usr/local/bin/luajit; fi
+      - name: LuaJIT (Homebrew)
+        if: matrix.luajit == 'brew'
+        run: brew install luajit openssl@3
+      - name: Versions
+        run: |
+          luajit -v
+          luajit -e 'print(jit.version, jit.os, jit.arch)'
+          node --version
+      - name: Lua tests
+        run: luajit tests/run.lua
+      - name: Browser runtime tests
+        run: node tests/test_browser_js_runtime.mjs
+      - name: Working tree is unchanged by the tests
+        run: |
+          git status --porcelain --ignored -- . ':!node_modules'
+          test -z "$(git status --porcelain --ignored -- . ':!node_modules')"
+
+  runtime-dist:
+    name: runtime/dist is built from runtime/*.js
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: node runtime/build.mjs
+      - run: git diff --exit-code -- runtime/dist
+
+  coverage:
+    # Informational: line coverage is about 84% today, below the 98% target tests/coverage.lua defaults to, so this
+    # job reports it (--min=0) and only fails if a test fails. The pass/fail gate is the `test` job above.
+    name: Line coverage (report only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: System packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y luajit libsqlite3-dev libssl-dev curl
+      - name: Coverage report
+        shell: bash
+        run: luajit tests/coverage.lua --min=0 | tee coverage.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: coverage
+          path: coverage.txt

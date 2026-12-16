@@ -52,10 +52,18 @@ function M.status(code)
   return state.status
 end
 
+-- Redirect to a local path. Absolute URLs to other hosts are refused (sent to "/") unless the host is in
+-- Security.allow_redirect_hosts(); use Page.redirect_external(url) to leave the site on purpose (H-09).
 function M.redirect(url, status)
   state.redirect_url = tostring(url)
   state.redirect_status = tonumber(status) or 302
   error({ is_lyn_redirect = true, url = state.redirect_url, status = state.redirect_status }, 0)
+end
+
+function M.redirect_external(url, status)
+  state.redirect_url = tostring(url)
+  state.redirect_status = tonumber(status) or 302
+  error({ is_lyn_redirect = true, external = true, url = state.redirect_url, status = state.redirect_status }, 0)
 end
 
 function M.not_found()

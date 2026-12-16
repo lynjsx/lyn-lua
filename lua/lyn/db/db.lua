@@ -10,9 +10,20 @@ local configs = {}        -- name -> { dsn, wal, opts }
 local connections = {}    -- name -> driver instance
 local tx_depth = {}       -- name -> int
 local commit_hooks = {}   -- name -> list of { level, fn }
+local change_listeners = {} -- fn(name_or_nil): told when a connection is (re)connected, dropped or reset (B4)
 local query_log_enabled = false
 local query_log_entries = {}
 local MAX_QUERY_LOG = 500
+
+-- Modules that cache per-connection state ("tables ready" flags) register here, so a new or reset database never
+-- inherits another database's cache. Listeners live for the process (Db.reset() keeps them).
+function M.on_change(fn)
+  change_listeners[#change_listeners + 1] = fn
+end
+
+local function notify_change(name)
+  for _, fn in ipairs(change_listeners) do pcall(fn, name) end
+end
 
 function M.register(dsn_or_name, opts)
   opts = opts or {}
@@ -22,6 +33,7 @@ function M.register(dsn_or_name, opts)
   end
   local name = opts.name or "default"
   configs[name] = { dsn = dsn_or_name, wal = opts.wal == true, opts = opts }
+  notify_change(name)
 end
 
 function M.connect(dsn_or_conn, opts)
@@ -33,6 +45,7 @@ function M.connect(dsn_or_conn, opts)
   end
   tx_depth[name] = 0
   commit_hooks[name] = {}
+  notify_change(name)
 
   if type(dsn_or_conn) == "table" and dsn_or_conn.query then
     connections[name] = dsn_or_conn
@@ -119,6 +132,10 @@ local function check_bindings(bindings)
     if type(v) == "table" and not (getmetatable(v) and getmetatable(v).__lyn_json_null) then
       error("Array/table binding is not allowed in SQL parameter #" .. i)
     end
+    if type(v) == "string" and v:find("%z") then
+      -- H-22: a NUL byte silently truncates in SQLite's text functions and in most clients
+      error("NUL byte in SQL parameter #" .. i .. " is not allowed")
+    end
     if type(v) == "boolean" then
       out[i] = v and 1 or 0
     else
@@ -174,18 +191,49 @@ function M.select_one(sql, bindings, name)
   return rows[1]
 end
 
+local function driver_in_transaction(conn)
+  if type(conn) == "table" and type(conn.in_transaction) == "function" then
+    local ok, v = pcall(conn.in_transaction, conn)
+    return ok and v == true
+  end
+  return false
+end
+
+-- Hooks queued while a transaction begun with raw SQL (Db.execute("BEGIN")) was open have level 0. They run once
+-- the connection is back in autocommit mode after a COMMIT/END, and are dropped after anything else (ROLLBACK, or
+-- an error that ended the transaction).
+local function settle_raw_hooks(name, conn, sql, failed)
+  local hooks = commit_hooks[name]
+  if not hooks or #hooks == 0 or (tx_depth[name] or 0) > 0 then return end
+  if driver_in_transaction(conn) then return end
+  local committed = not failed and tostring(sql or ""):match("^%s*[Cc][Oo][Mm][Mm][Ii][Tt]") ~= nil
+    or not failed and tostring(sql or ""):match("^%s*[Ee][Nn][Dd]") ~= nil
+  commit_hooks[name] = {}
+  if not committed then return end
+  local first_err = nil
+  for _, h in ipairs(hooks) do
+    local ok, err = pcall(h.fn)
+    if not ok and not first_err then first_err = err end
+  end
+  if first_err then error(first_err, 0) end
+end
+
 function M.statement(sql, bindings, name)
   name = name or "default"
   local conn = M.connection(name)
   local t0 = fs.hrtime_ms()
-  local affected
-  if not bindings or #bindings == 0 then
-    affected = conn:exec(sql)
-  else
-    local clean = check_bindings(bindings)
-    affected = conn:execute(sql, clean)
+  local ok, affected = pcall(function()
+    if not bindings or #bindings == 0 then
+      return conn:exec(sql)
+    end
+    return conn:execute(sql, check_bindings(bindings))
+  end)
+  if not ok then
+    settle_raw_hooks(name, conn, sql, true)
+    error(affected, 0)
   end
   record_query(name, sql, bindings or {}, fs.hrtime_ms() - t0, affected)
+  settle_raw_hooks(name, conn, sql, false)
   return affected
 end
 M.execute = M.statement
@@ -213,14 +261,24 @@ function M.transaction_level(name)
   return tx_depth[name or "default"] or 0
 end
 
+-- True inside any open transaction: the framework's own (Db.transaction, nested savepoints) and ones begun with
+-- raw SQL on the connection, which only the driver knows about (B1).
 function M.in_transaction(name)
-  return M.transaction_level(name) > 0
+  name = name or "default"
+  if M.transaction_level(name) > 0 then return true end
+  local conn = connections[name]
+  return conn ~= nil and driver_in_transaction(conn)
 end
 
 function M.after_commit(callback, name)
   name = name or "default"
   local level = tx_depth[name] or 0
   if level == 0 then
+    if connections[name] and driver_in_transaction(connections[name]) then
+      commit_hooks[name] = commit_hooks[name] or {}
+      commit_hooks[name][#commit_hooks[name] + 1] = { level = 0, fn = callback }
+      return
+    end
     callback()
     return
   end
@@ -245,8 +303,8 @@ function M.transaction(callback, opts)
   local conn = M.connection(name)
 
   local depth = tx_depth[name] or 0
-  if depth > 0 then
-    -- Nested savepoint
+  if depth > 0 or driver_in_transaction(conn) then
+    -- Nested savepoint (also inside a transaction begun with raw SQL: its hooks then wait for that COMMIT)
     local sp = "lyn_sp_" .. tostring(depth + 1)
     conn:exec("SAVEPOINT " .. sp)
     tx_depth[name] = depth + 1
@@ -329,6 +387,7 @@ function M.disconnect(name)
     configs[name] = nil
     tx_depth[name] = nil
     commit_hooks[name] = nil
+    notify_change(name)
   else
     for k, conn in pairs(connections) do
       pcall(function() conn:close() end)
@@ -337,6 +396,7 @@ function M.disconnect(name)
     configs = {}
     tx_depth = {}
     commit_hooks = {}
+    notify_change(nil)
   end
 end
 

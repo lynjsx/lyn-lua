@@ -38,10 +38,18 @@ function M.is_debug()
   return config.debug and not Env.is_production()
 end
 
+-- Reports an unexpected error. Without a configured error_reporter the error is logged to stderr (H-02), so a
+-- production 500 (whose body says nothing) still leaves a trace server-side.
 function M.report(err, where)
   if type(config.error_reporter) == "function" then
     pcall(config.error_reporter, err, where)
+    return
   end
+  if M.quiet_reports then return end
+  pcall(function()
+    io.stderr:write(string.format("[lyn] %s error in %s: %s\n", os.date("!%Y-%m-%dT%H:%M:%SZ"), tostring(where or "?"),
+      tostring(err)))
+  end)
 end
 
 function M.map_exception(err)
@@ -99,6 +107,38 @@ function M.rpc_functions()
   return out
 end
 
+-- H-24: RPC arguments are coerced to their declared @param types (a value that doesn't fit is a 422), and arguments
+-- the function doesn't declare are refused (400) instead of being dropped or forwarded silently.
+local function coerce_rpc(v, p)
+  local t = tostring(p.type or "mixed"):lower()
+  if t == "int" or t == "integer" then
+    local n = tonumber(v)
+    if not n or n ~= math.floor(n) or n ~= n or n == math.huge or n == -math.huge then
+      RpcError.raise("Argument '" .. p.name .. "' must be an integer", 422)
+    end
+    return n
+  elseif t == "float" or t == "number" then
+    local n = tonumber(v)
+    if not n or n ~= n or n == math.huge or n == -math.huge then
+      RpcError.raise("Argument '" .. p.name .. "' must be a number", 422)
+    end
+    return n
+  elseif t == "bool" or t == "boolean" then
+    if type(v) == "boolean" then return v end
+    if v == 1 or v == "1" or v == "true" then return true end
+    if v == 0 or v == "0" or v == "false" then return false end
+    RpcError.raise("Argument '" .. p.name .. "' must be a boolean", 422)
+  elseif t == "string" then
+    if type(v) == "string" then return v end
+    if type(v) == "number" then return tostring(v) end
+    RpcError.raise("Argument '" .. p.name .. "' must be a string", 422)
+  elseif t == "table" or t == "array" then
+    if type(v) == "table" then return v end
+    RpcError.raise("Argument '" .. p.name .. "' must be an array or object", 422)
+  end
+  return v
+end
+
 -- Bind positional array OR named object args against symbol params
 function M.bind_args(sym, raw_args, req)
   local params = sym.params or {}
@@ -106,22 +146,41 @@ function M.bind_args(sym, raw_args, req)
 
   -- Check if positional list
   local is_list = str.is_list(raw_args) and (#raw_args > 0 or next(raw_args) == nil)
+  local variadic = sym.meta and sym.meta.variadic == true
+  if #params > 0 and not variadic then
+    if is_list then
+      local takes = 0
+      for _, p in ipairs(params) do if not p.is_request then takes = takes + 1 end end
+      if #raw_args > takes then
+        RpcError.raise("Too many arguments: '" .. tostring(sym.fqn) .. "' takes " .. takes, 400)
+      end
+    else
+      local known = {}
+      for _, p in ipairs(params) do known[p.name] = true end
+      for k in pairs(raw_args) do
+        if not known[k] then
+          RpcError.raise("Unknown argument '" .. tostring(k) .. "' for '" .. tostring(sym.fqn) .. "'", 400)
+        end
+      end
+    end
+  end
   local out = {}
   local pos_idx = 1
   for i, p in ipairs(params) do
     if p.is_request then
       out[i] = req
-    elseif is_list then
-      local v = raw_args[pos_idx]
-      pos_idx = pos_idx + 1
-      if v == nil or json.is_null(v) then
-        if p.has_default then v = p.default else v = nil end
-      end
-      out[i] = v
     else
-      local v = raw_args[p.name]
+      local v
+      if is_list then
+        v = raw_args[pos_idx]
+        pos_idx = pos_idx + 1
+      else
+        v = raw_args[p.name]
+      end
       if v == nil or json.is_null(v) then
         if p.has_default then v = p.default else v = nil end
+      else
+        v = coerce_rpc(v, p)
       end
       out[i] = v
     end
@@ -182,7 +241,7 @@ function M.invoke(fqn, raw_args, req)
   local bound, n_args = M.bind_args(sym, raw_args, req)
   return Attributes.call_for_rpc(sym.meta, req, function()
     return sym.fn(unpack(bound, 1, n_args))
-  end)
+  end, sym.fqn)
 end
 
 -- Handle POST /_lyn/rpc HTTP request

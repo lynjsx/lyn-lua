@@ -5,7 +5,7 @@ local Admin = require("lyn.admin.admin")
 local AppTester = require("lyn.testing.app_tester")
 local fs = require("lyn.util.fs")
 
-local BASE = "/Volumes/1tb_External/dev/lyn-lua/examples"
+local BASE = T.examples_copy()
 local AH = { ["X-Lyn-Admin"] = "1", Origin = "http://localhost:8000", ["Sec-Fetch-Site"] = "same-origin" }
 
 local function reset_all()

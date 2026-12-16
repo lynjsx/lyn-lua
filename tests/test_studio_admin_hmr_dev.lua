@@ -208,16 +208,22 @@ while fs.hrtime_ms() < deadline do
   srv:step(20)
 end
 srv:stop()
-]], "/Volumes/1tb_External/dev/lyn-lua/lua/?.lua;/Volumes/1tb_External/dev/lyn-lua/lua/?/init.lua", fs.join(dir, "lyn.json"), port_file))
+]], T.root .. "/lua/?.lua;" .. T.root .. "/lua/?/init.lua", fs.join(dir, "lyn.json"), port_file))
 
-  os.execute("luajit " .. script .. " >/dev/null 2>&1 &")
+  -- B3: run the same interpreter as this test (not whatever "luajit" is on PATH) and keep its stderr for the error.
+  local ChildProcess = require("lyn.util.child_process")
+  local interp = arg and arg[-1] or "luajit"
+  local interp_path = ChildProcess.which(interp) or ChildProcess.which("luajit")
+  T.ok(interp_path, "LuaJIT interpreter not found (tried '" .. tostring(interp) .. "' and 'luajit' on PATH)")
+  local log_file = fs.join(dir, "server.log")
+  os.execute(ChildProcess.quote(interp_path) .. " " .. ChildProcess.quote(script) .. " >" .. ChildProcess.quote(log_file) .. " 2>&1 &")
   local port = nil
-  for _ = 1, 50 do
+  for _ = 1, 150 do
     local raw = fs.read_file(port_file)
     if raw and tonumber(raw) then port = tonumber(raw); break end
     fs.sleep_ms(20)
   end
-  T.ok(port and port > 0, "DevServer did not bind ephemeral port")
+  T.ok(port and port > 0, "DevServer did not bind ephemeral port (" .. interp_path .. "): " .. tostring(fs.read_file(log_file) or ""))
 
   local c1 = io.popen("curl -sS -m 2 http://127.0.0.1:" .. port .. "/")
   local body1 = c1:read("*a"); c1:close()

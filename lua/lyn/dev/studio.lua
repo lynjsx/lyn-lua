@@ -170,6 +170,19 @@ function M:_require_same_origin_frame(req, fn)
   return fn()
 end
 
+-- The dev-only HMR endpoint uses the same peer rule as Studio (H-01): the raw socket peer must be loopback
+-- (X-Forwarded-For is never consulted) unless a Studio guard is configured and allows the request.
+function M:refuse_peer(req)
+  if self.guard ~= nil then
+    if self.guard(req) == true then return nil end
+    return Response.json({ error = "Forbidden" }, 403)
+  end
+  if not is_loopback(req.raw_peer or req.ip) then
+    return Response.json({ error = "Lyn dev tools only answer requests from this machine" }, 403)
+  end
+  return nil
+end
+
 function M:handle(req)
   local refused = self:refuse_request(req)
   if refused then return refused end
