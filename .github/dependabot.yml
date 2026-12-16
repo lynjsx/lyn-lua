@@ -1,0 +1,12 @@
+version: 2
+updates:
+  # npm: the runtime build tooling (terser) in package.json. Lyn Lua itself has no LuaRocks dependencies.
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+  # GitHub Actions used by .github/workflows
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"

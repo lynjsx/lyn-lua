@@ -7,3 +7,16 @@ examples/*/data/storage/
 *.log
 .DS_Store
 coverage.json
+# Secrets, local databases, runtime data and coverage output (H-34)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.db
+*.db-*
+/storage/
+examples/*/storage/
+coverage/
+coverage.txt
