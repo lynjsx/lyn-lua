@@ -210,9 +210,17 @@ end
 function M.transpile_expr(expr_code, env)
   local tokens = M.tokenize(expr_code, env.path)
   local pos = 1
+  local RESERVED_OUTER = { s = "_l_s", p = "_l_p", e = "_l_e" }
+  local function map_local(name)
+    return RESERVED_OUTER[name] or name
+  end
+
+  local prop_ref = env.prop_ref or "p"
   local init_locals = {}
   if type(env.locals) == "table" then
-    for k, v in pairs(env.locals) do init_locals[k] = v end
+    for k, v in pairs(env.locals) do
+      init_locals[k] = type(v) == "string" and v or map_local(k)
+    end
   end
   local locals_stack = { init_locals }
   local used_await = false
@@ -250,7 +258,7 @@ function M.transpile_expr(expr_code, env)
 
   local function push_scope(names)
     local sc = {}
-    for _, n in ipairs(names or {}) do sc[n] = true end
+    for _, n in ipairs(names or {}) do sc[n] = map_local(n) end
     locals_stack[#locals_stack + 1] = sc
   end
 
@@ -258,15 +266,21 @@ function M.transpile_expr(expr_code, env)
     locals_stack[#locals_stack] = nil
   end
 
-  local function is_local(name)
+  local function local_js(name)
     for i = #locals_stack, 1, -1 do
-      if locals_stack[i][name] then return true end
+      if locals_stack[i][name] then return locals_stack[i][name] end
     end
-    return false
+    return nil
+  end
+
+  local function is_local(name)
+    return local_js(name) ~= nil
   end
 
   local function declare_local(name)
-    locals_stack[#locals_stack][name] = true
+    local mapped = map_local(name)
+    locals_stack[#locals_stack][name] = mapped
+    return mapped
   end
 
   local parse_expr
@@ -289,8 +303,9 @@ function M.transpile_expr(expr_code, env)
       end
       return "null"
     end
-    if is_local(name) then
-      return name
+    local mapped_local = local_js(name)
+    if mapped_local then
+      return mapped_local
     end
     if env.states and env.states[name] then
       return "s." .. name
@@ -304,7 +319,7 @@ function M.transpile_expr(expr_code, env)
     end
     if env.props and env.props[name] then
       if env.on_prop_read then env.on_prop_read(name) end
-      return "p." .. name
+      return prop_ref .. "." .. name
     end
     if env.calls and env.calls[name] ~= nil then
       return "((...__a)=>s.__call(" .. tostring(env.calls[name]) .. ",...__a))"
@@ -330,7 +345,7 @@ function M.transpile_expr(expr_code, env)
     end
     -- Treat unknown top-level variable as prop fallback so closure captures work
     if env.on_prop_read then env.on_prop_read(name) end
-    return "p." .. name
+    return prop_ref .. "." .. name
   end
 
   -- Check if current position starts an arrow function: () => ..., (a, b) => ..., a => ...
@@ -385,22 +400,26 @@ function M.transpile_expr(expr_code, env)
     local fn_async = used_await
     used_await = prev_await
     pop_scope()
+    local mapped_params = {}
+    for idx, pname in ipairs(params) do mapped_params[idx] = map_local(pname) end
     local prefix = fn_async and "async " or ""
-    return prefix .. "(" .. table.concat(params, ",") .. ")=>" .. body_js
+    return prefix .. "(" .. table.concat(mapped_params, ",") .. ")=>" .. body_js
   end
 
   local function parse_lua_function()
     expect("punct", "(")
     local params = {}
+    local js_params = {}
     if not match("punct", ")") then
       repeat
         if match("punct", "...") then
-          params[#params + 1] = "...__varargs"
-          declare_local("__varargs")
+          params[#params + 1] = "__varargs"
+          js_params[#js_params + 1] = "...__varargs"
           break
         end
         local id = expect("ident").value
         params[#params + 1] = id
+        js_params[#js_params + 1] = map_local(id)
       until not match("punct", ",")
       expect("punct", ")")
     end
@@ -413,7 +432,7 @@ function M.transpile_expr(expr_code, env)
     used_await = prev_await
     pop_scope()
     local prefix = fn_async and "async " or ""
-    return prefix .. "(" .. table.concat(params, ",") .. ")=>{" .. table.concat(stmts, ";") .. "}"
+    return prefix .. "(" .. table.concat(js_params, ",") .. ")=>{" .. table.concat(stmts, ";") .. "}"
   end
 
   local function parse_table_literal()
@@ -743,9 +762,9 @@ function M.transpile_expr(expr_code, env)
     if match("kw", "local") then
       if match("kw", "function") then
         local name = expect("ident").value
-        declare_local(name)
+        local jname = declare_local(name)
         local fn_js = parse_lua_function()
-        return "const " .. name .. "=" .. fn_js
+        return "const " .. jname .. "=" .. fn_js
       end
       local names = {}
       repeat
@@ -759,8 +778,8 @@ function M.transpile_expr(expr_code, env)
       end
       local decls = {}
       for idx, name in ipairs(names) do
-        declare_local(name)
-        decls[#decls + 1] = "let " .. name .. "=" .. (vals[idx] or "null")
+        local jname = declare_local(name)
+        decls[#decls + 1] = "let " .. jname .. "=" .. (vals[idx] or "null")
       end
       return table.concat(decls, ";")
     elseif match("kw", "return") then
@@ -811,10 +830,11 @@ function M.transpile_expr(expr_code, env)
         local step_e = match("punct", ",") and parse_expr() or "1"
         expect("kw", "do")
         push_scope({ v1 })
+        local jv1 = map_local(v1)
         local body = parse_block_stmts({ ["end"] = true })
         pop_scope()
         expect("kw", "end")
-        return "for(let " .. v1 .. "=" .. start_e .. ",__st=" .. step_e .. ";__st>=0?" .. v1 .. "<=" .. stop_e .. ":" .. v1 .. ">=" .. stop_e .. ";" .. v1 .. "+=__st){" .. table.concat(body, ";") .. "}"
+        return "for(let " .. jv1 .. "=" .. start_e .. ",__st=" .. step_e .. ";__st>=0?" .. jv1 .. "<=" .. stop_e .. ":" .. jv1 .. ">=" .. stop_e .. ";" .. jv1 .. "+=__st){" .. table.concat(body, ";") .. "}"
       else
         local v2 = match("punct", ",") and expect("ident").value or "__val"
         expect("kw", "in")
@@ -824,13 +844,14 @@ function M.transpile_expr(expr_code, env)
         expect("punct", ")")
         expect("kw", "do")
         push_scope({ v1, v2 })
+        local jv1, jv2 = map_local(v1), map_local(v2)
         local body = parse_block_stmts({ ["end"] = true })
         pop_scope()
         expect("kw", "end")
         if iter_fn == "ipairs" then
-          return "for(let __i=0,__a=__pe.php.values(" .. target .. ");__i<__a.length;__i++){let " .. v1 .. "=__i+1," .. v2 .. "=__a[__i];" .. table.concat(body, ";") .. "}"
+          return "for(let __i=0,__t=" .. target .. ",__a=Array.isArray(__t)?__t:Object.values(__t||{});__i<__a.length;__i++){let " .. jv1 .. "=__i+1," .. jv2 .. "=__a[__i];" .. table.concat(body, ";") .. "}"
         else
-          return "for(const [" .. v1 .. "," .. v2 .. "] of __pe.php.entries(" .. target .. ")){" .. table.concat(body, ";") .. "}"
+          return "for(const [" .. jv1 .. "," .. jv2 .. "] of Object.entries(" .. target .. "||{})){" .. table.concat(body, ";") .. "}"
         end
       end
     end
@@ -930,7 +951,8 @@ function M.transpile_handler(expr_code, env)
   -- If referencing a component prop handler directly: onClick={on_click}
   if trimmed:match("^[A-Za-z_][A-Za-z0-9_]*$") and env.props and env.props[trimmed] then
     if env.on_prop_read then env.on_prop_read(trimmed) end
-    return "(s,p,e)=>{if(typeof p." .. trimmed .. "==='function')return p." .. trimmed .. "(e);}", false
+    local pref = env.prop_ref or "p"
+    return "(s,p,e)=>{if(typeof " .. pref .. "." .. trimmed .. "==='function')return " .. pref .. "." .. trimmed .. "(e);}", false
   end
 
   -- Standard arrow or Lua function expression

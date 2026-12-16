@@ -641,15 +641,21 @@ function M:_api_login(req)
       if res[Auth.config().id_column] ~= nil then Auth.login(res) end
     end
   elseif M.has_env_credentials() then
-    local env_u = env_str("LYN_ADMIN_EMAIL") or env_str("LYN_ADMIN_USER") or "admin"
+    local env_email = env_str("LYN_ADMIN_EMAIL")
+    local env_user = env_str("LYN_ADMIN_USER")
+    local env_u = env_email or env_user or "admin"
     local env_hash = env_str("LYN_ADMIN_PASSWORD_HASH")
     local env_pass = env_str("LYN_ADMIN_PASSWORD")
-    local u_ok = crypto.timing_safe_equal(env_u:lower(), identity:lower())
+    local id_low = identity:lower()
+    local u_ok = false
+    if env_email and crypto.timing_safe_equal(env_email:lower(), id_low) then u_ok = true end
+    if env_user and crypto.timing_safe_equal(env_user:lower(), id_low) then u_ok = true end
+    if not env_email and not env_user and crypto.timing_safe_equal("admin", id_low) then u_ok = true end
     local p_ok = false
     if env_hash then p_ok = Auth.verify(password, env_hash)
     elseif env_pass then p_ok = crypto.timing_safe_equal(env_pass, password) end
     if u_ok and p_ok then
-      user = { id = "env-admin", name = env_u, email = env_u, role = "admin" }
+      user = { id = "env-admin", name = env_user or env_u, email = env_email or env_u, role = "admin" }
     end
   elseif self:_has_db_users() then
     local row = Auth.attempt(identity, password)

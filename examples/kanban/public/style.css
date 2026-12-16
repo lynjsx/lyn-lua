@@ -413,3 +413,7 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent-soft
 .sf-login { max-width: 380px; margin: 60px auto; background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 24px; display: flex; flex-direction: column; gap: 12px; }
 .sf-login input { background: #0f172a; border: 1px solid #334155; color: #fff; padding: 10px 12px; border-radius: 6px; }
 .sf-err { color: #fda4af; background: rgba(244,63,94,.15); padding: 8px 12px; border-radius: 6px; font-size: 13px; margin: 0; }
+.sf-msg { color: #6ee7b7; background: rgba(16,185,129,.15); padding: 8px 12px; border-radius: 6px; font-size: 13px; }
+.sf-page .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; text-transform: uppercase; background: rgba(99,102,241,.2); color: #a5b4fc; margin-left: 6px; }
+.sf-page ul { list-style: none; padding: 0; margin: 12px 0 0; display: flex; flex-direction: column; gap: 8px; }
+.sf-page li { background: #0f172a; border: 1px solid #334155; border-radius: 8px; padding: 10px 14px; font-size: 13.5px; }

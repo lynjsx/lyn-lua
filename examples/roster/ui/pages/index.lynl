@@ -30,6 +30,14 @@ function SchedulePage()
     return deptFilter == "" or s.department == deptFilter
   end)
 
+  local function quickShift()
+    local day = "2026-12-" .. tostring(16 + (#shifts % 12))
+    local created = create_shift(1, day, "09:00", "17:00", deptFilter ~= "" and deptFilter or "ICU")
+    if created then
+      shifts = table_merge(shifts, { created })
+    end
+  end
+
   return (
     <section class="sg-page">
       <div class="sg-head">
@@ -40,7 +48,7 @@ function SchedulePage()
           <option value="ER">ER</option>
         </select>
         <button type="button" onClick={function() modalOpen = not modalOpen end}>Payroll Export</button>
-        <button type="button" onClick={function() create_shift(1, "2026-12-16", "09:00", "17:00", "ICU") end}>+ Quick Shift</button>
+        <button type="button" onClick={quickShift}>+ Quick Shift</button>
       </div>
       {modalOpen and <div class="sg-modal" style={"z-index:" .. z_index("modal")}><p>Export ready for {#staff} staff members.</p><button type="button" onClick={function() run_payroll_export(); modalOpen = false end}>Run Export</button></div> or ""}
       <table>

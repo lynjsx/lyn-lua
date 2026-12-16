@@ -65,11 +65,13 @@ function M.compile(src, opts)
 
   local local_fn_names = {}
   local local_comp_names = {}
+  local local_comp_ast = {}
   for _, fn in ipairs(funcs) do
     local fqn = module_prefix ~= "" and (module_prefix .. "." .. fn.name) or fn.name
     fn.fqn = fqn
     if fn.is_component then
       local_comp_names[fn.name] = fqn
+      local_comp_ast[fn.name] = fn
     else
       local_fn_names[fn.name] = fqn
     end
@@ -287,7 +289,7 @@ function M.compile(src, opts)
         lh.is_async = is_async or (js_fn:sub(1, 6) == "async ")
       end
 
-      -- Browser-side JSX emitter -> __pe.h(...) / __pe.frag(...)
+      -- Browser-side JSX emitter -> __pe.h(...) / __pe.frag(...) + inline stateless local components
       emit_jsx_js = function(node, env)
         if node.is_fragment then
           local cjs = {}
@@ -300,6 +302,74 @@ function M.compile(src, opts)
             end
           end
           return "__pe.frag([" .. table.concat(cjs, ",") .. "])"
+        end
+        if node.is_component and local_comp_ast[node.tag] then
+          local depth = (env.comp_depth or 0) + 1
+          local active = env.comp_stack or {}
+          if not active[node.tag] and depth <= 8 then
+            local cfn = local_comp_ast[node.tag]
+            local perm_js = nil
+            local key_js = nil
+            local props_js = {}
+            for _, a in ipairs(node.attrs) do
+              if a.name == "permission" then
+                perm_js = a.kind == "string" and json.encode(a.value) or LuaToJs.transpile_expr(a.expr.code, env)
+              elseif a.name == "key" then
+                key_js = a.kind == "string" and json.encode(a.value) or (a.kind == "expr" and LuaToJs.transpile_expr(a.expr.code, env) or "true")
+              elseif a.kind == "bool" then
+                props_js[#props_js + 1] = json.encode(a.name) .. ":true"
+              elseif a.kind == "string" then
+                props_js[#props_js + 1] = json.encode(a.name) .. ":" .. json.encode(a.value)
+              elseif a.kind == "expr" then
+                local v_js = LuaToJs.transpile_expr(a.expr.code, env)
+                props_js[#props_js + 1] = json.encode(a.name) .. ":" .. v_js
+              end
+            end
+            if #node.children > 0 then
+              local cjs = {}
+              for _, c in ipairs(node.children) do
+                if c.kind == "text" then cjs[#cjs + 1] = json.encode(c.value)
+                elseif c.kind == "element" then cjs[#cjs + 1] = emit_jsx_js(c, env)
+                elseif c.kind == "expr" then cjs[#cjs + 1] = LuaToJs.transpile_expr(c.code, env) end
+              end
+              props_js[#props_js + 1] = '"children":__pe.frag(' .. table.concat(cjs, ",") .. ")"
+            end
+            local c_props = { children = true }
+            for _, pn in ipairs(cfn.params or {}) do c_props[pn] = true end
+            local next_stack = {}
+            for k, v in pairs(active) do next_stack[k] = v end
+            next_stack[node.tag] = true
+            local pref = "__cp" .. tostring(depth)
+            local child_comp_env = {
+              states = {},
+              props = c_props,
+              prop_ref = pref,
+              derived = {},
+              calls = {},
+              local_handlers = {},
+              jsx_nodes = jsx_nodes,
+              emit_jsx = emit_jsx_js,
+              resolve_server_fn = resolve_server_fn,
+              in_handler = false,
+              path = path,
+              src = src,
+              comp_depth = depth,
+              comp_stack = next_stack,
+              on_server_call = env.on_server_call,
+              on_nav = env.on_nav,
+            }
+            local fn_src = "function()\n" .. table.concat(cfn.body_lines or {}, "\n") .. "\nend"
+            local body_fn_js = LuaToJs.transpile_expr(fn_src, child_comp_env)
+            local render_fn = body_fn_js:gsub("^%(%)=>", "(" .. pref .. ")=>", 1)
+            local call_c = "((" .. render_fn .. ")({" .. table.concat(props_js, ",") .. "}))"
+            if key_js then
+              call_c = "((__kv=>{if(__kv&&typeof __kv==='object')__kv.key=" .. key_js .. ";return __kv;})(" .. call_c .. "))"
+            end
+            if perm_js then
+              return "(__pe.php.is_allowed(" .. perm_js .. ")?" .. call_c .. ":null)"
+            end
+            return call_c
+          end
         end
         local perm_js = nil
         local props_js = {}
