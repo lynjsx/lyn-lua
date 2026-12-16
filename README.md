@@ -1,6 +1,6 @@
 # Lyn Lua (`lyn-lua`)
 
-Full-stack **LuaJIT + JSX** web framework with zero LuaRocks dependencies — a complete Lua port of [Lyn PHP](file:///Volumes/1tb_External/dev/phpeir) featuring exact visual and functional parity for **Lyn Studio**, the **Application Admin Console**, **instant SSE HMR**, full-stack backend batteries, LSP 3.17, CLI, and 7 complete demo applications.
+Full-stack **LuaJIT + JSX** web framework with zero LuaRocks dependencies — a complete Lua port of [Lyn PHP](https://lynjsx.com/php) featuring exact visual and functional parity for **Lyn Studio**, the **Application Admin Console**, **instant SSE HMR**, full-stack backend batteries, LSP 3.17, CLI, and 7 complete demo applications.
 
 ## Highlights
 

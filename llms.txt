@@ -1,14 +1,74 @@
-# Lyn Lua — LLM Quick Reference
-Framework: lyn-lua (LuaJIT 2.1+, zero LuaRocks deps, extension `.lynl`, CLI `bin/lynlua`)
-Annotations (Lua comments above functions):
-- `-- @route('/path')` or `-- @route('POST', '/api/items/{id}')`
-- `-- @auth` or `-- @auth('admin')`
-- `-- @permission('tasks.delete')`
-- `-- @rate_limit(60, 60)`
-- `-- @middleware('cors')`
-- `-- @service('billing')`
-- `-- @admin(group="Ops", type="stats|table|chart|log|detail|form|import|action|custom", title="...")`
-- `-- @param name type [= default]`
-JSX rules: camelCase events (`onClick`, `onInput`, `onChange`, `onSubmit`, `onDragStart`, `onDragOver`, `onDrop`), no inline `on*="..."` strings, `{expr}` interpolation, `key={id}` on list items, `permission="perm.key"` RBAC gating.
-Built-ins: `context(name, init)`, `live(ch, init)`, `call(fn, ...)`, `navigate(url)`, `is_allowed(key)`, `db(table)`, `validate(data, rules)`, `dispatch(job, payload)`, `z_index(layer)`, `Page.title/head/status/redirect/not_found`.
-Dashboards: Studio `/_lyn/studio`, Admin Console `/_lyn/admin`, HMR `/_lyn/hmr`, RPC `/_lyn/rpc`, Live `/_lyn/live`.
+# Lyn Lua (.lynl · v0.8.1)
+
+> Version: v0.8.1 · Canonical: https://lynjsx.com/lua/llms.txt · Pinned: https://lynjsx.com/lua/v0.8.1/llms.txt · Umbrella: https://lynjsx.com/llms.txt
+> Full-stack reactive web framework for **LuaJIT 2.1+** with **zero LuaRocks dependencies** and no bundler or Node.js required at runtime. Components are capitalized Lua functions returning inline JSX in `.lynl` files. Static components ship **0 bytes of JS**; interactive islands compile Lua handlers & derived locals to minimal tree-shaken JavaScript with SourceMap v3 VLQ maps, and backend functions called from event handlers become CSRF-protected server RPCs (`POST /_lyn/rpc`) with zero `async`/`await`.
+
+## Quickstart
+
+```bash
+./bin/lynlua new my-app --saas           # presets: default, --minimal, --api, --saas
+./bin/lynlua check my-app                # static-check all .lynl files
+./bin/lynlua list my-app                 # inspect pages, endpoints, RPCs
+./bin/lynlua serve my-app --port=8000    # DevServer + instant SSE HMR + Studio + Admin
+./bin/lynlua serve examples/kanban --port=8000
+```
+
+Complete showcase apps: `examples/kanban` (SprintFlow), `examples/roster` (ShiftGrid), `examples/coop` (BayaniCoop), `examples/forum` (Agora FTS5), `examples/board` (Sprint Board), `examples/site` (Tea & Craft Storefront), and `examples/app.lynl`.
+
+## Example `.lynl` Page
+
+```lua
+-- ui/pages/notes.lynl
+function save_note(text)
+  return "Saved: " .. string.upper(trim(tostring(text or "")))
+end
+
+-- @route('/notes')
+function Notes()
+  Page.title("Notes — Lyn Lua")
+  local text = ""
+  local msg = ""
+
+  return (
+    <section>
+      <input value={text} onInput={function(e) text = e.target.value end} />
+      <button onClick={function() msg = save_note(text) end}>Save</button>
+      {msg ~= "" and <p>{msg}</p> or nil}
+    </section>
+  )
+end
+```
+
+## Core Rules & Annotations
+
+- **Capitalized function = Component** (`function TaskCard(task)`), rendered as `<TaskCard task={t} />`. **Lowercase function = Server RPC / endpoint** (`function create_task(title)`).
+- **Zero `async`/`await`**: calling a lowercase server function inside `onClick`/`onSubmit`/`onDrop` automatically compiles to `await __lyn.callServer(...)`.
+- **Annotations** (Lua comments directly above functions):
+  - `-- @route('/path')` or `-- @route('POST', '/api/items/{id}')`
+  - `-- @auth` or `-- @auth('admin')`
+  - `-- @permission('tasks.delete', label='Delete Tasks', group='Tasks')`
+  - `-- @rate_limit(60, 60)`
+  - `-- @middleware('cors')`
+  - `-- @service('billing')`
+  - `-- @admin(group="Ops", type="stats|table|chart|log|detail|form|import|action|custom", title="...", order=10)`
+  - `-- @param name type [= default]`
+- **JSX rules**: camelCase events (`onClick`, `onInput`, `onChange`, `onSubmit`, `onDragStart`, `onDragOver`, `onDrop`), `{expr}` HTML-escaped interpolation, `key={id}` on list items, `permission="perm.key"` RBAC gating, `<div html={trusted} />` for raw HTML.
+- **Built-ins**: `context(name, init)`, `live(expr)` / `live(ch, init)`, `call(target, opts)`, `navigate(url, opts)`, `is_allowed(key)` / `isAllowed(key)`, `db(table)`, `validate(data, rules)`, `dispatch(job, payload)`, `z_index(layer)`, `Page.title/head/status/redirect/not_found`, `table_map`, `table_filter`, `table_merge`, `trim`.
+- **Application Admin Console (`/_lyn/admin`) & Granular RBAC Permission Objects**:
+  - Auto-discovers `-- @admin(...)` panels grouped into tabs with 9 typed renderers (`stats`, `table`, `chart`, `log`, `detail`, `form`, `import` CSV, `action`, `custom`), built-in Login + Localhost Dev Quick Admin Sign-In, CSV Import/Export, SVG-only icons, Tab Docs, and fixed 9-guide Documentation dock.
+  - Define **Permission Objects** via `<button permission="tasks.delete">`, `<Panel permission="billing.view" />`, `-- @permission('tasks.delete')`, or `is_allowed('tasks.delete')` / `isAllowed('tasks.delete')` (enforced in SSR + `<meta name="lyn-permissions">` browser hydration; persisted to 7 `lyn_*` SQL RBAC tables).
+- **Full-Stack Zero-Dependency Batteries (LuaJIT `ffi` + `bit`)**:
+  - SQLite FFI `Db` + `Query` + `Schema` + `Migrator` + ActiveRecord `Model`
+  - `Auth` + `Session` + `OAuth` PKCE + `RateLimiter` + `Permissions` + 27-rule `Validator`
+  - `LocalDisk` + pure-Lua AWS SigV4 `S3Disk` Storage + RFC 5322 `Mailer` (SMTP/Resend/Postmark/Mailgun/Log/Array)
+  - SQL `Queue` + live progress, 5-field Cron `Schedule`, Realtime `Live` (SQLite/SSE/Redis/Mercure)
+  - `--split` Microservices `Mesh` + `ServiceAuth`, OpenResty / Nginx-Lua adapter (`handle_ngx`, `island`)
+  - Instant push-first SSE + poll **HMR** (`/_lyn/hmr`), **Lyn Studio** (`/_lyn/studio`), LSP 3.17 (`lynlua lsp`), `AppTester` & `BrowserSession`
+
+## Docs
+
+- [Overview & Architecture](README.md) · [Getting Started](docs/getting-started.md) · [Snippets](docs/snippets.md) · [CLI](docs/cli.md)
+- [Components & State](docs/components.md) · [Pages & SPA Nav](docs/pages.md) · [Shared Context](docs/context.md)
+- [Endpoints & Validation](docs/endpoints.md) · [Database & ORM](docs/database.md) · [Storage & Mail](docs/storage-and-mail.md)
+- [Auth & Middleware](docs/auth-and-middleware.md) · [Live, Queue & Cron](docs/live-queue-schedule.md) · [Microservices & OpenResty](docs/microservices-openresty.md)
+- [HMR, Studio, LSP & Testing](docs/studio-hmr-lsp-testing.md) · [Admin Console & Granular RBAC](docs/admin.md)
