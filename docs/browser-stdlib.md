@@ -31,13 +31,49 @@ Students often worry about subtle bugs between Lua and JavaScript. Lyn Lua prese
 
 | Lua Feature | How Lyn Lua Compiles It in the Browser |
 | --- | --- |
-| 1-based array indexing (`items[1]`) | Compiled via `lua_index` / `lua_set_index`: `items[1]` reads JS index `0`, and `items[1] = nil` removes index `0`. |
-| Length operator (`#items`, `#str`) | Compiled via `len(v)`: works on strings, arrays, and key-value tables (returns `0` for `nil`). |
+| 1-based array indexing (`items[1]`) | Compiled via `lua_index` / `lua_put`: `items[1]` reads JS index `0`. `t[k] = nil` and `t.k = nil` remove the key (a list's last item goes; one in the middle leaves a hole, as in Lua). A list given any other key (`t.name = ...` on `{}`) becomes a map. |
+| Length operator (`#items`, `#str`) | Compiled via `lua_len(v)`: a string's bytes, a table's sequence length (`#{ a = 1 }` is `0`). `len(t)` / `count(t)` count every key, as on the server. |
 | Lua truthiness (`if x then`) | Compiled via `lua_bool(v)`: only `false` and `nil` are falsy! `0` and `""` are **truthy**, just like Lua. |
-| String concatenation (`a .. b`) | Compiled via `lua_concat(a, b)`: converts numbers safely and treats `nil` as `""` in browser expressions. |
-| Equality (`==`, `~=`) | Compiled to JavaScript equality checks matching Lua's behavior. |
+| String concatenation (`a .. b`) | Compiled via `lua_concat(a, b)`: numbers written as LuaJIT writes them (`%.14g`: `0.1 + 0.2 .. ""` is `"0.3"`, `1e15` is `"1e+15"`); `nil` becomes `""` in the browser (an error in Lua). |
+| Equality (`==`, `~=`) | Compiled to `===` (tables and browser objects by identity, `1 ~= "1"`); `x == nil` is also true for a missing key. |
+| Arithmetic (`+`, `%`) | `"10" + 1` is `11` (`lua_add` coerces numeric strings as Lua does); `-7 % 3` is `2` (`lua_mod`: the divisor's sign). |
+| Tables (`{ ... }`, `pairs`, `ipairs`) | A list literal is a JS array; one with keys is a plain object, or built by `lua_table()` (in source order) when a key is computed, integer-like or mixed with list items. `pairs` gives a list's keys as `1..n` and a map's keys in their order; `ipairs` stops at the first `nil`. |
 | 1-based `string.sub(s, 1, 3)` | Supports negative indices (`string.sub(s, -3)`) and inclusive 1-based bounds, matching LuaJIT! |
 | Colon string methods (`s:lower()`, `s:sub(1, 4)`) | Supported for `lower`, `upper`, `sub`, `find`, `gsub`, `rep`, `reverse`, `len`, `format`, and `byte`. |
+
+## Tables: Key Order, Key Types and Numbers
+
+A table in the browser is a JS array (a list) or a plain object (a map), and JS lists an object's integer-like keys
+(`"2"`, `"10"`) first, in ascending order. Lyn Lua keeps Lua's view of them:
+
+- **Key order.** Lua gives `pairs()` no order, so on the server it is whatever LuaJIT does. Where the server is
+  deterministic, the browser agrees: `json_encode` sorts a map's keys as `lyn.util.json` does, and state the server
+  sends (a component's state, RPC results, live events) keeps the key order of the server's JSON. Its JSON
+  (`{"10":2,"2":3,"b":1}`) is read with `__pe.php.parseJson`, not `JSON.parse`, so `pairs(t)` gives `10, 2, b`, and
+  what the browser sends back is the same text. A map built in the browser loops in the order its keys were added
+  (a key removed and added again goes last). Don't rely on that order in code the server also runs.
+- **`1` and `"1"` are one key in the browser.** In Lua they are two different keys; a JS object has one property
+  `"1"`. The browser reads it as the number `1`: `{ [1] = "a", ["1"] = "b" }` has the one key `1` (`"b"`), and
+  `json_decode('{"1":"a"}')[1]` is `"a"` in the browser but `nil` on the server, where the key is the string `"1"`.
+  A float key is its string (`t[1.5]` is the key `"1.5"`) and so is a boolean one (`t[true]` is `t["true"]`).
+- **A list given another key becomes a map.** `local t = {}` is a JS array; `t.name = "x"` replaces it with a map
+  (keys `1..n` for its items). The variable, state or prop you assigned through gets the new map; another reference
+  to the old list (a function's parameter, say) still sees the list.
+- **Holes.** `t[2] = nil` in `{ 1, 2, 3 }` leaves a hole, as in Lua: `ipairs` stops at it, and `json_encode` writes
+  an object (`{"1":1,"3":3}`). `#t` of a table with holes is any of its borders in Lua; the browser gives the list's
+  length without trailing `nil`s. A list `json_decode` read with a `null` in it stays a list in the browser.
+- **Numbers.** LuaJIT and JS both have only doubles, so there is no int/float split. Numbers are written as LuaJIT
+  writes them (`%.14g`) by `tostring`, `..`, `table.concat`, `string.format("%s")`, `json_encode`, text bindings and
+  attribute values. `tostring(0/0)` is `"nan"` (LuaJIT prints `"-nan"` on some platforms).
+- **Errors Lua raises.** Comparing a number with a string (`1 < "2"`), arithmetic on a non-numeric string, or
+  concatenating `nil` raise errors in Lua; in the browser the comparison is JS's, `..` treats `nil` as `""`, and
+  `"abc" + 1` throws.
+- **Attributes.** `class={ { "btn", active = flag } }`, `style={ { color = c } }` and boolean attributes
+  (`disabled={0}` is disabled: `0` is true) render as `lyn.runtime.html` writes them: the list's items, then the
+  string keys whose value is true, sorted.
+
+`tests/test_parity.lua` runs the same fixtures through LuaJIT and, compiled, through Node on `runtime/dist`, and
+compares the results with each key's type shown.
 
 ## Complete Reference: Browser-Supported Lua & Lyn Functions
 
@@ -47,9 +83,10 @@ All functions below are verified directly against `lua/lyn/compiler/lua_to_js.lu
 
 | Lua Call | Behavior in Browser |
 | --- | --- |
-| `len(v)` / `#v` / `count(v)` | Length of string, array, or object key count (`0` for `nil`). |
-| `tostring(v)` | Converts value to string (`nil` -> `"nil"`, `true` -> `"true"`). |
-| `tonumber(v, base)` | Parses number (optional radix `base`); returns `nil` if invalid. |
+| `len(v)` / `count(v)` | A string's bytes, or a table's number of keys (`0` for `nil`). |
+| `#v` | A string's bytes, or a table's sequence length (`0` for a map). |
+| `tostring(v)` | As LuaJIT: `nil` -> `"nil"`, numbers with `%.14g` (`1/3` -> `"0.33333333333333"`, `1/0` -> `"inf"`). |
+| `tonumber(v, base)` | As LuaJIT: decimal, hex (`0x1p4`), binary (`0b101`), `inf`/`nan`; with `base`, digits of that base only; `nil` if invalid. |
 | `type(v)` | Returns Lua type name: `"nil"`, `"boolean"`, `"number"`, `"string"`, `"function"`, or `"table"`. |
 
 ### 2. String Functions (`string.*` & Lyn String Helpers)
@@ -113,7 +150,7 @@ All functions below are verified directly against `lua/lyn/compiler/lua_to_js.lu
 | `math.clamp(n, lo, hi)` | Clamps `n` into `[lo, hi]`. |
 | `math.random([m [, n]])` | `0..1` float, `1..m` int, or `m..n` int (Lua-compatible). |
 | `os.time()` / `time()` | Current Unix timestamp in seconds. |
-| `json_encode(v, pretty)` / `json_decode(s)` | JSON serialization and safe parsing (`nil` on invalid JSON). |
+| `json_encode(v, opts)` / `json_decode(s)` | As `lyn.util.json`: a table with keys `1..n` is a list, any other an object with its keys sorted; `opts` is `{ pretty = true, sort_keys = false }` (or `true` for pretty). `json_decode` keeps the text's key order, drops `null` keys, and returns `nil` on invalid JSON. |
 | `z_index(layer, offset)` / `z_index_next` / `z_index_current` / `z_index_release` | Semantic stacking layer helpers matching `lyn.runtime.z_index`. |
 | `is_allowed(key)` / `isAllowed(key)` | Checks RBAC permissions against `<meta name="lyn-permissions">` (supports `*`, `group.*`, and pipe-separated OR expressions). |
 

@@ -124,15 +124,34 @@ function M.tokenize(src, path)
       while i <= len do
         local c = src:sub(i, i)
         if c == "\\" then
+          -- Lua's escapes (LuaJIT 2.1): \n \t ..., \ddd, \xXX, \u{XXX}, \z
           local nxt = src:sub(i + 1, i + 1)
-          if nxt == "n" then buf[#buf + 1] = "\n"
-          elseif nxt == "r" then buf[#buf + 1] = "\r"
-          elseif nxt == "t" then buf[#buf + 1] = "\t"
-          elseif nxt == "\\" then buf[#buf + 1] = "\\"
-          elseif nxt == "'" then buf[#buf + 1] = "'"
-          elseif nxt == '"' then buf[#buf + 1] = '"'
-          else buf[#buf + 1] = nxt end
-          i = i + 2
+          local simple = { n = "\n", r = "\r", t = "\t", a = "\a", b = "\b", f = "\f", v = "\v", ["\n"] = "\n" }
+          if simple[nxt] then
+            buf[#buf + 1] = simple[nxt]
+            i = i + 2
+          elseif nxt:match("%d") then
+            local digits = src:match("^%d%d?%d?", i + 1)
+            buf[#buf + 1] = string.char(math.min(255, tonumber(digits)))
+            i = i + 1 + #digits
+          elseif nxt == "x" and src:match("^%x%x", i + 2) then
+            buf[#buf + 1] = string.char(tonumber(src:sub(i + 2, i + 3), 16))
+            i = i + 4
+          elseif nxt == "u" and src:match("^{%x+}", i + 2) then
+            local hex = src:match("^{(%x+)}", i + 2)
+            local cp = tonumber(hex, 16)
+            if cp < 0x80 then buf[#buf + 1] = string.char(cp)
+            elseif cp < 0x800 then buf[#buf + 1] = string.char(0xC0 + math.floor(cp / 64), 0x80 + cp % 64)
+            elseif cp < 0x10000 then buf[#buf + 1] = string.char(0xE0 + math.floor(cp / 4096), 0x80 + math.floor(cp / 64) % 64, 0x80 + cp % 64)
+            else buf[#buf + 1] = string.char(0xF0 + math.floor(cp / 262144), 0x80 + math.floor(cp / 4096) % 64, 0x80 + math.floor(cp / 64) % 64, 0x80 + cp % 64) end
+            i = i + 4 + #hex
+          elseif nxt == "z" then
+            local _, e = src:find("^%s*", i + 2)
+            i = e + 1
+          else
+            buf[#buf + 1] = nxt
+            i = i + 2
+          end
         elseif c == q then
           i = i + 1
           break
@@ -258,9 +277,10 @@ function M.transpile_expr(expr_code, env)
     locals_stack[#locals_stack] = nil
   end
 
+  -- true for a local, "const" for a local function (compiled to a const)
   local function is_local(name)
     for i = #locals_stack, 1, -1 do
-      if locals_stack[i][name] then return true end
+      if locals_stack[i][name] then return locals_stack[i][name] end
     end
     return false
   end
@@ -272,6 +292,10 @@ function M.transpile_expr(expr_code, env)
   local parse_expr
   local parse_block_stmts
   local parse_stmt
+
+  local function is_number_js(js)
+    return js:match("^%d+%.?%d*$") ~= nil or js:match("^%.%d+$") ~= nil
+  end
 
   local function resolve_ident(name)
     if name:match("^__LYN_JSX_(%d+)__$") then
@@ -416,12 +440,18 @@ function M.transpile_expr(expr_code, env)
     return prefix .. "(" .. table.concat(params, ",") .. ")=>{" .. table.concat(stmts, ";") .. "}"
   end
 
+  -- A JS object literal keeps a table's keys in their order only when none of them is integer-like (JS lists
+  -- those first): such literals, and lists, stay plain JS; any other table is built by __pe.php.lua_table()
+  local function plain_key(k)
+    return not k:match("^%-?%d+$") and k ~= "__proto__"
+  end
+
   local function parse_table_literal()
     expect("punct", "{")
-    local array_items = {}
-    local map_items = {}
+    local items = {}       -- { key_js or nil, value_js, plain_name or nil }
     local has_map = false
     local has_array = false
+    local all_plain = true
     while not match("punct", "}") do
       if peek().type == "eof" then
         CompileError.raise("Unterminated table literal", expr_code, peek().pos, env.path)
@@ -429,33 +459,54 @@ function M.transpile_expr(expr_code, env)
       if peek().type == "punct" and peek().value == "[" then
         has_map = true
         consume()
+        local kt = peek()
         local k = parse_expr()
         expect("punct", "]")
         expect("punct", "=")
         local v = parse_expr()
-        map_items[#map_items + 1] = "[" .. k .. "]:" .. v
+        local name = nil
+        if kt.type == "string" and k == json.encode(kt.value) and plain_key(kt.value) then
+          name = kt.value
+        else
+          all_plain = false
+        end
+        items[#items + 1] = { key = k, value = v, name = name }
       elseif peek().type == "ident" and peek(1).type == "punct" and peek(1).value == "=" then
         has_map = true
         local k = consume().value
         consume() -- =
         local v = parse_expr()
-        map_items[#map_items + 1] = json.encode(k) .. ":" .. v
+        if not plain_key(k) then all_plain = false end
+        items[#items + 1] = { key = json.encode(k), value = v, name = k }
       else
         has_array = true
-        array_items[#array_items + 1] = parse_expr()
+        items[#items + 1] = { value = parse_expr() }
       end
       if not (match("punct", ",") or match("punct", ";")) then
         expect("punct", "}")
         break
       end
     end
-    if has_map and has_array then
-      return "Object.assign([" .. table.concat(array_items, ",") .. "],{" .. table.concat(map_items, ",") .. "})"
-    elseif has_map then
-      return "{" .. table.concat(map_items, ",") .. "}"
-    else
-      return "[" .. table.concat(array_items, ",") .. "]"
+    if not has_map then
+      local vals = {}
+      for i, it in ipairs(items) do vals[i] = it.value end
+      return "[" .. table.concat(vals, ",") .. "]"
     end
+    if not has_array and all_plain then
+      local seen, parts = {}, {}
+      for _, it in ipairs(items) do
+        if seen[it.name] then all_plain = false end
+        seen[it.name] = true
+        -- a nil value adds no key
+        if it.value ~= "null" then parts[#parts + 1] = json.encode(it.name) .. ":" .. it.value end
+      end
+      if all_plain then return "{" .. table.concat(parts, ",") .. "}" end
+    end
+    local pairs_js = {}
+    for i, it in ipairs(items) do
+      pairs_js[i] = "[" .. (it.key or "null") .. "," .. it.value .. "]"
+    end
+    return "__pe.php.lua_table([" .. table.concat(pairs_js, ",") .. "])"
   end
 
   local function parse_call_args()
@@ -630,7 +681,7 @@ function M.transpile_expr(expr_code, env)
     if match("kw", "not") or match("punct", "!") then
       return "(!__pe.php.lua_bool(" .. parse_unary() .. "))"
     elseif match("punct", "#") then
-      return "__pe.php.len(" .. parse_unary() .. ")"
+      return "__pe.php.lua_len(" .. parse_unary() .. ")"
     elseif match("punct", "-") then
       return "(-(" .. parse_unary() .. "))"
     end
@@ -655,7 +706,7 @@ function M.transpile_expr(expr_code, env)
       elseif match("punct", "//") then
         left = "Math.floor(" .. left .. "/" .. parse_pow() .. ")"
       elseif match("punct", "%") then
-        left = "(" .. left .. "%" .. parse_pow() .. ")"
+        left = "__pe.php.lua_mod(" .. left .. "," .. parse_pow() .. ")"
       else
         break
       end
@@ -667,7 +718,12 @@ function M.transpile_expr(expr_code, env)
     local left = parse_mul()
     while true do
       if match("punct", "+") then
-        left = "(" .. left .. "+" .. parse_mul() .. ")"
+        local right = parse_mul()
+        if is_number_js(left) and is_number_js(right) then
+          left = "(" .. left .. "+" .. right .. ")"
+        else
+          left = "__pe.php.lua_add(" .. left .. "," .. right .. ")"
+        end
       elseif match("punct", "-") then
         left = "(" .. left .. "-" .. parse_mul() .. ")"
       else
@@ -689,9 +745,12 @@ function M.transpile_expr(expr_code, env)
     local left = parse_concat()
     while true do
       if match("punct", "==") then
-        left = "(" .. left .. "===" .. parse_concat() .. ")"
+        local right = parse_concat()
+        -- x == nil: a missing key reads as undefined in JS, nil all the same
+        left = "(" .. left .. ((left == "null" or right == "null") and "==" or "===") .. right .. ")"
       elseif match("punct", "~=") or match("punct", "!=") then
-        left = "(" .. left .. "!==" .. parse_concat() .. ")"
+        local right = parse_concat()
+        left = "(" .. left .. ((left == "null" or right == "null") and "!=" or "!==") .. right .. ")"
       elseif match("punct", "<=") then
         left = "(" .. left .. "<=" .. parse_concat() .. ")"
       elseif match("punct", ">=") then
@@ -743,7 +802,7 @@ function M.transpile_expr(expr_code, env)
     if match("kw", "local") then
       if match("kw", "function") then
         local name = expect("ident").value
-        declare_local(name)
+        locals_stack[#locals_stack][name] = "const"
         local fn_js = parse_lua_function()
         return "const " .. name .. "=" .. fn_js
       end
@@ -827,11 +886,9 @@ function M.transpile_expr(expr_code, env)
         local body = parse_block_stmts({ ["end"] = true })
         pop_scope()
         expect("kw", "end")
-        if iter_fn == "ipairs" then
-          return "for(let __i=0,__a=__pe.php.values(" .. target .. ");__i<__a.length;__i++){let " .. v1 .. "=__i+1," .. v2 .. "=__a[__i];" .. table.concat(body, ";") .. "}"
-        else
-          return "for(const [" .. v1 .. "," .. v2 .. "] of __pe.php.entries(" .. target .. ")){" .. table.concat(body, ";") .. "}"
-        end
+        -- ipairs: t[1], t[2], ... up to the first nil; pairs: every key (a list's are 1..n), maps in their order
+        local iter = iter_fn == "ipairs" and "lua_ipairs" or "lua_pairs"
+        return "for(let [" .. v1 .. "," .. v2 .. "] of __pe.php." .. iter .. "(" .. target .. ")){" .. table.concat(body, ";") .. "}"
       end
     end
 
@@ -861,25 +918,32 @@ function M.transpile_expr(expr_code, env)
         if #chain == 0 then
           return base_js .. "=" .. rhs
         else
-          local obj = base_js
-          for idx = 1, #chain - 1 do
-            local seg = chain[idx]
-            if seg.kind == "dot" then
-              obj = obj .. "." .. seg.key
-            else
-              obj = "__pe.php.lua_index(" .. obj .. "," .. seg.key .. ")"
+          -- A browser global's property (document.title = ...) or a framework name's: plain JS
+          if base_js == base_name and not is_local(base_name) then
+            local obj = base_js
+            for idx = 1, #chain do
+              local seg = chain[idx]
+              obj = obj .. (seg.kind == "dot" and ("." .. seg.key) or ("[" .. seg.key .. "]"))
             end
+            return obj .. "=" .. rhs
           end
-          local last = chain[#chain]
-          if last.kind == "dot" then
-            return obj .. "." .. last.key .. "=" .. rhs
-          else
-            return "__pe.php.lua_set_index(" .. obj .. "," .. last.key .. "," .. rhs .. ")"
+          -- A table's key: Lua's rules (nil removes it, a list given another key becomes a map), and the
+          -- table stored back where it came from when it is a variable, state or a prop
+          local keys = {}
+          for idx, seg in ipairs(chain) do
+            keys[idx] = seg.kind == "dot" and json.encode(seg.key) or seg.key
           end
+          local put = "__pe.php.lua_put(" .. base_js .. ",[" .. table.concat(keys, ",") .. "]," .. rhs .. ")"
+          local assignable = (base_js:match("^[%a_][%w_]*$") and is_local(base_name) ~= "const")
+            or base_js:match("^[sp]%.[%a_][%w_]*$")
+          if assignable then
+            return base_js .. "=" .. put
+          end
+          return put
         end
       elseif match("punct", "+=") then
         local rhs = parse_expr()
-        return base_js .. "=(" .. base_js .. ")+(" .. rhs .. ")"
+        return base_js .. "=__pe.php.lua_add(" .. base_js .. "," .. rhs .. ")"
       elseif match("punct", "-=") then
         local rhs = parse_expr()
         return base_js .. "=(" .. base_js .. ")-(" .. rhs .. ")"

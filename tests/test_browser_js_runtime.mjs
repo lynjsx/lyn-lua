@@ -166,4 +166,42 @@ end
   assert.equal(html.includes('window.__lyn.register'), false);
 });
 
+await test('6. Browser objects are compared by identity and passed through; "__proto__" stays a plain key', () => {
+  // A Lua function compiled as a handler would be, run on runtime/dist with every lua.json function
+  const compile = (lua) => execFileSync('luajit', ['-e', `
+    package.path = ${JSON.stringify(path.join(root, 'lua/?.lua') + ';' + path.join(root, 'lua/?/init.lua'))} .. ";" .. package.path
+    io.stdout:write((require("lyn.compiler.lua_to_js").transpile_expr(${JSON.stringify(lua)}, { path = "t.lynl", locals = { a = true, b = true, set = true } })))
+  `], { encoding: 'utf8' });
+  const vm = require('node:vm');
+  const ctx = vm.createContext({ document: undefined, console });
+  vm.runInContext(runtimeLyn, ctx);
+  vm.runInContext('__pe.php.extend((' + (luaHelpers.params || '{php}') + ')=>{' + Object.values(luaHelpers.helpers || {}).join('')
+    + 'return{' + Object.values(luaHelpers.functions).join(',') + '}});', ctx);
+  const run = (lua, ...args) => vm.runInContext('(a, b, set) => (' + compile(lua) + ')', ctx)(...args);
+
+  class El {} // a DOM element, an event, a Date...: no own keys
+  const a = new El();
+  const b = new El();
+  const set = new Set([1]);
+  const eq = run('(function() return { a == b, a == a, a ~= b, table_contains({ a }, b), table_contains({ a }, a), table_find({ x = a }, b) == nil } end)()', a, b, set);
+  assert.deepEqual([...eq], [false, true, true, false, true, true]);
+  // kept as they are through tables, merges, copies of state and writes to their own properties
+  const kept = run('(function() local t = { el = a, s = set } t.el.x = 1 local m = table_merge(t, { y = 2 }) return { m.el, m.s, table_values({ a })[1], json_decode(json_encode({ 1 }))[1] } end)()', a, b, set);
+  assert.equal(kept[0], a);
+  assert.equal(a.x, 1);
+  assert.ok(kept[0] instanceof El);
+  assert.equal(kept[1], set);
+  assert.equal(kept[1].has(1), true);
+  assert.equal(kept[2], a);
+  // "__proto__" is a key like any other: never the table's prototype
+  const m = run('(function() local m = { ["__proto__"] = { polluted = true }, a = 2 } local n = {} n.__proto__ = { polluted = true } local k = "__proto__" n[k] = 3 return { m, n, m.polluted == nil } end)()', a, b, set);
+  assert.equal(Object.getPrototypeOf(m[0]), vm.runInContext('Object.prototype', ctx));
+  assert.ok(Object.prototype.hasOwnProperty.call(m[0], '__proto__'));
+  assert.equal(m[0].polluted, undefined);
+  assert.equal(Object.getPrototypeOf(m[1]), vm.runInContext('Object.prototype', ctx));
+  assert.equal(m[1]['__proto__'], 3);
+  assert.equal(m[2], true);
+  assert.equal(vm.runInContext('({}).polluted', ctx), undefined);
+});
+
 console.log(`ALL ${passed} BROWSER JS RUNTIME TESTS PASSED!`);
