@@ -39,6 +39,14 @@ end
 function SavingsPage()
   Page.title("Savings — BayaniCoop")
   local members = db("members"):order_by("id", "asc"):get()
+  local function addDeposit(id)
+    local updated = deposit_savings(id, 100)
+    if updated then
+      members = table_map(members, function(row)
+        return row.id == id and updated or row
+      end)
+    end
+  end
   return (
     <section class="coop-page">
       <h1>Member Savings &amp; Share Capital</h1>
@@ -46,7 +54,7 @@ function SavingsPage()
         <thead><tr><th>Member No</th><th>Name</th><th>Share Capital</th><th>Savings</th></tr></thead>
         <tbody>
           {table_map(members, function(m)
-            return <tr key={m.id}><td>{m.member_no}</td><td>{m.name}</td><td>PHP {number_format(m.share_capital, 2)}</td><td>PHP {number_format(m.savings_balance, 2)} <button type="button" onClick={function() deposit_savings(m.id, 100) end}>+100</button></td></tr>
+            return <tr key={m.id}><td>{m.member_no}</td><td>{m.name}</td><td>PHP {number_format(m.share_capital, 2)}</td><td>PHP {number_format(m.savings_balance, 2)} <button type="button" onClick={function() addDeposit(m.id) end}>+100</button></td></tr>
           end)}
         </tbody>
       </table>
@@ -82,12 +90,16 @@ end
 function ApprovalsPage()
   Page.title("Loan Approvals — BayaniCoop")
   local loans = db("loans"):where("status", "pending"):get()
+  local function approve(id)
+    approve_loan(id)
+    loans = table_filter(loans, function(row) return row.id ~= id end)
+  end
   return (
     <section class="coop-page">
       <h1>Pending Approvals ({#loans})</h1>
       <ul>
         {table_map(loans, function(l)
-          return <li key={l.id}>{l.purpose} — PHP {number_format(l.principal, 2)} <button type="button" onClick={function() approve_loan(l.id) end}>Approve</button></li>
+          return <li key={l.id}>{l.purpose} — PHP {number_format(l.principal, 2)} <button type="button" onClick={function() approve(l.id) end}>Approve</button></li>
         end)}
       </ul>
     </section>

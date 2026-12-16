@@ -40,6 +40,14 @@ function ForumHomePage()
     draftTitle = ""
     draftBody = ""
   end
+  local function upvote(id)
+    local updated = upvote_thread(id)
+    if updated then
+      threads = table_map(threads, function(item)
+        return item.id == id and updated or item
+      end)
+    end
+  end
   return (
     <main class="forum-wrap">
       <h1>LynForum Discussions ({#threads})</h1>
@@ -53,7 +61,7 @@ function ForumHomePage()
           return (
             <article key={t.id} class="thread-card">
               <div class="votes">
-                <button type="button" onClick={function() upvote_thread(t.id) end}>▲ {t.votes}</button>
+                <button type="button" onClick={function() upvote(t.id) end}>▲ {t.votes}</button>
               </div>
               <div>
                 <h3><a href={"/threads/" .. t.id}>{t.title}</a></h3>

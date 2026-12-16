@@ -194,3 +194,53 @@ end
   T.eq(comp.functions[3].meta.admin.group, "Billing")
   T.eq(#comp.routes, 2)
 end)
+
+T.test("LuaToJs alpha-renames s/p/e locals and FileCompiler inlines stateless child components", function()
+  local src = [[
+function Badge(label)
+  return <span class="badge">{label}</span>
+end
+
+function Card(item, onPick)
+  local tags = item.tags or {}
+  local count = 0
+  for _, tag in ipairs(tags) do count = count + 1 end
+  return (
+    <article class="card">
+      <strong>{item.name}</strong>
+      <Badge label={item.dept} />
+      <span>{count}</span>
+      {onPick and <button type="button" onClick={function() onPick(item.id) end}>Pick</button> or ""}
+    </article>
+  )
+end
+
+-- @route('/')
+function GridPage(items)
+  local dept = ""
+  local picked = 0
+  local visible = table_filter(items, function(s)
+    return dept == "" or s.dept == dept
+  end)
+  local function choose(id) picked = id end
+  return (
+    <div>
+      <button type="button" onClick={function() dept = "ICU" end}>ICU</button>
+      {table_map(visible, function(s)
+        return <Card key={s.id} item={s} onPick={choose} />
+      end)}
+    </div>
+  )
+end
+]]
+  local comp = FileCompiler.compile(src, { path = "grid.lynl", module_prefix = "ui.grid" })
+  T.ok(loadstring(comp.lua_code) ~= nil, "Compiled Lua must parse cleanly")
+  local grid_js = comp.components[3].js
+  T.contains(grid_js, "_l_s")
+  T.contains(grid_js, "s.dept")
+  T.ok(not grid_js:find('__pe%.h%("Card"'), "Child component <Card> must not emit raw HTML tag")
+  T.ok(not grid_js:find('__pe%.h%("Badge"'), "Nested component <Badge> must not emit raw HTML tag")
+  T.ok(not grid_js:find("__pe%.php%.values"), "ipairs loop must not reference non-existent __pe.php.values")
+  T.contains(grid_js, "__cp1")
+  T.contains(grid_js, "__cp2")
+end)
