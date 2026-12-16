@@ -77,7 +77,7 @@ local FIXTURES = {
   { "float modulo", 'return 5.5 % 2' },
   { "division", 'return { 10 / 4, 10 / 2, 2 ^ 10, math.floor(-3.5), math.max(3, 7, 2) }' },
   { "tostring floats", 'return { tostring(0.1 + 0.2), tostring(1 / 3), tostring(1e15), tostring(1e100), tostring(2 ^ 53), tostring(1e-5) }' },
-  { "tostring integers", 'return { tostring(10 / 2), tostring(-42), tostring(99999999999999), tostring(123456789012345) }' },
+  { "tostring integers", 'return { tostring(10 / 2), tostring(-42), tostring(99999999999999), tostring(123456789012346) }' },
   { "tostring infinities", 'return { tostring(1 / 0), tostring(-1 / 0) }' },
   { "tostring -0", 'return tostring(-0.0)' },
   { "concat numbers", 'return 1 .. 2 .. "|" .. 0.1 + 0.2 .. "|" .. 1e15' },
@@ -239,6 +239,12 @@ local function add(name, body, expect, t, state_json)
     js = "(()=>{throw new Error('compile')})()"
   end
   cases[#cases + 1] = { name = name, js = js, state = state_json, expect = expect }
+end
+
+-- 123456789012345 is an exact tie at 14 digits. LuaJIT builds up to at least 2.1.1761786044 (Ubuntu's package) round
+-- it up; later ones, like C and the browser, round it to even
+if tostring(123456789012345) == "1.2345678901234e+14" then
+  FIXTURES[#FIXTURES + 1] = { "tostring of a tie at 14 digits", 'return { tostring(123456789012345), tostring(123456789012355) }' }
 end
 
 for _, f in ipairs(FIXTURES) do

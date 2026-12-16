@@ -64,7 +64,9 @@ A table in the browser is a JS array (a list) or a plain object (a map), and JS 
   length without trailing `nil`s. A list `json_decode` read with a `null` in it stays a list in the browser.
 - **Numbers.** LuaJIT and JS both have only doubles, so there is no int/float split. Numbers are written as LuaJIT
   writes them (`%.14g`) by `tostring`, `..`, `table.concat`, `string.format("%s")`, `json_encode`, text bindings and
-  attribute values. `tostring(0/0)` is `"nan"` (LuaJIT prints `"-nan"` on some platforms).
+  attribute values. `tostring(0/0)` is `"nan"` (LuaJIT prints `"-nan"` on some platforms). A number
+  exactly halfway between two 14-digit ones (`123456789012345`) rounds to even, as in current LuaJIT; older builds,
+  such as Ubuntu's 2.1.1761786044, round it up on the server.
 - **Errors Lua raises.** Comparing a number with a string (`1 < "2"`), arithmetic on a non-numeric string, or
   concatenating `nil` raise errors in Lua; in the browser the comparison is JS's, `..` treats `nil` as `""`, and
   `"abc" + 1` throws.
