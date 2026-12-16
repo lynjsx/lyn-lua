@@ -102,11 +102,15 @@ T.test("LuaToJs transpiler covers expressions, operators, loops, tables, closure
   T.contains(e2, "p.title")
 
   local e3 = LuaToJs.transpile_expr("#items == 0 or count ~= 5 and not flag", env)
-  T.contains(e3, "__pe.php.len(s.items)")
+  T.contains(e3, "__pe.php.lua_len(s.items)") -- # is the border; len()/count() count every key
   T.contains(e3, "!==")
 
   local e4 = LuaToJs.transpile_expr("{ a = 1, b = count, [title] = true }", env)
-  T.contains(e4, '"a":1')
+  -- a computed key could be integer-like, which a JS object literal would move first: built in source order
+  T.contains(e4, '__pe.php.lua_table([["a",1],["b",s.count],[p.title,true]])')
+  T.eq(LuaToJs.transpile_expr("{ a = 1, b = nil }", env), '{"a":1}')
+  T.contains(LuaToJs.transpile_expr("{ 'x', y = 2 }", env), '__pe.php.lua_table([[null,"x"],["y",2]])')
+  T.contains(LuaToJs.transpile_expr("{ [10] = 'a', [2] = 'b' }", env), "__pe.php.lua_table(")
 
   local e5 = LuaToJs.transpile_expr("table_map(items, function(it, i) return it.name end)", env)
   T.contains(e5, "__pe.php.table_map")

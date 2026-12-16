@@ -2,6 +2,7 @@
 return {
   "test_utils_and_config",
   "test_compiler_and_jsx",
+  "test_parity",
   "test_runtime_http_routing",
   "test_db_and_orm",
   "test_auth_oauth_rbac_validation",

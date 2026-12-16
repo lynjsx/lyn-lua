@@ -19,6 +19,14 @@ local function dom_event_name(attr_name)
   return EVENT_ALIASES[ev] or ev
 end
 
+-- An element attribute's browser value, as lyn.runtime.html.attribute() writes it on the server: Lua truthiness
+-- for boolean attributes, numbers as tostring() writes them, class/style tables (see lua_attr in runtime/lua.js).
+-- key (the list key) and html (trusted markup) keep their value.
+local function lua_attr_js(name, js)
+  if name == "key" or name == "html" then return js end
+  return "__pe.php.lua_attr(" .. json.encode(name) .. "," .. js .. ")"
+end
+
 local function is_event_attr(name)
   return name:match("^on[A-Z]") ~= nil
 end
@@ -298,7 +306,7 @@ function M.compile(src, opts)
             elseif c.kind == "element" then cjs[#cjs + 1] = emit_jsx_js(c, env)
             elseif c.kind == "expr" then
               local ejs = LuaToJs.transpile_expr(c.code, env)
-              cjs[#cjs + 1] = ejs
+              cjs[#cjs + 1] = "__pe.php.lua_text(" .. ejs .. ")"
             end
           end
           return "__pe.frag([" .. table.concat(cjs, ",") .. "])"
@@ -330,7 +338,7 @@ function M.compile(src, opts)
               for _, c in ipairs(node.children) do
                 if c.kind == "text" then cjs[#cjs + 1] = json.encode(c.value)
                 elseif c.kind == "element" then cjs[#cjs + 1] = emit_jsx_js(c, env)
-                elseif c.kind == "expr" then cjs[#cjs + 1] = LuaToJs.transpile_expr(c.code, env) end
+                elseif c.kind == "expr" then cjs[#cjs + 1] = "__pe.php.lua_text(" .. LuaToJs.transpile_expr(c.code, env) .. ")" end
               end
               props_js[#props_js + 1] = '"children":__pe.frag(' .. table.concat(cjs, ",") .. ")"
             end
@@ -387,6 +395,8 @@ function M.compile(src, opts)
               props_js[#props_js + 1] = json.encode(a.name) .. ":" .. h_js
             else
               local v_js = LuaToJs.transpile_expr(a.expr.code, env)
+              -- an element's attribute as the server writes it (a component's prop stays the value)
+              if node.tag:match("^[a-z]") then v_js = lua_attr_js(a.name, v_js) end
               props_js[#props_js + 1] = json.encode(a.name) .. ":" .. v_js
             end
           end
@@ -397,7 +407,7 @@ function M.compile(src, opts)
           elseif c.kind == "element" then cjs[#cjs + 1] = emit_jsx_js(c, env)
           elseif c.kind == "expr" then
             local ejs = LuaToJs.transpile_expr(c.code, env)
-            cjs[#cjs + 1] = ejs
+            cjs[#cjs + 1] = "__pe.php.lua_text(" .. ejs .. ")"
           end
         end
         local tag_expr = json.encode(node.tag)
@@ -435,7 +445,7 @@ function M.compile(src, opts)
               elseif dep then
                 local slot = next_text_id; next_text_id = next_text_id + 1
                 local js_e = LuaToJs.transpile_expr(c.code, make_js_env(false))
-                js_texts[#js_texts + 1] = { id = slot, js = "(s,p)=>{" .. "return " .. js_e .. ";}" }
+                js_texts[#js_texts + 1] = { id = slot, js = "(s,p)=>{" .. "return __pe.php.lua_text(" .. js_e .. ");}" }
                 local lua_c = c.code:gsub("__LYN_JSX_(%d+)__", function(sid) return emit_jsx_lua(jsx_nodes[tonumber(sid)], true) end)
                 parts[#parts + 1] = "__pe:text(" .. slot .. ", " .. lua_c .. ")"
               else
@@ -530,7 +540,7 @@ function M.compile(src, opts)
               if not inside_block and expr_depends_on_reactive(a.expr.code, analysis) then
                 needs_el_id = true
                 local js_e = LuaToJs.transpile_expr(a.expr.code, make_js_env(false))
-                el_reactive_attrs[#el_reactive_attrs + 1] = { name = a.name, js = "(s,p)=>{" .. "return " .. js_e .. ";}" }
+                el_reactive_attrs[#el_reactive_attrs + 1] = { name = a.name, js = "(s,p)=>{" .. "return " .. lua_attr_js(a.name, js_e) .. ";}" }
               end
               v = a.expr.code:gsub("__LYN_JSX_(%d+)__", function(sid) return emit_jsx_lua(jsx_nodes[tonumber(sid)], true) end)
             end
@@ -575,7 +585,7 @@ function M.compile(src, opts)
             elseif dep then
               local slot = next_text_id; next_text_id = next_text_id + 1
               local js_e = LuaToJs.transpile_expr(c.code, make_js_env(false))
-              js_texts[#js_texts + 1] = { id = slot, js = "(s,p)=>{" .. "return " .. js_e .. ";}" }
+              js_texts[#js_texts + 1] = { id = slot, js = "(s,p)=>{" .. "return __pe.php.lua_text(" .. js_e .. ");}" }
               local lua_c = c.code:gsub("__LYN_JSX_(%d+)__", function(sid) return emit_jsx_lua(jsx_nodes[tonumber(sid)], true) end)
               c_parts[#c_parts + 1] = "__pe:text(" .. slot .. ", " .. lua_c .. ")"
             else
