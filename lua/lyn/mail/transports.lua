@@ -1,0 +1,199 @@
+-- Email transports: ArrayTransport (test), LogTransport, HttpApiTransport (Resend/Postmark/Mailgun),
+-- and SmtpTransport (AUTH PLAIN/LOGIN + RFC 5321 dot-stuffing + injectable stream).
+local crypto = require("lyn.util.crypto")
+local json = require("lyn.util.json")
+local str = require("lyn.util.str")
+local fs = require("lyn.util.fs")
+local Outbound = require("lyn.http.outbound")
+
+local M = {}
+
+-- 1. ArrayTransport (in-memory capture for tests)
+local ArrayTransport = {}
+ArrayTransport.__index = ArrayTransport
+function ArrayTransport.new()
+  return setmetatable({ sent = {} }, ArrayTransport)
+end
+function ArrayTransport:send(message)
+  self.sent[#self.sent + 1] = message
+  return { ok = true, transport = "array", count = #self.sent }
+end
+M.ArrayTransport = ArrayTransport
+
+-- 2. LogTransport (file or callback logger)
+local LogTransport = {}
+LogTransport.__index = LogTransport
+function LogTransport.new(opts)
+  opts = opts or {}
+  return setmetatable({ path = opts.path, logger = opts.logger, entries = {} }, LogTransport)
+end
+function LogTransport:send(message)
+  local mime = message:to_mime()
+  self.entries[#self.entries + 1] = mime
+  if self.logger then
+    self.logger(mime)
+  elseif self.path then
+    fs.mkdir_p(fs.dirname(self.path))
+    local f = io.open(self.path, "ab")
+    if f then
+      f:write("=== LYN MAIL ===\n" .. mime .. "\n\n")
+      f:close()
+    end
+  end
+  return { ok = true, transport = "log" }
+end
+M.LogTransport = LogTransport
+
+-- 3. HttpApiTransport (Resend, Postmark, Mailgun)
+local HttpApiTransport = {}
+HttpApiTransport.__index = HttpApiTransport
+function HttpApiTransport.new(provider, opts)
+  opts = opts or {}
+  return setmetatable({
+    provider = provider,
+    api_key = opts.api_key or "",
+    domain = opts.domain or "",
+    endpoint = opts.endpoint,
+    sender = opts.sender,
+  }, HttpApiTransport)
+end
+
+function HttpApiTransport:_post(url, headers, body)
+  if self.sender then return self.sender("POST", url, headers, body) end
+  return Outbound.request("POST", url, { headers = headers, body = body })
+end
+
+function HttpApiTransport:send(message)
+  local to_emails = {}
+  for _, a in ipairs(message._to) do to_emails[#to_emails + 1] = a.email end
+  local from_str = message._from and (message._from.name and (message._from.name .. " <" .. message._from.email .. ">") or message._from.email) or ""
+
+  if self.provider == "resend" then
+    local url = self.endpoint or "https://api.resend.com/emails"
+    local payload = {
+      from = from_str,
+      to = to_emails,
+      subject = message._subject,
+      html = message._html,
+      text = message._text,
+    }
+    local res = self:_post(url, {
+      ["Authorization"] = "Bearer " .. self.api_key,
+      ["Content-Type"] = "application/json",
+    }, json.encode(payload))
+    if not res or res.status >= 300 then error("Resend API error: HTTP " .. tostring(res and res.status)) end
+    return { ok = true, transport = "resend", body = res.body }
+  elseif self.provider == "postmark" then
+    local url = self.endpoint or "https://api.postmarkapp.com/email"
+    local payload = {
+      From = from_str,
+      To = table.concat(to_emails, ", "),
+      Subject = message._subject,
+      HtmlBody = message._html,
+      TextBody = message._text,
+    }
+    local res = self:_post(url, {
+      ["X-Postmark-Server-Token"] = self.api_key,
+      ["Content-Type"] = "application/json",
+      ["Accept"] = "application/json",
+    }, json.encode(payload))
+    if not res or res.status >= 300 then error("Postmark API error: HTTP " .. tostring(res and res.status)) end
+    return { ok = true, transport = "postmark", body = res.body }
+  elseif self.provider == "mailgun" then
+    local url = self.endpoint or ("https://api.mailgun.net/v3/" .. self.domain .. "/messages")
+    local body = str.build_query({
+      from = from_str,
+      to = table.concat(to_emails, ","),
+      subject = message._subject,
+      text = message._text or "",
+      html = message._html or "",
+    })
+    local res = self:_post(url, {
+      ["Authorization"] = "Basic " .. crypto.base64_encode("api:" .. self.api_key),
+      ["Content-Type"] = "application/x-www-form-urlencoded",
+    }, body)
+    if not res or res.status >= 300 then error("Mailgun API error: HTTP " .. tostring(res and res.status)) end
+    return { ok = true, transport = "mailgun", body = res.body }
+  end
+  error("Unknown HTTP mail provider: " .. tostring(self.provider))
+end
+M.HttpApiTransport = HttpApiTransport
+
+-- 4. SmtpTransport (RFC 5321 dot-stuffing, EHLO, AUTH PLAIN/LOGIN, MAIL/RCPT/DATA/QUIT)
+local SmtpTransport = {}
+SmtpTransport.__index = SmtpTransport
+
+function SmtpTransport.new(opts)
+  opts = opts or {}
+  return setmetatable({
+    host = opts.host or "127.0.0.1",
+    port = tonumber(opts.port) or 25,
+    username = opts.username,
+    password = opts.password,
+    helo = opts.helo or "localhost",
+    auth_mode = opts.auth_mode or "plain",
+    stream_factory = opts.stream_factory,
+  }, SmtpTransport)
+end
+
+function SmtpTransport.dot_stuff(mime)
+  local normalized = tostring(mime):gsub("\r\n", "\n"):gsub("\r", "\n"):gsub("\n", "\r\n")
+  if normalized:sub(1, 1) == "." then normalized = "." .. normalized end
+  return (normalized:gsub("\r\n%.", "\r\n.."))
+end
+
+function SmtpTransport:_expect(stream, expected_code)
+  local line = stream.read_line()
+  if not line then error("SMTP connection closed unexpectedly") end
+  local code = tonumber(line:sub(1, 3))
+  while line:sub(4, 4) == "-" do
+    line = stream.read_line()
+    if not line then break end
+    code = tonumber(line:sub(1, 3)) or code
+  end
+  if code ~= expected_code then
+    error("SMTP expected " .. tostring(expected_code) .. ", got: " .. tostring(line))
+  end
+  return line
+end
+
+function SmtpTransport:_cmd(stream, cmd, expected_code)
+  stream.write(cmd .. "\r\n")
+  return self:_expect(stream, expected_code)
+end
+
+function SmtpTransport:send(message)
+  if not self.stream_factory then
+    error("SmtpTransport requires stream_factory or configure Resend/Postmark/Mailgun/Log transport")
+  end
+  local stream = self.stream_factory(self.host, self.port)
+  local ok, err = pcall(function()
+    self:_expect(stream, 220)
+    self:_cmd(stream, "EHLO " .. self.helo, 250)
+    if self.username and self.password then
+      if self.auth_mode == "login" then
+        self:_cmd(stream, "AUTH LOGIN", 334)
+        self:_cmd(stream, crypto.base64_encode(self.username), 334)
+        self:_cmd(stream, crypto.base64_encode(self.password), 235)
+      else
+        local tok = crypto.base64_encode("\0" .. self.username .. "\0" .. self.password)
+        self:_cmd(stream, "AUTH PLAIN " .. tok, 235)
+      end
+    end
+    local from_email = message._from and message._from.email or "noreply@localhost"
+    self:_cmd(stream, "MAIL FROM:<" .. from_email .. ">", 250)
+    for _, rcpt in ipairs(message:all_recipients()) do
+      self:_cmd(stream, "RCPT TO:<" .. rcpt .. ">", 250)
+    end
+    self:_cmd(stream, "DATA", 354)
+    stream.write(SmtpTransport.dot_stuff(message:to_mime()) .. "\r\n.\r\n")
+    self:_expect(stream, 250)
+    self:_cmd(stream, "QUIT", 221)
+  end)
+  if stream.close then pcall(stream.close) end
+  if not ok then error(err, 0) end
+  return { ok = true, transport = "smtp" }
+end
+M.SmtpTransport = SmtpTransport
+
+return M

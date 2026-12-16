@@ -1,0 +1,24 @@
+-- @route('/')
+function HomePage()
+  Page.title("Leaf & Lua Tea House")
+  local featured = table_slice(list_teas(), 1, 2)
+  return (
+    <section class="hero">
+      <h1>Single-Origin Loose Leaf Teas</h1>
+      <p>Direct-trade harvests brewed with zero-JS static pages and reactive cart islands.</p>
+      <a href="/products" class="cta-btn">Browse All Teas</a>
+      <div class="tea-grid">
+        {table_map(featured, function(t)
+          return (
+            <article key={t.sku} class="tea-card">
+              <h3><a href={"/products/" .. t.sku}>{t.name}</a></h3>
+              <p class="origin">{t.origin}</p>
+              <p>{t.notes}</p>
+              <strong>{format_money(t.price)}</strong>
+            </article>
+          )
+        end)}
+      </div>
+    </section>
+  )
+end

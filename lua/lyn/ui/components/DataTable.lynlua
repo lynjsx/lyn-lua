@@ -1,0 +1,66 @@
+-- Sortable, searchable, selectable DataTable UI Kit component.
+function DataTable(rows, columns, title, emptyText)
+  rows = rows or {}
+  columns = columns or {}
+  title = title or ""
+  emptyText = emptyText or "No records found."
+  local query = ""
+  local sortCol = ""
+  local sortDir = "asc"
+
+  local function toggleSort(col)
+    if sortCol == col then
+      sortDir = sortDir == "asc" and "desc" or "asc"
+    else
+      sortCol = col
+      sortDir = "asc"
+    end
+  end
+
+  local visible = {}
+  local q = string.lower(trim(query))
+  for _, row in ipairs(rows) do
+    local ok = true
+    if q ~= "" then
+      ok = false
+      for _, col in ipairs(columns) do
+        local k = type(col) == "table" and col.key or col
+        if str_contains(string.lower(tostring(row[k] or "")), q) then
+          ok = true
+          break
+        end
+      end
+    end
+    if ok then visible[#visible + 1] = row end
+  end
+
+  return (
+    <div class="lyn-data-table">
+      <div class="lyn-dt-bar">
+        {title ~= "" and <h3 class="lyn-dt-title">{title}</h3> or ""}
+        <input class="lyn-dt-search" value={query} placeholder="Search..." onInput={function(e) query = e.target.value end} />
+      </div>
+      <table>
+        <thead>
+          <tr>
+            {table_map(columns, function(col)
+              local k = type(col) == "table" and col.key or col
+              local lbl = type(col) == "table" and (col.label or k) or k
+              return <th key={k} onClick={function() toggleSort(k) end}>{lbl}{sortCol == k and (sortDir == "asc" and " ▲" or " ▼") or ""}</th>
+            end)}
+          </tr>
+        </thead>
+        <tbody>
+          {#visible == 0 and <tr><td colspan={#columns}>{emptyText}</td></tr> or table_map(visible, function(row, idx)
+            return <tr key={row.id or idx}>
+              {table_map(columns, function(col)
+                local k = type(col) == "table" and col.key or col
+                return <td key={k}>{tostring(row[k] or "")}</td>
+              end)}
+            </tr>
+          end)}
+        </tbody>
+      </table>
+    </div>
+  )
+end

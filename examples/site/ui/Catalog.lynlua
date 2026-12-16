@@ -1,0 +1,22 @@
+-- Shared Tea Shop catalog & server RPC lookup.
+local CATALOG = {
+  { sku = "sencha-01", name = "Uji Ceremonial Sencha", origin = "Kyoto, Japan", price = 24.50, stock = 18, notes = "Sweet umami, vibrant emerald liquor, crisp finish." },
+  { sku = "oolong-02", name = "Alishan High Mountain Oolong", origin = "Chiayi, Taiwan", price = 32.00, stock = 11, notes = "Creamy orchid aroma with lingering honey sweetness." },
+  { sku = "earl-03", name = "Bergamot Reserve Earl Grey", origin = "Assam & Calabria", price = 18.00, stock = 27, notes = "Malty black leaf infused with cold-pressed bergamot oil." },
+  { sku = "puerh-04", name = "2019 Menghai Ripe Pu-erh", origin = "Yunnan, China", price = 42.00, stock = 6, notes = "Earthy cocoa depth, silky body, mellow dark amber brew." },
+}
+
+function list_teas()
+  return CATALOG
+end
+
+function find_tea(sku)
+  for _, item in ipairs(CATALOG) do
+    if item.sku == sku then return item end
+  end
+  return nil
+end
+
+function format_money(amount)
+  return "$" .. number_format(tonumber(amount) or 0, 2)
+end

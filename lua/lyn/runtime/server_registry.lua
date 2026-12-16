@@ -1,0 +1,324 @@
+-- Server symbol & RPC registry handling POST /_lyn/rpc (single + batch, CSRF, Same-Origin,
+-- attributes enforcement, microservice mesh forwarding, and error masking).
+local json = require("lyn.util.json")
+local str = require("lyn.util.str")
+local RpcError = require("lyn.runtime.rpc_error")
+local Response = require("lyn.http.response")
+local Env = require("lyn.config.env")
+
+local M = {}
+
+M.MAX_BATCH = 100
+M.DEFAULT_MAX_BODY = 1048576 -- 1 MiB
+
+local symbols = {}          -- fqn -> { fqn, fn, params, meta, source, line, is_rpc }
+local exposed_rpcs = {}     -- fqn -> true
+local config = {
+  max_body_bytes = M.DEFAULT_MAX_BODY,
+  guard = nil,
+  debug = false,
+  error_reporter = nil,
+  exception_mapper = nil,
+}
+
+function M.configure(opts)
+  opts = opts or {}
+  if opts.max_body_bytes ~= nil then config.max_body_bytes = tonumber(opts.max_body_bytes) or M.DEFAULT_MAX_BODY end
+  if opts.guard ~= nil then config.guard = opts.guard end
+  if opts.debug ~= nil then config.debug = opts.debug == true end
+  if opts.error_reporter ~= nil then config.error_reporter = opts.error_reporter end
+  if opts.exception_mapper ~= nil then config.exception_mapper = opts.exception_mapper end
+end
+
+function M.max_body_bytes()
+  return config.max_body_bytes
+end
+
+function M.is_debug()
+  return config.debug and not Env.is_production()
+end
+
+function M.report(err, where)
+  if type(config.error_reporter) == "function" then
+    pcall(config.error_reporter, err, where)
+  end
+end
+
+function M.map_exception(err)
+  if type(config.exception_mapper) == "function" then
+    return config.exception_mapper(err)
+  end
+  return nil
+end
+
+function M.register_symbol(fqn, fn, info)
+  info = info or {}
+  symbols[fqn] = {
+    fqn = fqn,
+    fn = fn,
+    params = info.params or {},
+    meta = info.meta or {},
+    source = info.source or "",
+    line = info.line or 0,
+    is_rpc = info.is_rpc == true or exposed_rpcs[fqn] == true,
+  }
+end
+
+function M.expose_rpc(fqn)
+  exposed_rpcs[fqn] = true
+  if symbols[fqn] then symbols[fqn].is_rpc = true end
+end
+
+function M.register(fqn, fn, info)
+  M.register_symbol(fqn, fn, info)
+  M.expose_rpc(fqn)
+end
+
+function M.get_symbol(fqn)
+  if symbols[fqn] then return symbols[fqn] end
+  local suffix = "." .. fqn
+  for k, v in pairs(symbols) do
+    if k == fqn or k:sub(-#suffix) == suffix then
+      return v
+    end
+  end
+  return nil
+end
+
+function M.symbols()
+  return symbols
+end
+
+function M.rpc_functions()
+  local out = {}
+  for fqn, sym in pairs(symbols) do
+    if sym.is_rpc or exposed_rpcs[fqn] then
+      out[fqn] = sym
+    end
+  end
+  return out
+end
+
+-- Bind positional array OR named object args against symbol params
+function M.bind_args(sym, raw_args, req)
+  local params = sym.params or {}
+  if type(raw_args) ~= "table" then raw_args = {} end
+
+  -- Check if positional list
+  local is_list = str.is_list(raw_args) and (#raw_args > 0 or next(raw_args) == nil)
+  local out = {}
+  local pos_idx = 1
+  for i, p in ipairs(params) do
+    if p.is_request then
+      out[i] = req
+    elseif is_list then
+      local v = raw_args[pos_idx]
+      pos_idx = pos_idx + 1
+      if v == nil or json.is_null(v) then
+        if p.has_default then v = p.default else v = nil end
+      end
+      out[i] = v
+    else
+      local v = raw_args[p.name]
+      if v == nil or json.is_null(v) then
+        if p.has_default then v = p.default else v = nil end
+      end
+      out[i] = v
+    end
+  end
+  -- If symbol had no declared params metadata, forward positional args as-is
+  if #params == 0 and is_list then
+    return raw_args, #raw_args
+  end
+  return out, #params
+end
+
+local function host_of_origin(origin)
+  local scheme, host, port = origin:match("^([A-Za-z][A-Za-z0-9+%.%-]*)://([^/:]+):?(%d*)")
+  if not host then return nil end
+  scheme = scheme:lower()
+  port = (port ~= "" and port) or (scheme == "https" and "443" or "80")
+  return host:lower() .. ":" .. port
+end
+
+local function normalize_host(host, origin)
+  host = str.trim(host or ""):lower()
+  if host:match(":%d+$") then return host end
+  local scheme = (origin or ""):match("^([A-Za-z]+)://")
+  return host .. ":" .. ((scheme and scheme:lower() == "https") and "443" or "80")
+end
+
+-- Invoke a single registered RPC function with full security, attributes, and Mesh checks.
+function M.invoke(fqn, raw_args, req)
+  local Mesh = require("lyn.service.mesh")
+  local Attributes = require("lyn.http.attributes")
+  local sym = M.get_symbol(fqn)
+
+  -- Check remote microservice mesh routing first
+  local target_svc = Mesh.resolve_service_for(fqn, sym)
+  if target_svc and target_svc ~= Mesh.self_name() then
+    return Mesh.call(target_svc, fqn, raw_args)
+  end
+
+  if not sym or not (sym.is_rpc or exposed_rpcs[sym.fqn]) then
+    RpcError.raise("Unknown server function '" .. tostring(fqn) .. "'", 404)
+  end
+
+  -- Isolated split node refuses functions belonging to other services
+  if Mesh.is_isolated_service() then
+    local fn_svc = sym.meta and sym.meta.service
+    if fn_svc ~= Mesh.self_name() then
+      RpcError.raise("Function '" .. sym.fqn .. "' is not hosted by service '" .. Mesh.self_name() .. "'", 403)
+    end
+  end
+
+  if type(config.guard) == "function" then
+    local ok = config.guard(sym.fqn, raw_args, req)
+    if ok ~= true then
+      RpcError.raise("Forbidden", 403)
+    end
+  end
+
+  local bound, n_args = M.bind_args(sym, raw_args, req)
+  return Attributes.call_for_rpc(sym.meta, req, function()
+    return sym.fn(unpack(bound, 1, n_args))
+  end)
+end
+
+-- Handle POST /_lyn/rpc HTTP request
+function M.handle(req)
+  if req.method ~= "POST" then
+    return Response.json({ ok = false, error = "Method Not Allowed" }, 405, { Allow = "POST" })
+  end
+  local ct = (req:header("content-type") or ""):lower()
+  if not ct:find("application/json", 1, true) then
+    return Response.json({ ok = false, error = "Unsupported Media Type: expected application/json" }, 415)
+  end
+  if #req.body > config.max_body_bytes then
+    return Response.json({ ok = false, error = "Payload Too Large" }, 413)
+  end
+
+  -- Check isolated microservice bearer token or browser CSRF/same-origin headers
+  local Mesh = require("lyn.service.mesh")
+  local ServiceAuth = require("lyn.service.service_auth")
+  local Auth = require("lyn.auth.auth")
+  local auth_hdr = req:header("authorization") or ""
+  local is_service_call = false
+
+  if Mesh.is_isolated_service() then
+    local ok, claims_or_err = ServiceAuth.verify_request(req)
+    if not ok then
+      return Response.json({ ok = false, error = tostring(claims_or_err or "Unauthorized service call") }, 401)
+    end
+    is_service_call = true
+    if claims_or_err.user then Auth.set_propagated_user(claims_or_err.user) end
+  else
+    if req:header("x-lyn-rpc") ~= "1" then
+      return Response.json({ ok = false, error = "Missing X-Lyn-Rpc header" }, 403)
+    end
+    local site = req:header("sec-fetch-site")
+    if site and site ~= "" then
+      local low = site:lower()
+      if low ~= "same-origin" and low ~= "none" then
+        return Response.json({ ok = false, error = "Cross-site RPC requests are not allowed" }, 403)
+      end
+    end
+    local origin = req:header("origin")
+    if origin then
+      if origin == "null" then
+        return Response.json({ ok = false, error = "Null Origin is not allowed" }, 403)
+      end
+      local ohost = host_of_origin(origin)
+      local hhost = req:header("host")
+      if not ohost or not hhost or hhost == "" or ohost ~= normalize_host(hhost, origin) then
+        return Response.json({ ok = false, error = "Cross-origin RPC requests are not allowed" }, 403)
+      end
+    end
+    -- Optional mesh hop header from another internal service
+    if auth_hdr:sub(1, 7):lower() == "bearer " and req:header("x-lyn-service-token") == "1" then
+      local ok, claims = ServiceAuth.verify_request(req)
+      if ok and claims and claims.user then
+        Auth.set_propagated_user(claims.user)
+        is_service_call = true
+      end
+    end
+  end
+
+  local hop = tonumber(req:header("x-lyn-hop")) or 0
+  if hop > Mesh.MAX_HOPS then
+    return Response.json({ ok = false, error = "Max microservice hop depth exceeded" }, 508)
+  end
+  Mesh.set_current_hop(hop)
+
+  local payload, decode_err = json.decode(req.body)
+  if decode_err or type(payload) ~= "table" then
+    if is_service_call then Auth.clear_propagated_user() end
+    return Response.json({ ok = false, error = "Invalid JSON payload" }, 400)
+  end
+
+  local function run_one(fn_name, fn_args)
+    local ok, res = pcall(M.invoke, fn_name, fn_args, req)
+    if ok then
+      return 200, { ok = true, result = res }
+    end
+    if RpcError.is_error(res) then
+      local body = { ok = false, error = res.message }
+      if res.data ~= nil then body.data = res.data end
+      return res.status, body
+    end
+    local mapped = M.map_exception(res)
+    if mapped and RpcError.is_error(mapped) then
+      local body = { ok = false, error = mapped.message }
+      if mapped.data ~= nil then body.data = mapped.data end
+      return mapped.status, body
+    end
+    M.report(res, fn_name)
+    local msg = M.is_debug() and tostring(res) or "Internal Server Error"
+    return 500, { ok = false, error = msg }
+  end
+
+  -- Batched RPC calls
+  if type(payload.batch) == "table" then
+    if #payload.batch > M.MAX_BATCH then
+      if is_service_call then Auth.clear_propagated_user() end
+      return Response.json({ ok = false, error = "Batch size exceeds maximum of " .. M.MAX_BATCH }, 400)
+    end
+    local results = json.array({})
+    for i, item in ipairs(payload.batch) do
+      if type(item) ~= "table" or type(item.fn) ~= "string" then
+        results[i] = { ok = false, error = "Invalid batch entry", status = 400 }
+      else
+        local status, body = run_one(item.fn, item.args)
+        if not body.ok then body.status = status end
+        results[i] = body
+      end
+    end
+    if is_service_call then Auth.clear_propagated_user() end
+    Mesh.set_current_hop(0)
+    return Response.json({ ok = true, results = results }, 200)
+  end
+
+  if type(payload.fn) ~= "string" or str.trim(payload.fn) == "" then
+    if is_service_call then Auth.clear_propagated_user() end
+    return Response.json({ ok = false, error = "Missing 'fn' field" }, 400)
+  end
+
+  local status, body = run_one(payload.fn, payload.args)
+  if is_service_call then Auth.clear_propagated_user() end
+  Mesh.set_current_hop(0)
+  return Response.json(body, status)
+end
+
+function M.reset()
+  symbols = {}
+  exposed_rpcs = {}
+  config = {
+    max_body_bytes = M.DEFAULT_MAX_BODY,
+    guard = nil,
+    debug = false,
+    error_reporter = nil,
+    exception_mapper = nil,
+  }
+end
+
+return M

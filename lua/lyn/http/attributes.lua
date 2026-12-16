@@ -1,0 +1,143 @@
+-- Attribute enforcement (@auth, @rate_limit, @middleware, @permission) and Studio/Admin introspection.
+local RpcError = require("lyn.runtime.rpc_error")
+local Response = require("lyn.http.response")
+local Pipeline = require("lyn.http.pipeline")
+
+local M = {}
+
+local named_middlewares = {}
+
+function M.register_middleware(name, mw)
+  named_middlewares[name] = mw
+end
+
+function M.reset()
+  named_middlewares = {}
+end
+
+function M.describe(meta)
+  local out = {}
+  if not meta then return out end
+  if meta.auth then
+    out[#out + 1] = meta.auth.ability and ("@auth('" .. meta.auth.ability .. "')") or "@auth"
+  end
+  if meta.rate_limit then
+    out[#out + 1] = string.format("@rate_limit(%d/%ds)", meta.rate_limit.max or 60, meta.rate_limit.decay or 60)
+  end
+  for _, perm in ipairs(meta.permissions or {}) do
+    out[#out + 1] = "@permission('" .. perm.key .. "')"
+  end
+  for _, mw in ipairs(meta.middlewares or {}) do
+    out[#out + 1] = "@middleware(" .. tostring(mw) .. ")"
+  end
+  if meta.service then
+    out[#out + 1] = "@service('" .. meta.service .. "')"
+  end
+  return out
+end
+
+local function resolve_middlewares(meta)
+  local list = {}
+  for _, name in ipairs((meta and meta.middlewares) or {}) do
+    local mw = named_middlewares[name]
+    if mw then list[#list + 1] = mw end
+  end
+  return list
+end
+
+-- Enforce attributes for an RPC / Admin invoke call (raises RpcError on 401/403/429)
+function M.call_for_rpc(meta, req, fn)
+  meta = meta or {}
+  local RateLimiter = require("lyn.auth.rate_limiter")
+  local Auth = require("lyn.auth.auth")
+  local Permissions = require("lyn.permissions")
+
+  if meta.rate_limit then
+    local bucket = "rpc:" .. (req and req.ip or "127.0.0.1") .. ":" .. tostring(meta.rate_limit.bucket or "fn")
+    local ok = RateLimiter.attempt(bucket, meta.rate_limit.max or 60, meta.rate_limit.decay or 60)
+    if not ok then
+      local retry = RateLimiter.available_in(bucket)
+      RpcError.raise("Too many requests. Try again in " .. tostring(retry) .. "s.", 429, { retryAfter = retry })
+    end
+  end
+
+  if meta.auth then
+    Auth.authorize(meta.auth.ability)
+  end
+
+  for _, perm in ipairs(meta.permissions or {}) do
+    if perm.enforce ~= false then
+      if Auth.guest() then
+        RpcError.raise("Unauthenticated", 401)
+      end
+      if not Permissions.allowed(perm.key) then
+        RpcError.raise("Forbidden: missing permission '" .. perm.key .. "'", 403)
+      end
+    end
+  end
+
+  local mws = resolve_middlewares(meta)
+  if #mws == 0 then
+    return fn()
+  end
+  local result = nil
+  Pipeline.run(req, mws, function()
+    result = fn()
+    return Response.new(200, {}, "")
+  end)
+  return result
+end
+
+-- Enforce attributes for HTTP Page or JSON Endpoint
+function M.wrap_http(meta, is_page, req, fn)
+  meta = meta or {}
+  local RateLimiter = require("lyn.auth.rate_limiter")
+  local Auth = require("lyn.auth.auth")
+  local Permissions = require("lyn.permissions")
+
+  if meta.rate_limit then
+    local bucket = "http:" .. (req and req.ip or "127.0.0.1") .. ":" .. (req and req.path or "/")
+    local ok = RateLimiter.attempt(bucket, meta.rate_limit.max or 60, meta.rate_limit.decay or 60)
+    if not ok then
+      local retry = RateLimiter.available_in(bucket)
+      return Response.json({ ok = false, error = "Too Many Requests" }, 429, { ["Retry-After"] = tostring(retry) })
+    end
+  end
+
+  if meta.auth then
+    if Auth.guest() then
+      if is_page and not req:expects_json() then
+        return Response.redirect(meta.auth.redirect or Auth.login_redirect(), 302)
+      end
+      return Response.json({ ok = false, error = "Unauthenticated" }, 401)
+    end
+    if meta.auth.ability and not Auth.can(meta.auth.ability) then
+      if is_page and not req:expects_json() then
+        return Response.text("Forbidden", 403)
+      end
+      return Response.json({ ok = false, error = "Forbidden" }, 403)
+    end
+  end
+
+  for _, perm in ipairs(meta.permissions or {}) do
+    if perm.enforce ~= false then
+      if Auth.guest() then
+        if is_page and not req:expects_json() then
+          return Response.redirect(Auth.login_redirect(), 302)
+        end
+        return Response.json({ ok = false, error = "Unauthenticated" }, 401)
+      end
+      if not Permissions.allowed(perm.key) then
+        if is_page and not req:expects_json() then
+          return Response.html(perm.fallback ~= "" and perm.fallback or "<h1>403 Forbidden</h1>", 403)
+        end
+        return Response.json({ ok = false, error = "Forbidden: missing permission '" .. perm.key .. "'" }, 403)
+      end
+    end
+  end
+
+  local mws = resolve_middlewares(meta)
+  return Pipeline.run(req, mws, fn)
+end
+
+return M

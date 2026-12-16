@@ -1,0 +1,10 @@
+-- @route('/about')
+function AboutPage()
+  Page.title("About — Leaf & Lua")
+  return (
+    <section class="about-page">
+      <h1>About Leaf &amp; Lua</h1>
+      <p>This static page ships zero bytes of client component JavaScript while staying inside the SPA shell.</p>
+    </section>
+  )
+end

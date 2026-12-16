@@ -1,0 +1,20 @@
+-- @route('/login')
+function LoginPage()
+  Page.title("Sign In — SprintFlow")
+  local email = "ada@sprintflow.dev"
+  local password = "password"
+  local errMsg = ""
+  local function submit()
+    local res = login_user(email, password)
+    if res and res.ok then navigate("/") else errMsg = "Invalid credentials" end
+  end
+  return (
+    <section class="sf-login">
+      <h1>Sign in to SprintFlow</h1>
+      {errMsg ~= "" and <p class="sf-err">{errMsg}</p> or ""}
+      <input value={email} placeholder="Email" onInput={function(e) email = e.target.value end} />
+      <input type="password" value={password} placeholder="Password" onInput={function(e) password = e.target.value end} />
+      <button type="button" onClick={submit}>Sign In</button>
+    </section>
+  )
+end

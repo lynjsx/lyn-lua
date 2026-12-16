@@ -1,0 +1,458 @@
+-- Zero-dependency POSIX filesystem, env, process, clock, and file-locking utilities via LuaJIT FFI.
+local ffi = require("ffi")
+local bit = require("bit")
+
+local M = {}
+
+local is_osx = jit and jit.os == "OSX"
+local is_arm64 = jit and jit.arch == "arm64"
+
+pcall(ffi.cdef, [[
+  int stat(const char *path, uint8_t *buf);
+  int lstat(const char *path, uint8_t *buf);
+  int mkdir(const char *path, uint32_t mode);
+  int rmdir(const char *path);
+  int unlink(const char *path);
+  int rename(const char *oldpath, const char *newpath);
+  int chmod(const char *path, uint32_t mode);
+  char *realpath(const char *path, char *resolved_path);
+  char *getcwd(char *buf, size_t size);
+  int setenv(const char *name, const char *value, int overwrite);
+  int unsetenv(const char *name);
+  char *getenv(const char *name);
+  int getpid(void);
+  void *opendir(const char *name);
+  uint8_t *readdir(void *dirp);
+  int closedir(void *dirp);
+  int open(const char *pathname, int flags, ...);
+  int close(int fd);
+  int flock(int fd, int operation);
+  struct lyn_timeval { long tv_sec; int tv_usec; };
+  int gettimeofday(struct lyn_timeval *tv, void *tz);
+  int utimes(const char *filename, const struct lyn_timeval times[2]);
+  int usleep(uint32_t usec);
+  void free(void *ptr);
+]])
+
+-- Stat field offsets verified per platform ABI
+local STAT_MODE_OFF, STAT_MTIME_OFF, STAT_SIZE_OFF, DIRENT_NAME_OFF
+local O_CREAT, O_RDWR, LOCK_EX, LOCK_NB, LOCK_UN
+if is_osx then
+  STAT_MODE_OFF = 4
+  STAT_MTIME_OFF = 48
+  STAT_SIZE_OFF = 96
+  DIRENT_NAME_OFF = 21
+  O_CREAT = 512
+  O_RDWR = 2
+  LOCK_EX = 2
+  LOCK_NB = 4
+  LOCK_UN = 8
+elseif is_arm64 then
+  -- Linux arm64 generic struct stat
+  STAT_MODE_OFF = 16
+  STAT_SIZE_OFF = 48
+  STAT_MTIME_OFF = 88
+  DIRENT_NAME_OFF = 19
+  O_CREAT = 64
+  O_RDWR = 2
+  LOCK_EX = 2
+  LOCK_NB = 4
+  LOCK_UN = 8
+else
+  -- Linux x86_64 struct stat
+  STAT_MODE_OFF = 24
+  STAT_SIZE_OFF = 48
+  STAT_MTIME_OFF = 88
+  DIRENT_NAME_OFF = 19
+  O_CREAT = 64
+  O_RDWR = 2
+  LOCK_EX = 2
+  LOCK_NB = 4
+  LOCK_UN = 8
+end
+
+local S_IFMT = 0xF000
+local S_IFDIR = 0x4000
+local S_IFREG = 0x8000
+local S_IFLNK = 0xA000
+
+local function read_stat(fn, path)
+  if type(path) ~= "string" or path == "" then return nil end
+  local buf = ffi.new("uint8_t[256]")
+  if fn(path, buf) ~= 0 then return nil end
+  local mode = is_osx and tonumber(ffi.cast("uint16_t*", buf + STAT_MODE_OFF)[0])
+    or tonumber(ffi.cast("uint32_t*", buf + STAT_MODE_OFF)[0])
+  local mtime = tonumber(ffi.cast("int64_t*", buf + STAT_MTIME_OFF)[0])
+  local size = tonumber(ffi.cast("int64_t*", buf + STAT_SIZE_OFF)[0])
+  local ftype = bit.band(mode, S_IFMT)
+  return {
+    mode = mode,
+    size = size,
+    mtime = mtime,
+    is_dir = ftype == S_IFDIR,
+    is_file = ftype == S_IFREG,
+    is_symlink = ftype == S_IFLNK,
+  }
+end
+
+function M.stat(path)
+  return read_stat(ffi.C.stat, path)
+end
+
+function M.lstat(path)
+  return read_stat(ffi.C.lstat, path)
+end
+
+function M.exists(path)
+  return M.stat(path) ~= nil
+end
+
+function M.is_file(path)
+  local st = M.stat(path)
+  return st ~= nil and st.is_file
+end
+
+function M.is_dir(path)
+  local st = M.stat(path)
+  return st ~= nil and st.is_dir
+end
+
+function M.is_symlink(path)
+  local st = M.lstat(path)
+  return st ~= nil and st.is_symlink
+end
+
+function M.realpath(path)
+  if type(path) ~= "string" or path == "" then return nil end
+  local ptr = ffi.C.realpath(path, nil)
+  if ptr == nil then return nil end
+  local res = ffi.string(ptr)
+  ffi.C.free(ptr)
+  return res
+end
+
+function M.getcwd()
+  local buf = ffi.new("char[4096]")
+  local ptr = ffi.C.getcwd(buf, 4096)
+  if ptr == nil then return "." end
+  return ffi.string(ptr)
+end
+M.cwd = M.getcwd
+
+function M.getpid()
+  return tonumber(ffi.C.getpid())
+end
+
+function M.getenv(key)
+  local ptr = ffi.C.getenv(tostring(key))
+  if ptr == nil then return nil end
+  return ffi.string(ptr)
+end
+
+function M.setenv(key, value)
+  if value == nil then
+    return M.unsetenv(key)
+  end
+  return ffi.C.setenv(tostring(key), tostring(value), 1) == 0
+end
+
+function M.unsetenv(key)
+  return ffi.C.unsetenv(tostring(key)) == 0
+end
+
+function M.hrtime_ms()
+  local tv = ffi.new("struct lyn_timeval")
+  ffi.C.gettimeofday(tv, nil)
+  return tonumber(tv.tv_sec) * 1000.0 + tonumber(tv.tv_usec) / 1000.0
+end
+
+function M.sleep_ms(ms)
+  if ms and ms > 0 then
+    ffi.C.usleep(math.floor(ms * 1000))
+  end
+end
+
+function M.touch(path, mtime)
+  if not M.exists(path) then
+    M.write_file(path, "")
+  end
+  local ts = mtime or os.time()
+  local tv = ffi.new("struct lyn_timeval[2]")
+  tv[0].tv_sec = ts; tv[0].tv_usec = 0
+  tv[1].tv_sec = ts; tv[1].tv_usec = 0
+  return ffi.C.utimes(path, tv) == 0
+end
+
+function M.chmod(path, mode)
+  return ffi.C.chmod(path, mode) == 0
+end
+
+-- Path manipulation
+function M.normalize(path)
+  if type(path) ~= "string" or path == "" then return "." end
+  local is_abs = path:sub(1, 1) == "/"
+  local parts = {}
+  for seg in path:gmatch("[^/\\]+") do
+    if seg == ".." then
+      if #parts > 0 and parts[#parts] ~= ".." then
+        parts[#parts] = nil
+      elseif not is_abs then
+        parts[#parts + 1] = ".."
+      end
+    elseif seg ~= "." and seg ~= "" then
+      parts[#parts + 1] = seg
+    end
+  end
+  local res = table.concat(parts, "/")
+  if is_abs then return "/" .. res end
+  return res ~= "" and res or "."
+end
+
+function M.join(...)
+  local parts = { ... }
+  local clean = {}
+  for i = 1, #parts do
+    local p = parts[i]
+    if type(p) == "string" and p ~= "" then
+      if #clean == 0 then
+        clean[#clean + 1] = p
+      else
+        clean[#clean + 1] = p:gsub("^[/\\]+", "")
+      end
+    end
+  end
+  if #clean == 0 then return "" end
+  return M.normalize(table.concat(clean, "/"))
+end
+
+function M.dirname(path)
+  local norm = M.normalize(path)
+  if norm == "/" then return "/" end
+  local dir = norm:match("^(.*)/[^/]+$")
+  if not dir then return "." end
+  return dir == "" and "/" or dir
+end
+
+function M.basename(path, ext)
+  local norm = M.normalize(path)
+  local base = norm:match("([^/]+)$") or norm
+  if ext and ext ~= "" and base:sub(-#ext) == ext then
+    base = base:sub(1, -#ext - 1)
+  end
+  return base
+end
+
+function M.extname(path)
+  local base = M.basename(path)
+  return base:match("(%.[^%.]+)$") or ""
+end
+
+function M.relpath(path, base)
+  local rp = M.realpath(path) or M.normalize(path)
+  local rb = M.realpath(base) or M.normalize(base)
+  if rb:sub(-1) ~= "/" then rb = rb .. "/" end
+  if rp:sub(1, #rb) == rb then
+    return rp:sub(#rb + 1)
+  end
+  return rp
+end
+
+function M.mkdir(path, mode)
+  return ffi.C.mkdir(path, mode or 0x1ED) == 0 -- 0755
+end
+
+function M.mkdir_p(path, mode)
+  if type(path) ~= "string" or path == "" then return false end
+  if M.is_dir(path) then return true end
+  local parent = M.dirname(path)
+  if parent ~= path and parent ~= "." and not M.is_dir(parent) then
+    M.mkdir_p(parent, mode)
+  end
+  ffi.C.mkdir(path, mode or 0x1ED)
+  return M.is_dir(path)
+end
+
+function M.read_file(path)
+  local fh, err = io.open(path, "rb")
+  if not fh then return nil, err end
+  local content = fh:read("*a")
+  fh:close()
+  return content, nil
+end
+
+function M.write_file(path, content)
+  local dir = M.dirname(path)
+  if dir and dir ~= "." and dir ~= "/" and not M.is_dir(dir) then
+    M.mkdir_p(dir)
+  end
+  local fh, err = io.open(path, "wb")
+  if not fh then return false, err end
+  fh:write(content or "")
+  fh:close()
+  return true, nil
+end
+
+function M.append_file(path, content)
+  local dir = M.dirname(path)
+  if dir and dir ~= "." and dir ~= "/" and not M.is_dir(dir) then
+    M.mkdir_p(dir)
+  end
+  local fh, err = io.open(path, "ab")
+  if not fh then return false, err end
+  fh:write(content or "")
+  fh:close()
+  return true, nil
+end
+
+function M.write_atomic(path, content, mode)
+  local dir = M.dirname(path)
+  if dir and dir ~= "." and dir ~= "/" and not M.is_dir(dir) then
+    M.mkdir_p(dir)
+  end
+  local tmp = path .. "." .. M.getpid() .. "." .. tostring(math.floor(M.hrtime_ms() * 1000)) .. ".tmp"
+  local ok, err = M.write_file(tmp, content)
+  if not ok then return false, err end
+  if mode then M.chmod(tmp, mode) end
+  if ffi.C.rename(tmp, path) ~= 0 then
+    ffi.C.unlink(tmp)
+    return false, "Failed to rename temp file to " .. path
+  end
+  return true, nil
+end
+
+function M.remove(path)
+  local st = M.lstat(path)
+  if not st then return false end
+  if st.is_dir then
+    return ffi.C.rmdir(path) == 0
+  end
+  return ffi.C.unlink(path) == 0
+end
+
+function M.list_dir(path)
+  local dirp = ffi.C.opendir(path)
+  if dirp == nil then return {} end
+  local entries = {}
+  while true do
+    local ent = ffi.C.readdir(dirp)
+    if ent == nil then break end
+    local name = ffi.string(ent + DIRENT_NAME_OFF)
+    if name ~= "." and name ~= ".." then
+      entries[#entries + 1] = name
+    end
+  end
+  ffi.C.closedir(dirp)
+  table.sort(entries)
+  return entries
+end
+
+function M.readdir(path)
+  local out = {}
+  for _, name in ipairs(M.list_dir(path)) do
+    out[#out + 1] = { name = name }
+  end
+  return out
+end
+
+function M.rm_rf(path)
+  local st = M.lstat(path)
+  if not st then return true end
+  if st.is_dir then
+    for _, name in ipairs(M.list_dir(path)) do
+      M.rm_rf(path .. "/" .. name)
+    end
+    return ffi.C.rmdir(path) == 0
+  end
+  return ffi.C.unlink(path) == 0
+end
+
+function M.walk(root, opts)
+  local pred = nil
+  if type(opts) == "function" then
+    pred = opts
+    opts = {}
+  end
+  opts = opts or {}
+  local skip = opts.skip_dirs or { node_modules = true, vendor = true, [".git"] = true, storage = true, [".lyn-cache"] = true }
+  local exts = opts.extensions -- table like { lynlua = true }
+  local max_files = opts.max_files or 5000
+  local out = {}
+
+  local function recurse(dir)
+    if #out >= max_files then return end
+    for _, name in ipairs(M.list_dir(dir)) do
+      if #out >= max_files then return end
+      local full = dir .. "/" .. name
+      local st = M.stat(full)
+      if st then
+        if st.is_dir then
+          if not skip[name] then
+            recurse(full)
+          end
+        elseif st.is_file then
+          if pred then
+            if pred(full) then out[#out + 1] = full end
+          elseif not exts then
+            out[#out + 1] = full
+          else
+            local ext = M.extname(name):sub(2):lower()
+            if exts[ext] then
+              out[#out + 1] = full
+            end
+          end
+        end
+      end
+    end
+  end
+
+  if M.is_dir(root) then
+    recurse(root)
+  end
+  return out
+end
+
+function M.temp_dir()
+  local d = M.getenv("TMPDIR") or M.getenv("TEMP") or "/tmp"
+  return d:gsub("/+$", "")
+end
+
+local tmp_counter = 0
+function M.mkdtemp(prefix)
+  tmp_counter = tmp_counter + 1
+  local path = string.format("%s/%s-%d-%d-%d", M.temp_dir(), prefix or "lyn", M.getpid(), os.time(), tmp_counter)
+  M.mkdir_p(path, 0x1C0) -- 0700
+  return path
+end
+
+-- Non-blocking POSIX advisory file lock (for RateLimiter & Schedule overlap protection)
+function M.flock_try(path)
+  local dir = M.dirname(path)
+  if dir and dir ~= "." then M.mkdir_p(dir) end
+  local fd = ffi.C.open(path, bit.bor(O_CREAT, O_RDWR), ffi.cast("int", 0x180)) -- 0600
+  if fd < 0 then return nil end
+  if ffi.C.flock(fd, bit.bor(LOCK_EX, LOCK_NB)) ~= 0 then
+    ffi.C.close(fd)
+    return nil
+  end
+  return fd
+end
+
+function M.flock_lock(path)
+  local dir = M.dirname(path)
+  if dir and dir ~= "." then M.mkdir_p(dir) end
+  local fd = ffi.C.open(path, bit.bor(O_CREAT, O_RDWR), ffi.cast("int", 0x180))
+  if fd < 0 then return nil end
+  if ffi.C.flock(fd, LOCK_EX) ~= 0 then
+    ffi.C.close(fd)
+    return nil
+  end
+  return fd
+end
+
+function M.flock_unlock(fd)
+  if not fd or fd < 0 then return end
+  ffi.C.flock(fd, LOCK_UN)
+  ffi.C.close(fd)
+end
+
+return M

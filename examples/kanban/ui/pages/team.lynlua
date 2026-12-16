@@ -1,0 +1,21 @@
+-- @route('/team')
+function TeamPage()
+  Page.title("Team — SprintFlow")
+  local users = db("users"):select("id", "name", "email", "role", "avatar_color"):order_by("id", "asc"):get()
+  return (
+    <section class="sf-page">
+      <h1>Team Directory ({#users})</h1>
+      <div class="sf-grid">
+        {table_map(users, function(u)
+          return (
+            <article key={u.id} class="sf-panel">
+              <h3>{u.name}</h3>
+              <p class="muted">{u.email}</p>
+              <span class="badge">{u.role}</span>
+            </article>
+          )
+        end)}
+      </div>
+    </section>
+  )
+end

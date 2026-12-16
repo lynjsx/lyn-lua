@@ -1,0 +1,88 @@
+-- Interactive RPC Server Actions for SprintFlow Kanban.
+local Auth = require("lyn.auth.auth")
+local Permissions = require("lyn.permissions")
+local Engine = require("app.board_engine")
+local Queue = require("lyn.queue.queue")
+
+function login_user(email, password)
+  local u = Auth.attempt(trim(tostring(email or "")), tostring(password or ""))
+  if not u then
+    RpcError.raise("Invalid email or password", 401)
+  end
+  return { ok = true, user = { id = u.id, name = u.name, email = u.email, role = u.role } }
+end
+
+function logout_user()
+  Auth.logout()
+  return { ok = true }
+end
+
+function get_board(sprint_id)
+  return Engine.board_snapshot(sprint_id)
+end
+
+-- @permission('tasks.create')
+function create_task(title, status, priority, points, sprint_id)
+  local data = validate({
+    title = title,
+    status = status or "todo",
+    priority = priority or "medium",
+    points = points or 3,
+  }, {
+    title = "required|string|min:2|max:140",
+    status = "required|in:backlog,todo,in_progress,review,done",
+    priority = "required|in:low,medium,high,critical",
+    points = "required|int|between:1,21",
+  })
+  local sid = tonumber(sprint_id)
+  if not sid then
+    local active = db("sprints"):where("status", "active"):first()
+    sid = active and active.id or 1
+  end
+  local u = Auth.user()
+  local id = db("tasks"):insert_get_id({
+    sprint_id = sid,
+    assignee_id = u and u.id or nil,
+    title = data.title,
+    status = data.status,
+    priority = data.priority,
+    points = tonumber(data.points),
+    position = db("tasks"):where("status", data.status):count() + 1,
+  })
+  Engine.log_activity(u and u.name or "Guest", "task.created", "#" .. id .. " " .. data.title)
+  return db("tasks"):find(id)
+end
+
+function move_task_card(task_id, status, position)
+  local u = Auth.user()
+  if u and not Permissions.allowed("tasks.move", u) then
+    RpcError.raise("Missing permission: tasks.move", 403)
+  end
+  return Engine.move_task(task_id, status, position or 0, u and u.name or "Demo Visitor")
+end
+
+-- @permission('tasks.delete')
+function delete_task_card(task_id)
+  local task = db("tasks"):find(tonumber(task_id))
+  if not task then RpcError.raise("Task not found", 404) end
+  db("tasks"):where("id", task.id):delete()
+  local u = Auth.user()
+  Engine.log_activity(u and u.name or "Guest", "task.deleted", "#" .. task.id .. " " .. task.title)
+  return { ok = true, deleted = task.id }
+end
+
+function add_task_comment(task_id, body)
+  local v = validate({ body = body }, { body = "required|string|min:1|max:2000" })
+  local u = Auth.user()
+  local id = db("task_comments"):insert_get_id({
+    task_id = tonumber(task_id),
+    user_id = u and u.id or 1,
+    body = v.body,
+  })
+  return db("task_comments"):find(id)
+end
+
+function queue_sprint_export(sprint_id)
+  local jid = Queue.dispatch("export_sprint_report", { sprint_id = tonumber(sprint_id) or 1 })
+  return { job_id = jid }
+end

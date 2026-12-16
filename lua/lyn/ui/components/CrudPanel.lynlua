@@ -1,0 +1,33 @@
+-- Reusable CrudPanel UI Kit component for table listing + create/delete forms.
+function CrudPanel(title, rows, columns, emptyText)
+  title = title or "Records"
+  rows = rows or {}
+  columns = columns or {}
+  emptyText = emptyText or "No items yet."
+  local filter = ""
+
+  return (
+    <section class="lyn-crud-panel">
+      <header class="lyn-crud-head">
+        <h2>{title}</h2>
+        <input value={filter} placeholder="Filter records..." onInput={function(e) filter = e.target.value end} />
+      </header>
+      <div class="lyn-crud-body">
+        {#rows == 0 and <p class="lyn-empty">{emptyText}</p> or <table>
+          <thead>
+            <tr>
+              {table_map(columns, function(c) return <th key={c}>{c}</th> end)}
+            </tr>
+          </thead>
+          <tbody>
+            {table_map(rows, function(r, idx)
+              return <tr key={r.id or idx}>
+                {table_map(columns, function(c) return <td key={c}>{tostring(r[c] or "")}</td> end)}
+              </tr>
+            end)}
+          </tbody>
+        </table>}
+      </div>
+    </section>
+  )
+end

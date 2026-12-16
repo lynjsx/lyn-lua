@@ -1,0 +1,21 @@
+-- @route('/sprints')
+function SprintsPage()
+  Page.title("Sprints — SprintFlow")
+  local sprints = db("sprints"):order_by("id", "desc"):get()
+  return (
+    <section class="sf-page">
+      <h1>Sprints ({#sprints})</h1>
+      <div class="sf-list">
+        {table_map(sprints, function(s)
+          return (
+            <article key={s.id} class="sf-panel">
+              <h3>{s.name} <span class="badge">{s.status}</span></h3>
+              <p>{s.goal}</p>
+              <small class="muted">{s.starts_at or ""} → {s.ends_at or ""}</small>
+            </article>
+          )
+        end)}
+      </div>
+    </section>
+  )
+end

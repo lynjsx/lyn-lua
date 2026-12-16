@@ -1,0 +1,143 @@
+local Engine = require("app.board_engine")
+
+-- @route('/')
+function BoardPage()
+  Page.title("SprintFlow — Kanban Board")
+  local snap = live(get_board())
+  local tasks = snap.tasks or {}
+  local columns = snap.columns or {}
+  local draftTitle = ""
+  local draftPrio = "medium"
+  local dragId = nil
+  local dropCol = nil
+  local toast = ""
+
+  local function addTask()
+    if trim(draftTitle) == "" then return end
+    local created = create_task(draftTitle, "todo", draftPrio, 3, snap.sprint and snap.sprint.id or 1)
+    snap = { sprint = snap.sprint, sprints = snap.sprints, columns = snap.columns, users = snap.users, tasks = table_merge(tasks, { created }) }
+    draftTitle = ""
+    toast = "Created task #" .. tostring(created.id)
+  end
+
+  local function moveTo(id, colKey)
+    local numId = tonumber(id)
+    if not numId then return end
+    local nextTasks = table_map(tasks, function(t)
+      if t.id ~= numId then return t end
+      return { id = t.id, title = t.title, status = colKey, priority = t.priority, points = t.points, assignee_name = t.assignee_name }
+    end)
+    snap = { sprint = snap.sprint, sprints = snap.sprints, columns = snap.columns, users = snap.users, tasks = nextTasks }
+    move_task_card(numId, colKey, 1)
+    toast = "Moved #" .. tostring(numId) .. " to " .. colKey
+  end
+
+  local function removeTask(id)
+    delete_task_card(id)
+    snap = { sprint = snap.sprint, sprints = snap.sprints, columns = snap.columns, users = snap.users, tasks = table_filter(tasks, function(t) return t.id ~= id end) }
+    toast = "Deleted task #" .. tostring(id)
+  end
+
+  local function quickNote(id)
+    add_task_comment(id, "Reviewed on board")
+    toast = "Added note to #" .. tostring(id)
+  end
+
+  return (
+    <section class="sf-board">
+      <div class="sf-board-head">
+        <div>
+          <h1>{snap.sprint and snap.sprint.name or "Sprint Board"}</h1>
+          <p class="muted">{snap.sprint and snap.sprint.goal or ""}</p>
+        </div>
+        <div class="sf-quick-add" permission="tasks.create">
+          <input value={draftTitle} placeholder="New task title..." onInput={function(e) draftTitle = e.target.value end} />
+          <select value={draftPrio} onChange={function(e) draftPrio = e.target.value end}>
+            <option value="low">Low</option>
+            <option value="medium">Medium</option>
+            <option value="high">High</option>
+            <option value="critical">Critical</option>
+          </select>
+          <button type="button" onClick={addTask}>+ Add Task</button>
+        </div>
+      </div>
+
+      <div class="sf-columns">
+        {table_map(columns, function(col)
+          local colTasks = table_filter(tasks, function(t) return t.status == col.key end)
+          local isTarget = dropCol == col.key and dragId ~= nil
+          return (
+            <div
+              key={col.key}
+              data-col={col.key}
+              class={"sf-col" .. (isTarget and " sf-drop-target" or "")}
+              onDragOver={function(e)
+                e.preventDefault()
+                if e.dataTransfer then e.dataTransfer.dropEffect = "move" end
+                if dropCol ~= col.key then dropCol = col.key end
+              end}
+              onDrop={function(e)
+                e.preventDefault()
+                local rawId = dragId
+                if not rawId and e.dataTransfer then
+                  rawId = tonumber(e.dataTransfer.getData("text/plain"))
+                end
+                dragId = nil
+                dropCol = nil
+                if rawId then moveTo(rawId, col.key) end
+              end}
+            >
+              <div class="sf-col-head">
+                <strong>{col.label}</strong>
+                <span class="sf-count">{#colTasks}{col.wip > 0 and (" / " .. col.wip) or ""}</span>
+              </div>
+              <div class="sf-col-list">
+                {table_map(colTasks, function(t)
+                  return (
+                    <article
+                      key={t.id}
+                      data-task-id={t.id}
+                      class={"sf-card prio-" .. tostring(t.priority or "medium") .. (dragId == t.id and " sf-dragging" or "")}
+                      draggable="true"
+                      onDragStart={function(e)
+                        dragId = t.id
+                        if e.dataTransfer then
+                          e.dataTransfer.effectAllowed = "move"
+                          e.dataTransfer.setData("text/plain", tostring(t.id))
+                        end
+                      end}
+                      onDragEnd={function()
+                        dragId = nil
+                        dropCol = nil
+                      end}
+                    >
+                      <div class="sf-card-top">
+                        <span class="sf-id">#{t.id}</span>
+                        <span class="sf-pts">{t.points or 0} pts</span>
+                      </div>
+                      <h3>{t.title}</h3>
+                      <div class="sf-card-foot">
+                        <span class="muted">{t.assignee_name or "Unassigned"}</span>
+                        <div class="sf-card-actions">
+                          <button type="button" onClick={function() quickNote(t.id) end}>Note</button>
+                          {col.key ~= "done" and <button type="button" permission="tasks.move" onClick={function() moveTo(t.id, "done") end}>Done</button> or ""}
+                          <button type="button" permission="tasks.delete" onClick={function() removeTask(t.id) end}>×</button>
+                        </div>
+                      </div>
+                    </article>
+                  )
+                end)}
+              </div>
+            </div>
+          )
+        end)}
+      </div>
+      {toast ~= "" and (
+        <div class="sf-toast">
+          <span>{toast}</span>
+          <button type="button" class="toast-close" onClick={function() toast = "" end}>×</button>
+        </div>
+      ) or ""}
+    </section>
+  )
+end

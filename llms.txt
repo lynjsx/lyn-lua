@@ -1,0 +1,14 @@
+# Lyn Lua — LLM Quick Reference
+Framework: lyn-lua (LuaJIT 2.1+, zero LuaRocks deps, extension `.lynlua`, CLI `bin/lynlua`)
+Annotations (Lua comments above functions):
+- `-- @route('/path')` or `-- @route('POST', '/api/items/{id}')`
+- `-- @auth` or `-- @auth('admin')`
+- `-- @permission('tasks.delete')`
+- `-- @rate_limit(60, 60)`
+- `-- @middleware('cors')`
+- `-- @service('billing')`
+- `-- @admin(group="Ops", type="stats|table|chart|log|detail|form|import|action|custom", title="...")`
+- `-- @param name type [= default]`
+JSX rules: camelCase events (`onClick`, `onInput`, `onChange`, `onSubmit`, `onDragStart`, `onDragOver`, `onDrop`), no inline `on*="..."` strings, `{expr}` interpolation, `key={id}` on list items, `permission="perm.key"` RBAC gating.
+Built-ins: `context(name, init)`, `live(ch, init)`, `call(fn, ...)`, `navigate(url)`, `is_allowed(key)`, `db(table)`, `validate(data, rules)`, `dispatch(job, payload)`, `z_index(layer)`, `Page.title/head/status/redirect/not_found`.
+Dashboards: Studio `/_lyn/studio`, Admin Console `/_lyn/admin`, HMR `/_lyn/hmr`, RPC `/_lyn/rpc`, Live `/_lyn/live`.

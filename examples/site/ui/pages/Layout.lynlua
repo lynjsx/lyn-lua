@@ -1,0 +1,27 @@
+-- Shared Tea Shop SPA Layout with persistent reactive cart & theme context.
+function Layout(children)
+  local cart = context("cart", {})
+  local theme = context("theme", "light")
+  Page.head('<link rel="stylesheet" href="/site.css">')
+  local count = #cart
+  return (
+    <div class={"site-shell theme-" .. tostring(theme)}>
+      <header class="site-header">
+        <a href="/" class="brand">Leaf &amp; Lua Tea House</a>
+        <nav class="site-nav">
+          <a href="/">Home</a>
+          <a href="/products">Teas</a>
+          <a href="/about">About</a>
+        </nav>
+        <div class="site-actions">
+          <span class="cart-pill">Cart ({count})</span>
+          <button type="button" class="theme-btn" onClick={function() theme = theme == "dark" and "light" or "dark" end}>
+            {theme == "dark" and "Light" or "Dark"}
+          </button>
+        </div>
+      </header>
+      <main class="site-main">{children}</main>
+      <footer class="site-footer">Leaf &amp; Lua Tea House · Powered by Lyn Lua SPA</footer>
+    </div>
+  )
+end

@@ -1,0 +1,388 @@
+-- Pure Lua RFC 8259 JSON encoder & decoder with null sentinel, array/object hints, and HTML-safe script encoding.
+local M = {}
+
+local null_mt = {
+  __tostring = function() return "null" end,
+  __lyn_json_null = true,
+}
+M.null = setmetatable({}, null_mt)
+
+local array_mt = { __lyn_json_type = "array" }
+local object_mt = { __lyn_json_type = "object" }
+
+function M.is_null(v)
+  return v == M.null
+end
+
+function M.array(t)
+  return setmetatable(t or {}, array_mt)
+end
+
+function M.object(t)
+  return setmetatable(t or {}, object_mt)
+end
+
+local escape_map = {
+  ['"'] = '\\"',
+  ['\\'] = '\\\\',
+  ['\b'] = '\\b',
+  ['\f'] = '\\f',
+  ['\n'] = '\\n',
+  ['\r'] = '\\r',
+  ['\t'] = '\\t',
+}
+
+local function encode_string(s, hex_tag)
+  local out = s:gsub('[%z\1-\31\\"]', function(c)
+    return escape_map[c] or string.format("\\u%04x", c:byte())
+  end)
+  if hex_tag then
+    out = out:gsub("<", "\\u003c"):gsub(">", "\\u003e"):gsub("&", "\\u0026"):gsub("'", "\\u0027")
+  end
+  return '"' .. out .. '"'
+end
+
+local function is_sequence(t)
+  local mt = getmetatable(t)
+  if mt == array_mt then return true end
+  if mt == object_mt then return false end
+  local max_i = 0
+  local count = 0
+  for k in pairs(t) do
+    if type(k) ~= "number" or k < 1 or k % 1 ~= 0 then
+      return false
+    end
+    if k > max_i then max_i = k end
+    count = count + 1
+  end
+  if count == 0 then
+    return true
+  end
+  return count == max_i
+end
+
+local function encode_val(v, opts, depth, seen)
+  if depth > 64 then
+    error("JSON encoding exceeded maximum nesting depth")
+  end
+  local tv = type(v)
+  if v == nil or v == M.null then
+    return "null"
+  elseif tv == "boolean" then
+    return v and "true" or "false"
+  elseif tv == "number" then
+    if v ~= v or v == math.huge or v == -math.huge then
+      error("Cannot encode non-finite number (NaN/Inf) to JSON")
+    end
+    if v == math.floor(v) and math.abs(v) < 9007199254740992 then
+      return string.format("%.0f", v)
+    end
+    return string.format("%.14g", v)
+  elseif tv == "string" then
+    return encode_string(v, opts.hex_tag)
+  elseif tv == "table" then
+    if seen[v] then
+      error("Circular reference detected during JSON encoding")
+    end
+    seen[v] = true
+    local indent = opts.pretty and string.rep("  ", depth) or nil
+    local next_indent = opts.pretty and string.rep("  ", depth + 1) or nil
+    local res
+    if is_sequence(v) then
+      local parts = {}
+      for i = 1, #v do
+        parts[i] = encode_val(v[i], opts, depth + 1, seen)
+      end
+      if #parts == 0 then
+        res = "[]"
+      elseif opts.pretty then
+        res = "[\n" .. next_indent .. table.concat(parts, ",\n" .. next_indent) .. "\n" .. indent .. "]"
+      else
+        res = "[" .. table.concat(parts, ",") .. "]"
+      end
+    else
+      local keys = {}
+      for k in pairs(v) do
+        keys[#keys + 1] = tostring(k)
+      end
+      if opts.sort_keys ~= false then
+        table.sort(keys)
+      end
+      local parts = {}
+      local sep = opts.pretty and ": " or ":"
+      for i = 1, #keys do
+        local ks = keys[i]
+        local val = v[ks]
+        if val == nil then
+          val = v[tonumber(ks)]
+        end
+        parts[i] = encode_string(ks, opts.hex_tag) .. sep .. encode_val(val, opts, depth + 1, seen)
+      end
+      if #parts == 0 then
+        res = "{}"
+      elseif opts.pretty then
+        res = "{\n" .. next_indent .. table.concat(parts, ",\n" .. next_indent) .. "\n" .. indent .. "}"
+      else
+        res = "{" .. table.concat(parts, ",") .. "}"
+      end
+    end
+    seen[v] = nil
+    return res
+  else
+    error("Cannot encode Lua type '" .. tv .. "' to JSON")
+  end
+end
+
+function M.encode(v, opts)
+  return encode_val(v, opts or {}, 0, {})
+end
+
+-- UTF-8 code point encoder for \uXXXX escapes
+local function codepoint_to_utf8(cp)
+  if cp <= 0x7F then
+    return string.char(cp)
+  elseif cp <= 0x7FF then
+    return string.char(0xC0 + math.floor(cp / 64), 0x80 + (cp % 64))
+  elseif cp <= 0xFFFF then
+    return string.char(
+      0xE0 + math.floor(cp / 4096),
+      0x80 + (math.floor(cp / 64) % 64),
+      0x80 + (cp % 64)
+    )
+  else
+    return string.char(
+      0xF0 + math.floor(cp / 262144),
+      0x80 + (math.floor(cp / 4096) % 64),
+      0x80 + (math.floor(cp / 64) % 64),
+      0x80 + (cp % 64)
+    )
+  end
+end
+
+local unescape_map = {
+  ['"'] = '"',
+  ['\\'] = '\\',
+  ['/'] = '/',
+  ['b'] = '\b',
+  ['f'] = '\f',
+  ['n'] = '\n',
+  ['r'] = '\r',
+  ['t'] = '\t',
+}
+
+function M.decode(str, opts)
+  if type(str) ~= "string" then
+    return nil, "Expected JSON string"
+  end
+  opts = opts or {}
+  local use_null = opts.null_value
+  local pos = 1
+  local len = #str
+
+  local function skip_ws()
+    local _, e = str:find("^[ \t\r\n]+", pos)
+    if e then pos = e + 1 end
+  end
+
+  local function fail(msg)
+    error("JSON decode error at byte " .. pos .. ": " .. msg, 0)
+  end
+
+  local parse_value
+
+  local function parse_string()
+    pos = pos + 1 -- skip opening "
+    local out = {}
+    local start = pos
+    while pos <= len do
+      local b = str:byte(pos)
+      if b == 34 then -- "
+        if pos > start then out[#out + 1] = str:sub(start, pos - 1) end
+        pos = pos + 1
+        return table.concat(out)
+      elseif b == 92 then -- \
+        if pos > start then out[#out + 1] = str:sub(start, pos - 1) end
+        pos = pos + 1
+        if pos > len then fail("unterminated escape") end
+        local esc = str:sub(pos, pos)
+        if unescape_map[esc] then
+          out[#out + 1] = unescape_map[esc]
+          pos = pos + 1
+        elseif esc == "u" then
+          local hex = str:sub(pos + 1, pos + 4)
+          if not hex:match("^[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]$") then
+            fail("invalid \\u escape")
+          end
+          local cp = tonumber(hex, 16)
+          pos = pos + 5
+          if cp >= 0xD800 and cp <= 0xDBFF then
+            if str:sub(pos, pos + 1) ~= "\\u" then fail("unpaired UTF-16 high surrogate") end
+            local hex2 = str:sub(pos + 2, pos + 5)
+            local cp2 = tonumber(hex2, 16)
+            if not cp2 or cp2 < 0xDC00 or cp2 > 0xDFFF then fail("invalid UTF-16 low surrogate") end
+            cp = 0x10000 + (cp - 0xD800) * 0x400 + (cp2 - 0xDC00)
+            pos = pos + 6
+          elseif cp >= 0xDC00 and cp <= 0xDFFF then
+            fail("unpaired UTF-16 low surrogate")
+          end
+          out[#out + 1] = codepoint_to_utf8(cp)
+        else
+          fail("invalid escape '\\" .. esc .. "'")
+        end
+        start = pos
+      elseif b < 32 then
+        fail("unescaped control character in string")
+      else
+        pos = pos + 1
+      end
+    end
+    fail("unterminated string")
+  end
+
+  local function parse_number()
+    local s, e = str:find("^%-?%d+%.?%d*[eE]?[+-]?%d*", pos)
+    if not s then fail("invalid number") end
+    local raw = str:sub(s, e)
+    if raw:match("^%-?0%d") or raw:match("%.$") or raw:match("[eE][+-]?$") then
+      fail("malformed number '" .. raw .. "'")
+    end
+    local n = tonumber(raw)
+    if not n then fail("invalid number '" .. raw .. "'") end
+    pos = e + 1
+    return n
+  end
+
+  local function parse_array(depth)
+    pos = pos + 1 -- [
+    local arr = {}
+    skip_ws()
+    if str:sub(pos, pos) == "]" then
+      pos = pos + 1
+      return setmetatable(arr, array_mt)
+    end
+    local idx = 1
+    while true do
+      skip_ws()
+      arr[idx] = parse_value(depth + 1)
+      idx = idx + 1
+      skip_ws()
+      local ch = str:sub(pos, pos)
+      if ch == "]" then
+        pos = pos + 1
+        return setmetatable(arr, array_mt)
+      elseif ch == "," then
+        pos = pos + 1
+      else
+        fail("expected ',' or ']' in array")
+      end
+    end
+  end
+
+  local function parse_object(depth)
+    pos = pos + 1 -- {
+    local obj = {}
+    skip_ws()
+    if str:sub(pos, pos) == "}" then
+      pos = pos + 1
+      return setmetatable(obj, object_mt)
+    end
+    while true do
+      skip_ws()
+      if str:sub(pos, pos) ~= '"' then
+        fail("expected string key in object")
+      end
+      local key = parse_string()
+      skip_ws()
+      if str:sub(pos, pos) ~= ":" then
+        fail("expected ':' after object key")
+      end
+      pos = pos + 1
+      skip_ws()
+      obj[key] = parse_value(depth + 1)
+      skip_ws()
+      local ch = str:sub(pos, pos)
+      if ch == "}" then
+        pos = pos + 1
+        return setmetatable(obj, object_mt)
+      elseif ch == "," then
+        pos = pos + 1
+      else
+        fail("expected ',' or '}' in object")
+      end
+    end
+  end
+
+  parse_value = function(depth)
+    if depth > 128 then fail("maximum nesting depth exceeded") end
+    skip_ws()
+    if pos > len then fail("unexpected end of JSON") end
+    local ch = str:sub(pos, pos)
+    if ch == '"' then
+      return parse_string()
+    elseif ch == "{" then
+      return parse_object(depth)
+    elseif ch == "[" then
+      return parse_array(depth)
+    elseif ch == "t" then
+      if str:sub(pos, pos + 3) == "true" then pos = pos + 4; return true end
+      fail("invalid literal")
+    elseif ch == "f" then
+      if str:sub(pos, pos + 4) == "false" then pos = pos + 5; return false end
+      fail("invalid literal")
+    elseif ch == "n" then
+      if str:sub(pos, pos + 3) == "null" then pos = pos + 4; return use_null end
+      fail("invalid literal")
+    elseif ch == "-" or (ch >= "0" and ch <= "9") then
+      return parse_number()
+    else
+      fail("unexpected character '" .. ch .. "'")
+    end
+  end
+
+  local ok, result = pcall(function()
+    local v = parse_value(0)
+    skip_ws()
+    if pos <= len then fail("trailing characters after JSON value") end
+    return v
+  end)
+  if not ok then
+    return nil, result
+  end
+  return result, nil
+end
+
+function M.decode_strict(str, opts)
+  local val, err = M.decode(str, opts)
+  if err then error(err, 2) end
+  return val
+end
+
+function M.hex_tag(val)
+  return M.encode(val, { hex_tag = true })
+end
+
+function M.pretty(val, indent)
+  indent = indent or 0
+  local pad = string.rep("  ", indent)
+  local pad_in = string.rep("  ", indent + 1)
+  if type(val) ~= "table" or M.is_null(val) then return M.encode(val) end
+  local mt = getmetatable(val)
+  local is_arr = (mt == array_mt) or (mt ~= object_mt and #val > 0 and next(val, #val) == nil)
+  if is_arr then
+    if #val == 0 then return "[]" end
+    local parts = {}
+    for i = 1, #val do parts[i] = pad_in .. M.pretty(val[i], indent + 1) end
+    return "[\n" .. table.concat(parts, ",\n") .. "\n" .. pad .. "]"
+  end
+  local keys = {}
+  for k in pairs(val) do keys[#keys + 1] = tostring(k) end
+  if #keys == 0 then return "{}" end
+  table.sort(keys)
+  local parts = {}
+  for _, k in ipairs(keys) do
+    parts[#parts + 1] = pad_in .. M.encode(k) .. ": " .. M.pretty(val[k], indent + 1)
+  end
+  return "{\n" .. table.concat(parts, ",\n") .. "\n" .. pad .. "}"
+end
+
+return M

@@ -1,0 +1,83 @@
+-- Comprehensive Application Admin Console endpoints for SprintFlow Kanban.
+-- Demonstrates all 4 Admin groups and all typed renderers: stats, table, chart, log, detail, form, import CSV, action.
+local Engine = require("app.board_engine")
+local Queue = require("lyn.queue.queue")
+
+-- @admin(group="Board Operations", type="stats", title="Board KPIs", icon="bar-chart", order=10, description="Live task throughput, WIP load, and sprint completion rate.")
+function admin_board_kpis()
+  return Engine.kpis()
+end
+
+-- @admin(group="Board Operations", type="table", title="All Tasks", icon="list", order=20, columns={"id","title","status","priority","points"}, description="Filterable inventory of every task across all sprints.")
+-- @param status ?string
+function admin_list_tasks(status)
+  local q = db("tasks"):order_by("id", "desc")
+  if status and status ~= "" then q = q:where("status", status) end
+  return { items = q:get() }
+end
+
+-- @admin(group="Board Operations", type="chart", title="Column Distribution", icon="pie-chart", order=30, description="Task count across Kanban workflow columns.")
+function admin_column_chart()
+  return Engine.velocity_series()
+end
+
+-- @admin(group="Board Operations", type="log", title="Activity Audit Log", icon="activity", order=40, description="Recent mutations performed by team members and admins.")
+function admin_activity_log()
+  return { items = db("activity_logs"):order_by("id", "desc"):limit(50):get() }
+end
+
+-- @admin(group="Board Operations", type="detail", title="Inspect Task", icon="search", order=50, description="Full task record, comments, and uploaded attachments.")
+-- @param task_id int = 1
+function admin_inspect_task(task_id)
+  local task = db("tasks"):find(tonumber(task_id) or 1)
+  if not task then RpcError.raise("Task not found", 404) end
+  return {
+    task = task,
+    comments = db("task_comments"):where("task_id", task.id):get(),
+    attachments = db("task_attachments"):where("task_id", task.id):get(),
+  }
+end
+
+-- @admin(group="Sprint Management", type="table", title="Sprints Directory", icon="layers", order=10)
+function admin_list_sprints()
+  return { items = db("sprints"):order_by("id", "desc"):get() }
+end
+
+-- @admin(group="Sprint Management", type="form", title="Create Sprint", icon="plus", order=20, submit_label="Create Sprint")
+-- @param name string
+-- @param goal string = ""
+function admin_create_sprint(name, goal)
+  local v = validate({ name = name, goal = goal }, { name = "required|string|min:2|max:120" })
+  local id = db("sprints"):insert_get_id({ name = v.name, goal = goal or "", status = "planned" })
+  Engine.log_activity("Admin", "sprint.created", v.name)
+  return db("sprints"):find(id)
+end
+
+-- @admin(group="Sprint Management", type="action", title="Queue Sprint CSV Export", icon="download", order=30, submit_label="Dispatch Export Job")
+-- @param sprint_id int = 1
+function admin_queue_export(sprint_id)
+  local jid = Queue.dispatch("export_sprint_report", { sprint_id = tonumber(sprint_id) or 1 })
+  local ran = Queue.work({ max_jobs = 1 })
+  return { ok = true, job_id = jid, processed = ran }
+end
+
+-- @admin(group="Bulk Import", type="import", title="Import Backlog CSV", icon="upload", order=10, description="Paste or upload CSV with columns: title,status,priority,points,description,labels", submit_label="Import Tasks CSV")
+-- @permission('tasks.import')
+-- @param csv string
+-- @param sprint_id int = 1
+function admin_import_tasks_csv(csv, sprint_id)
+  return Engine.import_tasks_csv(csv, sprint_id, "Admin Console")
+end
+
+-- @admin(group="Team & Security", type="table", title="Team Accounts", icon="users", order=10, columns={"id","name","email","role"})
+function admin_list_users()
+  return { items = db("users"):select("id", "name", "email", "role", "created_at"):order_by("id", "asc"):get() }
+end
+
+-- @admin(group="Team & Security", type="action", title="Purge Completed Activity Logs", icon="trash", order=20, danger=true, confirm="Delete older activity log entries?")
+function admin_purge_logs()
+  local count = db("activity_logs"):count()
+  db("activity_logs"):delete()
+  Engine.log_activity("Admin", "logs.purged", "Cleared " .. count .. " entries")
+  return { ok = true, cleared = count }
+end

@@ -1,0 +1,7 @@
+{
+  "name": "tea-shop-spa",
+  "sourceDir": "ui",
+  "publicDir": "public",
+  "cacheDir": ".lyn-cache",
+  "navigation": "spa"
+}

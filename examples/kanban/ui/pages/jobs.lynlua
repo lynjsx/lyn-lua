@@ -1,0 +1,26 @@
+local Queue = require("lyn.queue.queue")
+
+-- @route('/jobs')
+function JobsPage()
+  Page.title("Background Jobs — SprintFlow")
+  local stats = Queue.stats()
+  local recent = Queue.recent_progress(15)
+  local statusMsg = ""
+  local function runExport()
+    local res = queue_sprint_export(1)
+    statusMsg = "Dispatched export job #" .. tostring(res.job_id)
+  end
+  return (
+    <section class="sf-page">
+      <h1>Background Queue &amp; Exports</h1>
+      <p>Pending: <strong>{stats.pending}</strong> · Failed: <strong>{stats.failed}</strong></p>
+      <button type="button" onClick={runExport}>Export Sprint CSV</button>
+      {statusMsg ~= "" and <p class="sf-msg">{statusMsg}</p> or ""}
+      <ul>
+        {table_map(recent, function(p)
+          return <li key={p.job_id}>#{p.job_id} {p.name} — {p.status} ({p.progress}%)</li>
+        end)}
+      </ul>
+    </section>
+  )
+end

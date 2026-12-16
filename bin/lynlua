@@ -1,0 +1,10 @@
+#!/usr/bin/env luajit
+local script_path = arg[0] or "bin/lynlua"
+local dir = script_path:match("^(.*)/[^/]+$") or "."
+local root = dir:gsub("/bin$", "")
+package.path = root .. "/lua/?.lua;" .. root .. "/lua/?/init.lua;" .. package.path
+
+local Cli = require("lyn.cli.application")
+local app = Cli.new()
+local code = app:run(arg)
+os.exit(code or 0)

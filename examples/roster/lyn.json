@@ -1,0 +1,8 @@
+{
+  "name": "shiftgrid-roster",
+  "sourceDir": "ui",
+  "publicDir": "public",
+  "cacheDir": ".lyn-cache",
+  "navigation": "spa",
+  "bootstrap": "bootstrap.lua"
+}

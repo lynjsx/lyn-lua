@@ -1,0 +1,43 @@
+local Schema = require("lyn.db.schema")
+
+return {
+  up = function()
+    Schema.create("staff", function(t)
+      t:id()
+      t:string("name")
+      t:string("email"):unique()
+      t:string("department"):default("Operations")
+      t:string("role"):default("Specialist")
+      t:float("hourly_rate"):default(28.0)
+      t:integer("max_weekly_hours"):default(40)
+      t:timestamps()
+    end, { if_not_exists = true })
+
+    Schema.create("shifts", function(t)
+      t:id()
+      t:integer("staff_id")
+      t:string("day_date")
+      t:string("start_time")
+      t:string("end_time")
+      t:string("department"):default("Operations")
+      t:string("status"):default("published")
+      t:float("hours"):default(8.0)
+      t:timestamps()
+    end, { if_not_exists = true })
+
+    Schema.create("shift_requests", function(t)
+      t:id()
+      t:integer("staff_id")
+      t:string("kind"):default("pto")
+      t:string("day_date")
+      t:string("reason"):default("")
+      t:string("status"):default("pending")
+      t:timestamps()
+    end, { if_not_exists = true })
+  end,
+  down = function()
+    Schema.drop_if_exists("shift_requests")
+    Schema.drop_if_exists("shifts")
+    Schema.drop_if_exists("staff")
+  end,
+}

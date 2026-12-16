@@ -1,0 +1,33 @@
+-- JSON & Multipart Upload HTTP API endpoints for SprintFlow Kanban.
+local Engine = require("app.board_engine")
+local Storage = require("lyn.storage.storage")
+
+-- @route('GET', '/api/board')
+function api_board(sprint_id)
+  return Engine.board_snapshot(sprint_id)
+end
+
+-- @route('GET', '/api/tasks')
+function api_list_tasks(status)
+  local q = db("tasks"):order_by("id", "desc")
+  if status and status ~= "" then q = q:where("status", status) end
+  return { items = q:get() }
+end
+
+-- @route('POST', '/api/tasks/{id}/attachments')
+-- @param id int
+-- @param file UploadedFile
+function api_upload_attachment(id, file)
+  local task = db("tasks"):find(id)
+  if not task then RpcError.raise("Task not found", 404) end
+  local safe = "attachments/task_" .. id .. "_" .. os.time() .. "_" .. (file.name or "upload.bin"):gsub("[^A-Za-z0-9_.-]", "_")
+  Storage.put(safe, file:bytes())
+  local aid = db("task_attachments"):insert_get_id({
+    task_id = id,
+    filename = file.name or "upload.bin",
+    storage_path = safe,
+    mime_type = file.mime_type or "application/octet-stream",
+    size_bytes = file.size or #file:bytes(),
+  })
+  return { ok = true, attachment = db("task_attachments"):find(aid), url = Storage.temporary_url(safe, 600) }
+end

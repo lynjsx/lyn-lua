@@ -1,0 +1,7 @@
+{
+  "name": "minimal-sprint-board",
+  "sourceDir": "ui",
+  "publicDir": "public",
+  "cacheDir": ".lyn-cache",
+  "navigation": "spa"
+}

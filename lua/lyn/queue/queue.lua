@@ -1,0 +1,414 @@
+-- Durable SQL-backed background Job Queue with priorities, delays, uniqueness keys,
+-- visibility leases, exponential backoff retries, dead-letter queue, live progress reporting,
+-- and JobGuard authorization for client polling.
+local Db = require("lyn.db.db")
+local json = require("lyn.util.json")
+
+local M = {}
+
+local handlers = {}
+local job_guard_fn = nil
+local tables_ready = {}
+local current_job = nil
+
+function M.ensure_tables(connection)
+  connection = connection or "default"
+  if tables_ready[connection] then return true end
+  if not Db.has(connection) then return false end
+  local stmts = {
+    [[CREATE TABLE IF NOT EXISTS _lyn_jobs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      queue TEXT NOT NULL DEFAULT 'default',
+      name TEXT NOT NULL,
+      payload TEXT NOT NULL DEFAULT '{}',
+      priority INTEGER NOT NULL DEFAULT 0,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      max_attempts INTEGER NOT NULL DEFAULT 3,
+      available_at INTEGER NOT NULL,
+      reserved_at INTEGER,
+      reserved_until INTEGER,
+      unique_key TEXT,
+      created_at INTEGER NOT NULL
+    )]],
+    [[CREATE INDEX IF NOT EXISTS idx_lyn_jobs_ready ON _lyn_jobs (queue, reserved_until, priority, available_at, id)]],
+    [[CREATE TABLE IF NOT EXISTS _lyn_job_unique_keys (
+      unique_key TEXT PRIMARY KEY,
+      job_id INTEGER NOT NULL,
+      created_at INTEGER NOT NULL
+    )]],
+    [[CREATE TABLE IF NOT EXISTS _lyn_failed_jobs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      queue TEXT NOT NULL,
+      name TEXT NOT NULL,
+      payload TEXT NOT NULL,
+      error TEXT NOT NULL,
+      attempts INTEGER NOT NULL,
+      failed_at INTEGER NOT NULL
+    )]],
+    [[CREATE TABLE IF NOT EXISTS _lyn_job_progress (
+      job_id INTEGER PRIMARY KEY,
+      name TEXT NOT NULL,
+      queue TEXT NOT NULL DEFAULT 'default',
+      status TEXT NOT NULL DEFAULT 'queued',
+      progress INTEGER NOT NULL DEFAULT 0,
+      message TEXT NOT NULL DEFAULT '',
+      result TEXT,
+      error TEXT,
+      owner_id TEXT,
+      updated_at INTEGER NOT NULL
+    )]],
+  }
+  for _, sql in ipairs(stmts) do
+    Db.execute(sql, nil, connection)
+  end
+  tables_ready[connection] = true
+  return true
+end
+
+function M.register(name, fn)
+  handlers[name] = fn
+end
+
+function M.handlers()
+  return handlers
+end
+
+function M.job_guard(fn)
+  job_guard_fn = fn
+end
+
+function M.can_view_job(progress_row, user)
+  if type(job_guard_fn) == "function" then
+    return job_guard_fn(progress_row, user) == true
+  end
+  if not progress_row then return false end
+  if progress_row.owner_id == nil or progress_row.owner_id == "" then return true end
+  if type(user) == "table" and tostring(user.id) == tostring(progress_row.owner_id) then return true end
+  return false
+end
+
+function M.dispatch(name, payload, opts)
+  opts = opts or {}
+  local conn = opts.connection or "default"
+  M.ensure_tables(conn)
+  local queue = opts.queue or "default"
+  local priority = tonumber(opts.priority) or 0
+  local max_attempts = tonumber(opts.max_attempts) or 3
+  local delay = tonumber(opts.delay) or 0
+  local now = os.time()
+  local available_at = opts.available_at or (now + delay)
+  local unique_key = opts.unique_key
+  local owner_id = opts.owner_id
+
+  if owner_id == nil then
+    local Auth = require("lyn.auth.auth")
+    local uid = Auth.id()
+    if uid ~= nil then owner_id = tostring(uid) end
+  end
+
+  local encoded = json.encode(payload or {})
+  local job_id = nil
+
+  Db.transaction(function()
+    if unique_key then
+      local existing = Db.select_one("SELECT job_id FROM _lyn_job_unique_keys WHERE unique_key = ?", { unique_key }, conn)
+      if existing then
+        job_id = existing.job_id
+        return
+      end
+    end
+    Db.execute(
+      [[INSERT INTO _lyn_jobs (queue, name, payload, priority, attempts, max_attempts, available_at, unique_key, created_at)
+        VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?)]],
+      { queue, name, encoded, priority, max_attempts, available_at, unique_key, now },
+      conn
+    )
+    job_id = Db.last_insert_id(conn)
+    if unique_key then
+      Db.execute(
+        "INSERT OR REPLACE INTO _lyn_job_unique_keys (unique_key, job_id, created_at) VALUES (?, ?, ?)",
+        { unique_key, job_id, now },
+        conn
+      )
+    end
+    Db.execute(
+      [[INSERT OR REPLACE INTO _lyn_job_progress (job_id, name, queue, status, progress, message, owner_id, updated_at)
+        VALUES (?, ?, ?, 'queued', 0, ?, ?, ?)]],
+      { job_id, name, queue, opts.message or "Queued", owner_id, now },
+      conn
+    )
+  end, conn)
+
+  return job_id
+end
+
+function M.dispatch_after(delay_seconds, name, payload, opts)
+  opts = opts or {}
+  opts.delay = delay_seconds
+  return M.dispatch(name, payload, opts)
+end
+
+function M.reserve(queue, lease_seconds, connection)
+  queue = queue or "default"
+  lease_seconds = tonumber(lease_seconds) or 60
+  connection = connection or "default"
+  M.ensure_tables(connection)
+  local now = os.time()
+  local job = nil
+
+  Db.transaction(function()
+    job = Db.select_one([[
+      SELECT * FROM _lyn_jobs
+      WHERE queue = ? AND available_at <= ? AND (reserved_until IS NULL OR reserved_until <= ?)
+      ORDER BY priority DESC, available_at ASC, id ASC
+      LIMIT 1
+    ]], { queue, now, now }, connection)
+    if not job then return end
+    Db.execute(
+      "UPDATE _lyn_jobs SET attempts = attempts + 1, reserved_at = ?, reserved_until = ? WHERE id = ?",
+      { now, now + lease_seconds, job.id },
+      connection
+    )
+    job.attempts = (job.attempts or 0) + 1
+    job.reserved_at = now
+    job.reserved_until = now + lease_seconds
+    Db.execute(
+      "UPDATE _lyn_job_progress SET status = 'running', updated_at = ? WHERE job_id = ?",
+      { now, job.id },
+      connection
+    )
+  end, connection)
+
+  return job
+end
+
+function M.extend_lease(job_id, extra_seconds, connection)
+  connection = connection or "default"
+  local until_ts = os.time() + (tonumber(extra_seconds) or 60)
+  return Db.execute("UPDATE _lyn_jobs SET reserved_until = ? WHERE id = ?", { until_ts, job_id }, connection)
+end
+
+function M.report_progress(job_id, pct, message, extra, connection)
+  if type(job_id) == "number" and current_job and job_id <= 100 and (type(pct) == "string" or pct == nil) then
+    -- Shorthand inside job handler: Queue.report_progress(pct, message)
+    connection = extra
+    extra = nil
+    message = pct
+    pct = job_id
+    job_id = current_job.id
+  end
+  connection = connection or "default"
+  M.ensure_tables(connection)
+  local clamped = math.max(0, math.min(100, math.floor(tonumber(pct) or 0)))
+  local now = os.time()
+  Db.execute(
+    "UPDATE _lyn_job_progress SET progress = ?, message = ?, updated_at = ? WHERE job_id = ?",
+    { clamped, tostring(message or ""), now, job_id },
+    connection
+  )
+  local ok_live, Live = pcall(require, "lyn.live.live")
+  if ok_live and Live and Live.publish then
+    pcall(Live.publish, "job:" .. tostring(job_id), {
+      job_id = job_id,
+      status = "running",
+      progress = clamped,
+      message = tostring(message or ""),
+      extra = extra,
+    })
+  end
+end
+
+function M.work_next(opts)
+  opts = opts or {}
+  local queue = opts.queue or "default"
+  local lease = opts.lease or 60
+  local conn = opts.connection or "default"
+  local job = M.reserve(queue, lease, conn)
+  if not job then return nil end
+
+  local handler = handlers[job.name]
+  local payload = json.decode(job.payload or "{}") or {}
+  local prev = current_job
+  current_job = job
+
+  local ok, result = pcall(function()
+    if not handler then error("No job handler registered for '" .. tostring(job.name) .. "'") end
+    local ctx = {
+      id = job.id,
+      name = job.name,
+      queue = job.queue,
+      attempts = job.attempts,
+      progress = function(pct, msg) M.report_progress(job.id, pct, msg, nil, conn) end,
+      extend = function(sec) M.extend_lease(job.id, sec, conn) end,
+    }
+    return handler(payload, ctx)
+  end)
+
+  current_job = prev
+  local now = os.time()
+
+  if ok then
+    Db.transaction(function()
+      Db.execute("DELETE FROM _lyn_jobs WHERE id = ?", { job.id }, conn)
+      if job.unique_key then
+        Db.execute("DELETE FROM _lyn_job_unique_keys WHERE unique_key = ?", { job.unique_key }, conn)
+      end
+      Db.execute(
+        "UPDATE _lyn_job_progress SET status = 'completed', progress = 100, message = 'Completed', result = ?, updated_at = ? WHERE job_id = ?",
+        { json.encode(result), now, job.id },
+        conn
+      )
+    end, conn)
+    local ok_live, Live = pcall(require, "lyn.live.live")
+    if ok_live then
+      pcall(Live.publish, "job:" .. tostring(job.id), { job_id = job.id, status = "completed", progress = 100, result = result })
+    end
+    return { id = job.id, name = job.name, status = "completed", result = result }
+  end
+
+  local err_str = tostring(result)
+  if job.attempts >= job.max_attempts then
+    Db.transaction(function()
+      Db.execute("DELETE FROM _lyn_jobs WHERE id = ?", { job.id }, conn)
+      if job.unique_key then
+        Db.execute("DELETE FROM _lyn_job_unique_keys WHERE unique_key = ?", { job.unique_key }, conn)
+      end
+      Db.execute(
+        "INSERT INTO _lyn_failed_jobs (queue, name, payload, error, attempts, failed_at) VALUES (?, ?, ?, ?, ?, ?)",
+        { job.queue, job.name, job.payload, err_str, job.attempts, now },
+        conn
+      )
+      Db.execute(
+        "UPDATE _lyn_job_progress SET status = 'failed', error = ?, message = ?, updated_at = ? WHERE job_id = ?",
+        { err_str, err_str, now, job.id },
+        conn
+      )
+    end, conn)
+    return { id = job.id, name = job.name, status = "failed", error = err_str }
+  end
+
+  -- Exponential backoff retry
+  local backoff = math.min(3600, math.floor(2 ^ job.attempts))
+  Db.execute(
+    "UPDATE _lyn_jobs SET reserved_at = NULL, reserved_until = NULL, available_at = ? WHERE id = ?",
+    { now + backoff, job.id },
+    conn
+  )
+  Db.execute(
+    "UPDATE _lyn_job_progress SET status = 'retrying', error = ?, message = ?, updated_at = ? WHERE job_id = ?",
+    { err_str, "Retry in " .. backoff .. "s", now, job.id },
+    conn
+  )
+  return { id = job.id, name = job.name, status = "retrying", error = err_str, backoff = backoff }
+end
+
+function M.work(opts)
+  opts = opts or {}
+  local max_jobs = tonumber(opts.max_jobs) or 100
+  local processed = {}
+  for _ = 1, max_jobs do
+    local res = M.work_next(opts)
+    if not res then break end
+    processed[#processed + 1] = res
+  end
+  return processed
+end
+
+function M.stats(connection)
+  connection = connection or "default"
+  if not (Db.has(connection) and M.ensure_tables(connection)) then
+    return { pending = 0, reserved = 0, delayed = 0, failed = 0, queues = {} }
+  end
+  local now = os.time()
+  local pending = Db.select_one("SELECT COUNT(*) AS c FROM _lyn_jobs WHERE available_at <= ? AND (reserved_until IS NULL OR reserved_until <= ?)", { now, now }, connection)
+  local reserved = Db.select_one("SELECT COUNT(*) AS c FROM _lyn_jobs WHERE reserved_until > ?", { now }, connection)
+  local delayed = Db.select_one("SELECT COUNT(*) AS c FROM _lyn_jobs WHERE available_at > ?", { now }, connection)
+  local failed = Db.select_one("SELECT COUNT(*) AS c FROM _lyn_failed_jobs", nil, connection)
+  local by_q = Db.select("SELECT queue, COUNT(*) AS count FROM _lyn_jobs GROUP BY queue", nil, connection)
+  return {
+    pending = pending and pending.c or 0,
+    reserved = reserved and reserved.c or 0,
+    delayed = delayed and delayed.c or 0,
+    failed = failed and failed.c or 0,
+    queues = by_q,
+  }
+end
+
+function M.list(limit, connection)
+  connection = connection or "default"
+  if not (Db.has(connection) and M.ensure_tables(connection)) then return {} end
+  return Db.select("SELECT * FROM _lyn_jobs ORDER BY priority DESC, id ASC LIMIT ?", { limit or 50 }, connection)
+end
+
+function M.failed(limit, connection)
+  connection = connection or "default"
+  if not (Db.has(connection) and M.ensure_tables(connection)) then return {} end
+  return Db.select("SELECT * FROM _lyn_failed_jobs ORDER BY id DESC LIMIT ?", { limit or 50 }, connection)
+end
+
+function M.retry(failed_id, connection)
+  connection = connection or "default"
+  M.ensure_tables(connection)
+  local row = Db.select_one("SELECT * FROM _lyn_failed_jobs WHERE id = ?", { failed_id }, connection)
+  if not row then return nil end
+  local payload = json.decode(row.payload or "{}") or {}
+  local new_id = M.dispatch(row.name, payload, { queue = row.queue, connection = connection })
+  Db.execute("DELETE FROM _lyn_failed_jobs WHERE id = ?", { failed_id }, connection)
+  return new_id
+end
+
+function M.retry_all(connection)
+  connection = connection or "default"
+  local rows = M.failed(1000, connection)
+  local count = 0
+  for _, r in ipairs(rows) do
+    M.retry(r.id, connection)
+    count = count + 1
+  end
+  return count
+end
+
+function M.forget(failed_id, connection)
+  connection = connection or "default"
+  M.ensure_tables(connection)
+  return Db.execute("DELETE FROM _lyn_failed_jobs WHERE id = ?", { failed_id }, connection) > 0
+end
+
+function M.flush_failed(connection)
+  connection = connection or "default"
+  M.ensure_tables(connection)
+  return Db.execute("DELETE FROM _lyn_failed_jobs", nil, connection)
+end
+
+function M.progress(job_id, connection)
+  connection = connection or "default"
+  if not (Db.has(connection) and M.ensure_tables(connection)) then return nil end
+  local row = Db.select_one("SELECT * FROM _lyn_job_progress WHERE job_id = ?", { job_id }, connection)
+  if row and row.result then
+    local dec, err = json.decode(row.result)
+    if not err then row.result = dec end
+  end
+  return row
+end
+
+function M.recent_progress(limit, connection)
+  connection = connection or "default"
+  if not (Db.has(connection) and M.ensure_tables(connection)) then return {} end
+  return Db.select("SELECT * FROM _lyn_job_progress ORDER BY updated_at DESC, job_id DESC LIMIT ?", { limit or 20 }, connection)
+end
+
+function M.prune_progress(older_than_seconds, connection)
+  connection = connection or "default"
+  M.ensure_tables(connection)
+  local cutoff = os.time() - (tonumber(older_than_seconds) or 86400)
+  return Db.execute("DELETE FROM _lyn_job_progress WHERE status IN ('completed', 'failed') AND updated_at < ?", { cutoff }, connection)
+end
+
+function M.reset()
+  handlers = {}
+  job_guard_fn = nil
+  tables_ready = {}
+  current_job = nil
+end
+
+return M

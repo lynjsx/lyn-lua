@@ -1,0 +1,324 @@
+-- Lyn Lua CLI Application supporting all 30 subcommands matching phpeir's bin/lyn.
+local Version = require("lyn.version")
+local Project = require("lyn.project")
+local App = require("lyn.http.app")
+local FileCompiler = require("lyn.compiler.file_compiler")
+local ServerRegistry = require("lyn.runtime.server_registry")
+local Db = require("lyn.db.db")
+local Migrator = require("lyn.db.migrator")
+local Queue = require("lyn.queue.queue")
+local Schedule = require("lyn.schedule.schedule")
+local Mesh = require("lyn.service.mesh")
+local ServiceAuth = require("lyn.service.service_auth")
+local UiKit = require("lyn.ui.ui_kit")
+local Scaffold = require("lyn.ui.scaffold")
+local LspServer = require("lyn.lsp.server")
+local json = require("lyn.util.json")
+local fs = require("lyn.util.fs")
+local str = require("lyn.util.str")
+
+local M = {}
+M.__index = M
+
+local function parse_args(argv)
+  local cmd = argv[1] or "help"
+  local pos = {}
+  local flags = {}
+  local i = 2
+  while i <= #argv do
+    local a = argv[i]
+    if a:sub(1, 2) == "--" then
+      local k, v = a:sub(3):match("^([^=]+)=(.*)$")
+      if k then
+        flags[k] = v
+      else
+        local key = a:sub(3)
+        if argv[i + 1] and argv[i + 1]:sub(1, 1) ~= "-" and key ~= "no-hot" and key ~= "force" and key ~= "virtual" and key ~= "auth" and key ~= "minimal" and key ~= "api" and key ~= "saas" and key ~= "all" and key ~= "once" then
+          flags[key] = argv[i + 1]
+          i = i + 1
+        else
+          flags[key] = true
+        end
+      end
+    else
+      pos[#pos + 1] = a
+    end
+    i = i + 1
+  end
+  return cmd, pos, flags
+end
+
+function M.new(opts)
+  opts = opts or {}
+  return setmetatable({
+    cwd = opts.cwd or fs.cwd(),
+    out = opts.out or function(s) io.stdout:write(tostring(s) .. "\n") end,
+    err = opts.err or function(s) io.stderr:write(tostring(s) .. "\n") end,
+  }, M)
+end
+
+function M:_load_project(dir_opt)
+  local root = dir_opt or self.cwd
+  if not str.starts_with(root, "/") then root = fs.join(self.cwd, root) end
+  local cfg = fs.join(root, "lyn.json")
+  if fs.is_file(cfg) then
+    return Project.from_config(cfg)
+  end
+  return Project.new(root)
+end
+
+function M:run(argv)
+  local cmd, pos, flags = parse_args(argv or {})
+
+  if cmd == "help" or cmd == "--help" or cmd == "-h" then
+    self.out("Lyn Lua v" .. Version.VERSION .. " — Full-stack LuaJIT + JSX framework\n")
+    self.out("Commands:")
+    self.out("  new <dir> [--minimal|--api|--saas]   Scaffold a new Lyn Lua app")
+    self.out("  compile <file.lynlua>                Compile a single .lynlua file and inspect output")
+    self.out("  build [dir]                          Compile all .lynlua files and write cache")
+    self.out("  serve [dir] [--host=127.0.0.1] [--port=8000] [--no-hot] [--split] [--service=name]")
+    self.out("  check [dir]                          Static diagnostics across all .lynlua files")
+    self.out("  list [dir]                           List pages, endpoints, and RPC functions")
+    self.out("  cache [dir] / clear [dir]            Pre-warm or clear .lyn/cache")
+    self.out("  make <Name> | make:model | make:crud | make:migration")
+    self.out("  ui:list | ui:add | ui:export | ui:install")
+    self.out("  migrate | migrate:rollback | migrate:status")
+    self.out("  queue:work | queue:status | queue:failed | queue:retry")
+    self.out("  schedule:list | schedule:run | schedule:work")
+    self.out("  split:plan | service:keygen | lsp | hmr | version")
+    return 0
+  end
+
+  if cmd == "version" or cmd == "--version" then
+    self.out("lyn-lua " .. Version.VERSION .. " (" .. ((jit and jit.version) or _VERSION) .. ")")
+    return 0
+  end
+
+  if cmd == "new" then
+    local target = pos[1]
+    if not target then self.err("Usage: lynlua new <dir> [--minimal|--api|--saas]"); return 1 end
+    local dir = str.starts_with(target, "/") and target or fs.join(self.cwd, target)
+    local preset = flags.api and "api" or (flags.saas and "saas" or (flags.minimal and "minimal" or "default"))
+    local res = Scaffold.scaffold_app(dir, { preset = preset })
+    self.out("Created Lyn Lua app (" .. res.preset .. ") at " .. res.dir)
+    return 0
+  end
+
+  if cmd == "compile" then
+    local file = pos[1]
+    if not file then self.err("Usage: lynlua compile <file.lynlua>"); return 1 end
+    local full = str.starts_with(file, "/") and file or fs.join(self.cwd, file)
+    local src = fs.read_file(full)
+    if not src then self.err("File not found: " .. full); return 1 end
+    local ok, res = pcall(FileCompiler.compile, src, full)
+    if not ok then self.err("Compile error: " .. tostring(res)); return 1 end
+    self.out("-- Lua output (" .. #res.lua_code .. " bytes), JS output (" .. #res.js_code .. " bytes)")
+    self.out(res.lua_code)
+    return 0
+  end
+
+  if cmd == "service:keygen" then
+    self.out(ServiceAuth.keygen())
+    return 0
+  end
+
+  if cmd == "lsp" then
+    LspServer.new():run_stdio()
+    return 0
+  end
+
+  local project = self:_load_project(flags.dir or ((cmd == "build" or cmd == "serve" or cmd == "check" or cmd == "list" or cmd == "cache" or cmd == "clear" or cmd == "split:plan" or cmd == "hmr") and pos[1] or nil))
+
+  if cmd == "build" or cmd == "cache" then
+    local res = project:build()
+    if #res.problems > 0 then
+      for _, p in ipairs(res.problems) do self.err(tostring(p)) end
+      return 1
+    end
+    self.out(string.format("Built %d file(s) in %.1f ms", res.compiled_files, res.duration_ms))
+    return 0
+  end
+
+  if cmd == "clear" then
+    fs.rm_rf(project:cache_path())
+    self.out("Cleared cache at " .. project:cache_path())
+    return 0
+  end
+
+  if cmd == "check" then
+    project:refresh()
+    local probs = project:problems()
+    if #probs == 0 then
+      self.out("OK — 0 problems across " .. #(project:source_files()) .. " file(s)")
+      return 0
+    end
+    for _, p in ipairs(probs) do self.err(tostring(p)) end
+    return 1
+  end
+
+  if cmd == "list" then
+    project:refresh()
+    local rt = project:routes()
+    self.out("Pages (" .. #rt.pages .. "):")
+    for _, p in ipairs(rt.pages) do self.out("  GET  " .. p.path .. "  -> " .. p.component) end
+    self.out("Endpoints (" .. #rt.endpoints .. "):")
+    for _, e in ipairs(rt.endpoints) do self.out("  " .. e.method .. "  " .. e.path .. "  -> " .. e.fn) end
+    local rpcs = ServerRegistry.rpc_functions()
+    local keys = str.keys(rpcs); table.sort(keys)
+    self.out("RPC Functions (" .. #keys .. "):")
+    for _, k in ipairs(keys) do self.out("  RPC  " .. k) end
+    return 0
+  end
+
+  if cmd == "make" then
+    local name = pos[1]
+    if not name then self.err("Usage: lynlua make <ComponentName>"); return 1 end
+    local res = Scaffold.make_component(project, name, flags.force == true)
+    if not res.ok then self.err(res.error); return 1 end
+    self.out("Created " .. res.path)
+    return 0
+  end
+
+  if cmd == "make:model" then
+    local name = pos[1]
+    if not name then self.err("Usage: lynlua make:model <ModelName>"); return 1 end
+    local res = Scaffold.make_model(project, name, flags.force == true)
+    if not res.ok then self.err(res.error); return 1 end
+    self.out("Created " .. res.path)
+    return 0
+  end
+
+  if cmd == "make:crud" then
+    local name = pos[1]
+    if not name then self.err("Usage: lynlua make:crud <ModelOrTable>"); return 1 end
+    project:boot()
+    local res = Scaffold.generate_crud(project, {
+      model = name, fields = flags.fields, virtual = flags.virtual == true,
+      auth = flags.auth == true, force = flags.force == true,
+    })
+    if not res.ok then self.err(res.error); return 1 end
+    self.out("Created CRUD page " .. res.path .. " (" .. res.route .. ")")
+    return 0
+  end
+
+  if cmd == "make:migration" then
+    local res = Scaffold.make_migration(project, pos[1] or "migration")
+    self.out("Created migration " .. res.path)
+    return 0
+  end
+
+  if cmd == "ui:list" then
+    for _, c in ipairs(UiKit.catalog(project)) do
+      self.out(string.format("  %-14s v%s %s — %s", c.name, c.version, c.installed and "[installed]" or "           ", c.description))
+    end
+    return 0
+  end
+
+  if cmd == "ui:add" then
+    local res = UiKit.add(project, pos[1], flags.force == true)
+    if not res.ok then self.err(res.error); return 1 end
+    self.out("Installed " .. res.name .. " -> " .. res.path)
+    return 0
+  end
+
+  if cmd == "ui:export" then
+    local res = UiKit.export_bundle(project, pos[1], { name = flags.name, version = flags.version, author = flags.author, description = flags.description })
+    if not res.ok then self.err(res.error); return 1 end
+    self.out(json.pretty(res.bundle))
+    return 0
+  end
+
+  if cmd == "ui:install" then
+    local src = pos[1]
+    if not src then self.err("Usage: lynlua ui:install <bundle.json>"); return 1 end
+    local raw = fs.is_file(src) and fs.read_file(src) or src
+    local res = UiKit.install_bundle(project, raw, flags.force == true)
+    if not res.ok then self.err(res.error); return 1 end
+    self.out("Installed bundle " .. res.name .. " -> " .. res.path)
+    return 0
+  end
+
+  if cmd == "migrate" or cmd == "migrate:rollback" or cmd == "migrate:status" then
+    project:boot()
+    local mdir = flags.migrations or fs.join(project.root, "database", "migrations")
+    if cmd == "migrate" then
+      local ran = Migrator.migrate(mdir)
+      self.out("Migrated " .. #ran .. " file(s)")
+    elseif cmd == "migrate:rollback" then
+      local rolled = Migrator.rollback(mdir)
+      self.out("Rolled back " .. #rolled .. " file(s)")
+    else
+      for _, r in ipairs(Migrator.status(mdir)) do
+        self.out(string.format("  [%s] %s (batch %s)", r.status, r.migration, tostring(r.batch or "-")))
+      end
+    end
+    return 0
+  end
+
+  if cmd == "queue:work" or cmd == "queue:status" or cmd == "queue:failed" or cmd == "queue:retry" then
+    project:boot()
+    if cmd == "queue:work" then
+      local res = Queue.work({ queue = flags.queue or "default", max_jobs = tonumber(flags.max) or 100 })
+      self.out("Processed " .. #res .. " job(s)")
+    elseif cmd == "queue:status" then
+      self.out(json.pretty(Queue.stats()))
+    elseif cmd == "queue:failed" then
+      self.out(json.pretty(Queue.failed(50)))
+    elseif cmd == "queue:retry" then
+      if flags.all or pos[1] == "all" then
+        self.out("Retried " .. Queue.retry_all() .. " job(s)")
+      else
+        local nid = Queue.retry(tonumber(pos[1]) or 0)
+        self.out(nid and ("Re-queued as job #" .. nid) or "Failed job not found")
+      end
+    end
+    return 0
+  end
+
+  if cmd == "schedule:list" or cmd == "schedule:run" or cmd == "schedule:work" then
+    project:boot()
+    if cmd == "schedule:list" then
+      for _, t in ipairs(Schedule.tasks()) do
+        self.out(string.format("  %-15s %s %s", t.expression, t.name, t.description))
+      end
+    else
+      local ran = Schedule.run_due()
+      self.out("Ran " .. #ran .. " scheduled task(s)")
+    end
+    return 0
+  end
+
+  if cmd == "split:plan" then
+    project:refresh()
+    local svcs = Mesh.discover_services(ServerRegistry.symbols())
+    local names = str.keys(svcs); table.sort(names)
+    self.out("Microservice split plan (" .. #names .. " service(s)):")
+    for _, s in ipairs(names) do
+      self.out("  " .. s .. ": " .. table.concat(svcs[s], ", "))
+    end
+    return 0
+  end
+
+  if cmd == "hmr" then
+    local Hmr = require("lyn.dev.hmr")
+    local h = Hmr.new(project, project:public_path())
+    self.out(json.pretty(h:snapshot()))
+    return 0
+  end
+
+  if cmd == "serve" then
+    local app = App.new(project)
+    if flags.service then Mesh.identify(flags.service) end
+    if not flags["no-hot"] then app:hot() end
+    local host = flags.host or "127.0.0.1"
+    local port = tonumber(flags.port) or 8000
+    self.out(string.format("Lyn Lua dev server listening on http://%s:%d (Studio: /_lyn/studio, Admin: /_lyn/admin)", host, port))
+    app:serve({ host = host, port = port })
+    return 0
+  end
+
+  self.err("Unknown command: " .. tostring(cmd))
+  return 1
+end
+
+return M

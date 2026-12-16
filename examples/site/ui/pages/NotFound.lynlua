@@ -1,0 +1,10 @@
+function NotFound()
+  Page.title("Not Found — Leaf & Lua")
+  return (
+    <section class="not-found">
+      <h1>404 — Tea Not Found</h1>
+      <p>The harvest you requested could not be found.</p>
+      <a href="/products">Explore all teas</a>
+    </section>
+  )
+end

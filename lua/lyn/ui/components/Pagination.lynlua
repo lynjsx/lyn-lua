@@ -1,0 +1,16 @@
+-- Accessible Pagination UI Kit component.
+function Pagination(page, lastPage, total, onChange)
+  page = tonumber(page) or 1
+  lastPage = math.max(1, tonumber(lastPage) or 1)
+  total = tonumber(total) or 0
+
+  return (
+    <div class="lyn-pagination">
+      <span class="lyn-pg-info">Page {page} of {lastPage} ({total} total)</span>
+      <div class="lyn-pg-btns">
+        <button type="button" disabled={page <= 1} onClick={function() if onChange and page > 1 then onChange(page - 1) end end}>Prev</button>
+        <button type="button" disabled={page >= lastPage} onClick={function() if onChange and page < lastPage then onChange(page + 1) end end}>Next</button>
+      </div>
+    </div>
+  )
+end

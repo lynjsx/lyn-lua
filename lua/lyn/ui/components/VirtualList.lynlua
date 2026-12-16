@@ -1,0 +1,26 @@
+-- High-throughput VirtualList UI Kit component for 10,000+ rows.
+function VirtualList(items, rowHeight, viewportHeight)
+  items = items or {}
+  rowHeight = tonumber(rowHeight) or 40
+  viewportHeight = tonumber(viewportHeight) or 400
+  local scrollTop = 0
+
+  local startIdx = math.max(1, math.floor(scrollTop / rowHeight) + 1)
+  local count = math.ceil(viewportHeight / rowHeight) + 4
+  local endIdx = math.min(#items, startIdx + count)
+  local slice = table_slice(items, startIdx, endIdx)
+  local totalHeight = #items * rowHeight
+  local offsetY = (startIdx - 1) * rowHeight
+
+  return (
+    <div class="lyn-vlist" style={"height:" .. viewportHeight .. "px;overflow-y:auto;position:relative"} onScroll={function(e) scrollTop = e.target.scrollTop or 0 end}>
+      <div style={"height:" .. totalHeight .. "px;position:relative"}>
+        <div style={"transform:translateY(" .. offsetY .. "px)"}>
+          {table_map(slice, function(item, i)
+            return <div key={item.id or (startIdx + i)} class="lyn-vlist-row" style={"height:" .. rowHeight .. "px"}>{tostring(item.label or item.title or item.name or item)}</div>
+          end)}
+        </div>
+      </div>
+    </div>
+  )
+end

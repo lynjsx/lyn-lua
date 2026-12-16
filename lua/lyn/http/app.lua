@@ -1,0 +1,400 @@
+-- Full-stack Lyn Lua HTTP Application: pages, JSON/multipart endpoints, RPCs, Live SSE/ETag,
+-- browser runtime assets, static files, Middleware pipeline, HMR, Lyn Studio, Admin Console, Profiler & Dev ErrorPage.
+local Project = require("lyn.project")
+local Request = require("lyn.http.request")
+local Response = require("lyn.http.response")
+local Pipeline = require("lyn.http.pipeline")
+local SecurityHeaders = require("lyn.http.security_headers")
+local Pages = require("lyn.routing.pages")
+local Endpoints = require("lyn.routing.endpoints")
+local BrowserRuntime = require("lyn.runtime.browser_runtime")
+local ServerRegistry = require("lyn.runtime.server_registry")
+local Context = require("lyn.runtime.context")
+local Env = require("lyn.config.env")
+local fs = require("lyn.util.fs")
+local str = require("lyn.util.str")
+
+local M = {}
+M.__index = M
+
+local MIME_TYPES = {
+  [".css"] = "text/css; charset=utf-8",
+  [".js"] = "application/javascript; charset=utf-8",
+  [".mjs"] = "application/javascript; charset=utf-8",
+  [".json"] = "application/json; charset=utf-8",
+  [".svg"] = "image/svg+xml",
+  [".png"] = "image/png",
+  [".jpg"] = "image/jpeg",
+  [".jpeg"] = "image/jpeg",
+  [".gif"] = "image/gif",
+  [".webp"] = "image/webp",
+  [".ico"] = "image/x-icon",
+  [".txt"] = "text/plain; charset=utf-8",
+  [".xml"] = "application/xml; charset=utf-8",
+  [".html"] = "text/html; charset=utf-8",
+  [".woff2"] = "font/woff2",
+  [".csv"] = "text/csv; charset=utf-8",
+}
+
+local function refuse_in_production(what)
+  if Env.is_production() then
+    error(what .. " cannot be enabled when APP_ENV/LYN_ENV is production")
+  end
+end
+
+function M.new(project, opts)
+  opts = opts or {}
+  local RateLimiter = require("lyn.auth.rate_limiter")
+  RateLimiter.use_default_directory(fs.join(project:cache_path(), "ratelimit"))
+  project:boot()
+  return setmetatable({
+    project = project,
+    rpc_path = opts.rpc_path or "/_lyn/rpc",
+    runtime_path = opts.runtime_path or "/_lyn/lyn.js",
+    live_path = opts.live_path or "/_lyn/live",
+    lang = opts.lang or "en",
+    middlewares = {},
+    security_headers = true,
+    _hmr = nil,
+    _studio = nil,
+    _admin = nil,
+    _profiler = nil,
+    _live_sse_push = false,
+  }, M)
+end
+
+function M.from_config(lyn_json_path, opts)
+  return M.new(Project.from_config(lyn_json_path), opts)
+end
+
+function M:use(...)
+  for i = 1, select("#", ...) do
+    local mw = select(i, ...)
+    if mw then self.middlewares[#self.middlewares + 1] = mw end
+  end
+  return self
+end
+
+function M:without_security_headers()
+  self.security_headers = false
+  return self
+end
+
+function M:hot(public_dir)
+  refuse_in_production("Hot reloading (app:hot())")
+  local Hmr = require("lyn.dev.hmr")
+  local AdminPanel = require("lyn.admin.admin_panel")
+  self._hmr = Hmr.new(self.project, public_dir or self.project:public_path())
+  self:studio()
+  if not self._admin then
+    self._admin = AdminPanel.new(self.project, {
+      allow_loopback_dev = true,
+      rpc_path = self.rpc_path,
+      studio_url = function() return self._studio and "/_lyn/studio" or nil end,
+    })
+  end
+  return self
+end
+
+function M:studio(opts)
+  refuse_in_production("Lyn Studio (app:studio())")
+  opts = opts or {}
+  local Profiler = require("lyn.dev.profiler")
+  local Studio = require("lyn.dev.studio")
+  local Db = require("lyn.db.db")
+  self._profiler = self._profiler or Profiler.new(self.project:cache_path())
+  self._studio = Studio.new(self.project, self._profiler, {
+    migrations_dir = opts.migrations_dir,
+    guard = opts.guard,
+    allowed_hosts = opts.allowed_hosts,
+    global_middlewares = function() return self:describe_middlewares() end,
+  })
+  Db.enable_query_log(true)
+  return self
+end
+
+function M:admin(opts)
+  opts = opts or {}
+  local AdminPanel = require("lyn.admin.admin_panel")
+  local has_auth = opts.guard ~= nil or opts.ability ~= nil or opts.authenticate ~= nil or AdminPanel.has_env_credentials()
+  if not has_auth then
+    refuse_in_production("Unguarded Lyn Admin (app:admin() without guard, ability, authenticate, or LYN_ADMIN_PASSWORD)")
+  end
+  self._admin = AdminPanel.new(self.project, {
+    title = opts.title or "Lyn Admin",
+    guard = opts.guard,
+    ability = opts.ability,
+    authenticate = opts.authenticate,
+    built_in_login = opts.built_in_login ~= false,
+    require_login = opts.require_login,
+    auto_discover = opts.auto_discover ~= false,
+    include_all = opts.include_all == true,
+    allow_loopback_dev = not has_auth,
+    allowed_hosts = opts.allowed_hosts or {},
+    prefix = opts.prefix or AdminPanel.PREFIX,
+    rpc_path = self.rpc_path,
+    studio_url = function() return self._studio and "/_lyn/studio" or nil end,
+  })
+  return self
+end
+
+function M:describe_middlewares()
+  local out = {}
+  for _, mw in ipairs(self.middlewares) do
+    if type(mw) == "table" and mw.__name then
+      out[#out + 1] = mw.__name
+    elseif type(mw) == "table" and getmetatable(mw) and getmetatable(mw).__name then
+      out[#out + 1] = getmetatable(mw).__name
+    else
+      out[#out + 1] = "function"
+    end
+  end
+  return out
+end
+
+function M:hmr() return self._hmr end
+function M:studio_panel() return self._studio end
+function M:admin_panel() return self._admin end
+function M:profiler() return self._profiler end
+
+function M:serve_runtime_asset(req)
+  local part = req.query.part or "lyn"
+  if part ~= "lyn" and part ~= "nav" and part ~= "hmr" then
+    return Response.text("Not Found", 404)
+  end
+  local code = BrowserRuntime.part(part)
+  if not code then return Response.text("Not Found", 404) end
+  local cc = req.query.v and "public, max-age=31536000, immutable" or "no-cache"
+  return Response.new(200, {
+    ["Content-Type"] = "application/javascript; charset=utf-8",
+    ["Cache-Control"] = cc,
+    ["X-Content-Type-Options"] = "nosniff",
+  }, code)
+end
+
+function M:serve_static(path)
+  local pub = self.project:public_path()
+  if not pub then return nil end
+  if path:find("..", 1, true) or path:find("%z") then return nil end
+  local rel = path:gsub("^/+", "")
+  if rel == "" then return nil end
+  local candidate = fs.join(pub, rel)
+  local real_pub = fs.realpath(pub)
+  local real_file = fs.realpath(candidate)
+  if not real_pub or not real_file or not str.starts_with(real_file, real_pub .. "/") or not fs.is_file(real_file) then
+    return nil
+  end
+  local data = fs.read_file(real_file)
+  if not data then return nil end
+  local ext = fs.extname(real_file):lower()
+  return Response.new(200, {
+    ["Content-Type"] = MIME_TYPES[ext] or "application/octet-stream",
+    ["Cache-Control"] = self._hmr and "no-cache" or "public, max-age=3600",
+  }, data)
+end
+
+function M:handle_live(req)
+  local Live = require("lyn.live.live")
+  local Auth = require("lyn.auth.auth")
+  local raw_ch = req.query.channels or ""
+  local channels = {}
+  for ch in raw_ch:gmatch("[^,]+") do
+    local t = str.trim(ch)
+    if t ~= "" then channels[#channels + 1] = t end
+  end
+  if #channels == 0 or #channels > 32 then
+    return Response.json({ ok = false, error = "Specify between 1 and 32 channels" }, 400)
+  end
+  local user = Auth.user()
+  for _, ch in ipairs(channels) do
+    if not Live.can_subscribe(ch, user) then
+      return Response.json({ ok = false, error = "Forbidden channel: " .. ch }, 403)
+    end
+  end
+  local since = tonumber(req.query.since) or tonumber(req:header("last-event-id")) or 0
+  local res_data = Live.since(channels, since, 50)
+  local cursor = res_data.cursor or since
+  local etag = 'W/"live-' .. tostring(cursor) .. '"'
+
+  if req:is_sse() then
+    local chunks = { "retry: 1500\n" }
+    local json = require("lyn.util.json")
+    if #res_data.events == 0 then
+      chunks[#chunks + 1] = ": cursor " .. tostring(cursor) .. "\n\n"
+    else
+      for _, ev in ipairs(res_data.events) do
+        chunks[#chunks + 1] = "id: " .. tostring(ev.id) .. "\ndata: " .. json.encode(ev) .. "\n\n"
+      end
+    end
+    return Response.sse(table.concat(chunks), { ETag = etag })
+  end
+
+  local hub_conn = Live.hub_connection_for(channels)
+  if not hub_conn and #res_data.events == 0 and req:header("if-none-match") == etag then
+    return Response.new(304, { ETag = etag, ["Cache-Control"] = "no-store" }, "")
+  end
+
+  local payload = { cursor = cursor, events = res_data.events }
+  if hub_conn then
+    for k, v in pairs(hub_conn) do payload[k] = v end
+  end
+  return Response.json(payload, 200, { ETag = etag, ["Cache-Control"] = "no-store" })
+end
+
+function M:apply_security_headers(res, req)
+  if not self.security_headers then return res end
+  for _, mw in ipairs(self.middlewares) do
+    if type(mw) == "table" and mw.is_security_headers then return res end
+  end
+  return SecurityHeaders.new():handle(req, function() return res end)
+end
+
+-- Core request dispatcher: accepts Request object OR (method, uri, headers, body)
+function M:handle(req_or_method, uri, headers, body)
+  local req = (type(req_or_method) == "table" and req_or_method.is_lyn_request)
+    and req_or_method
+    or Request.new({ method = req_or_method, uri = uri, headers = headers, body = body })
+
+  -- Session request lifecycle
+  local Session = require("lyn.auth.session")
+  local Auth = require("lyn.auth.auth")
+  local Permissions = require("lyn.permissions")
+  Session.start_from_request(req)
+  Auth.clear_cache()
+  Permissions.clear_cache()
+  Context.reset()
+
+  local path = req.path
+
+  -- 1. Studio (bypass app middlewares; uses raw_peer for localhost check)
+  if self._studio and self._studio:handles(path) then
+    local res = self._studio:handle(req)
+    return Session.attach_cookie(res, req)
+  end
+
+  -- 2. HMR endpoint (dev only, bypasses app CORS)
+  if self._hmr and path == "/_lyn/hmr" then
+    local refused = self._studio and self._studio:refuse_request(req)
+    if refused then return refused end
+    return self._hmr:response()
+  end
+
+  -- 3. Admin Console (dev & prod)
+  if self._admin and self._admin:handles(path) then
+    local res = self._admin:handle(req, req.raw_peer)
+    return Session.attach_cookie(res, req)
+  end
+
+  -- 4. Browser Runtime JS assets
+  if path == self.runtime_path or path == "/_lyn/assets/lyn.js" or path == "/_lyn/assets/nav.js" or path == "/_lyn/assets/hmr.js" then
+    if path:match("/nav%.js$") then req.query.part = "nav"
+    elseif path:match("/hmr%.js$") then req.query.part = "hmr" end
+    return self:apply_security_headers(self:serve_runtime_asset(req), req)
+  end
+
+  -- Main pipeline with optional Profiler & Dev ErrorPage
+  local Db = require("lyn.db.db")
+  local t0 = fs.hrtime_ms()
+  if self._profiler then Db.flush_query_log() end
+  local route_info = { kind = "none", pattern = path, handler = "" }
+
+  local ok, res = pcall(function()
+    return Pipeline.run(req, self.middlewares, function(r)
+      -- 5. RPC endpoint
+      if r.path == self.rpc_path then
+        route_info = { kind = "rpc", pattern = self.rpc_path, handler = (r:json() or {}).fn or "batch" }
+        self.project:refresh()
+        return ServerRegistry.handle(r)
+      end
+
+      -- 6. Live realtime endpoint
+      if r.path == self.live_path then
+        route_info = { kind = "live", pattern = self.live_path, handler = "Live" }
+        return self:handle_live(r)
+      end
+
+      -- 7. Static files from public/
+      if r.method == "GET" or r.method == "HEAD" then
+        local st_res = self:serve_static(r.path)
+        if st_res then
+          route_info = { kind = "static", pattern = r.path, handler = "public" }
+          return st_res
+        end
+      end
+
+      -- Refresh project sources (O(1) fast path when unchanged, instant recompile in dev!)
+      local c0 = fs.hrtime_ms()
+      self.project:refresh()
+      local compile_ms = fs.hrtime_ms() - c0
+      if #self.project:problems() > 0 then
+        error(self.project:problems()[1], 0)
+      end
+
+      local rt = self.project:routes()
+
+      -- 8. JSON / Multipart Endpoints
+      local ep, ep_params, allowed_methods = rt:match_endpoint(r.method, r.path)
+      if ep then
+        r.route_params = ep_params
+        route_info = { kind = "endpoint", pattern = ep.path, handler = ep.fn }
+        return Endpoints.dispatch(ep, ep_params, r)
+      elseif allowed_methods then
+        return Response.json({ ok = false, error = "Method Not Allowed" }, 405, { Allow = table.concat(allowed_methods, ", ") })
+      end
+
+      -- 9. File-based & @route Pages
+      if r.method == "GET" or r.method == "HEAD" then
+        local page_route, page_params = rt:match_page(r.path)
+        if page_route then
+          r.route_params = page_params
+          route_info = { kind = "page", pattern = page_route.path, handler = page_route.component }
+          return Pages.render(self.project, page_route, page_params, r, {
+            hot = self._hmr ~= nil,
+            rpc_path = self.rpc_path,
+            runtime_path = self.runtime_path,
+            lang = self.lang,
+            compile_ms = compile_ms,
+          })
+        end
+      end
+
+      -- 10. 404 NotFound
+      route_info = { kind = "not_found", pattern = r.path, handler = "NotFound" }
+      return Pages.render_not_found(self.project, r, {
+        hot = self._hmr ~= nil,
+        rpc_path = self.rpc_path,
+        runtime_path = self.runtime_path,
+        lang = self.lang,
+      })
+    end)
+  end)
+
+  local err_msg = nil
+  if not ok then
+    err_msg = tostring(res)
+    if self._hmr or ServerRegistry.is_debug() then
+      local ErrorPage = require("lyn.dev.error_page")
+      res = ErrorPage.render(res, self.project, req, Db.query_log())
+    else
+      ServerRegistry.report(res, req.method .. " " .. req.path)
+      res = Response.html("<!doctype html><html><head><meta charset=\"utf-8\"><title>Server Error</title></head><body><h1>500 — Something went wrong</h1></body></html>", 500, { ["Cache-Control"] = "no-store" })
+    end
+  end
+
+  res = Session.attach_cookie(res, req)
+  res = self:apply_security_headers(res, req)
+
+  if self._profiler then
+    local dur = math.floor((fs.hrtime_ms() - t0) * 100) / 100
+    self._profiler:record(req, res, route_info, Db.query_log(), dur, err_msg)
+  end
+
+  return res
+end
+
+function M:serve(opts)
+  local DevServer = require("lyn.http.dev_server")
+  return DevServer.new(self, opts):start()
+end
+
+return M

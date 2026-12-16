@@ -1,0 +1,74 @@
+-- Single-file Lyn Lua starter showcase: Counter, TodoList, and ServerActionDemo.
+function greet_server(name)
+  name = trim(tostring(name or ""))
+  if name == "" then name = "World" end
+  return { message = "Hello from LuaJIT, " .. name .. "!", ts = os.time() }
+end
+
+function Counter(initial)
+  local count = tonumber(initial) or 0
+  return (
+    <div class="card">
+      <h3>Interactive Counter</h3>
+      <p>Count: <strong>{count}</strong></p>
+      <button type="button" onClick={function() count = count - 1 end}>-</button>
+      <button type="button" onClick={function() count = count + 1 end}>+</button>
+      <button type="button" onClick={function() count = 0 end}>Reset</button>
+    </div>
+  )
+end
+
+function TodoList()
+  local items = { "Compile .lynlua to Lua + JS", "Ship zero JS on static pages", "Try Lyn Studio & Admin Console" }
+  local draft = ""
+  local function addItem()
+    local t = trim(draft)
+    if t ~= "" then
+      items = table_merge(items, { t })
+      draft = ""
+    end
+  end
+  return (
+    <div class="card">
+      <h3>Reactive Todos ({#items})</h3>
+      <div>
+        <input value={draft} placeholder="Add a task..." onInput={function(e) draft = e.target.value end} />
+        <button type="button" onClick={addItem}>Add</button>
+      </div>
+      <ul>
+        {table_map(items, function(item, i)
+          return <li key={i}>{item}</li>
+        end)}
+      </ul>
+    </div>
+  )
+end
+
+function ServerActionDemo()
+  local who = "LuaJIT"
+  local reply = ""
+  local function send()
+    local res = greet_server(who)
+    reply = res.message
+  end
+  return (
+    <div class="card">
+      <h3>Transparent Server RPC</h3>
+      <input value={who} onInput={function(e) who = e.target.value end} />
+      <button type="button" onClick={send}>Call Server</button>
+      {reply ~= "" and <p class="reply">{reply}</p> or ""}
+    </div>
+  )
+end
+
+-- @route('/')
+function App()
+  return (
+    <main>
+      <h1>Lyn Lua Starter Showcase</h1>
+      <Counter initial={1} />
+      <TodoList />
+      <ServerActionDemo />
+    </main>
+  )
+end

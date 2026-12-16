@@ -1,0 +1,40 @@
+-- @route('/products')
+function ProductsPage()
+  Page.title("Teas — Leaf & Lua")
+  local teas = list_teas()
+  local cart = context("cart", {})
+  local query = ""
+
+  local function addToCart(sku)
+    cart = table_merge(cart, { sku })
+  end
+
+  local visible = table_filter(teas, function(t)
+    if trim(query) == "" then return true end
+    return str_contains(string.lower(t.name .. " " .. t.origin), string.lower(trim(query)))
+  end)
+
+  return (
+    <section class="catalog-page">
+      <div class="catalog-head">
+        <h1>Our Teas ({#visible})</h1>
+        <input value={query} placeholder="Filter by name or origin..." onInput={function(e) query = e.target.value end} />
+      </div>
+      <div class="tea-grid">
+        {table_map(visible, function(t)
+          return (
+            <article key={t.sku} class="tea-card">
+              <h3><a href={"/products/" .. t.sku}>{t.name}</a></h3>
+              <p class="origin">{t.origin} · {t.stock} tins left</p>
+              <p>{t.notes}</p>
+              <div class="tea-foot">
+                <strong>{format_money(t.price)}</strong>
+                <button type="button" onClick={function() addToCart(t.sku) end}>Add to Cart</button>
+              </div>
+            </article>
+          )
+        end)}
+      </div>
+    </section>
+  )
+end

@@ -1,0 +1,142 @@
+-- Database Migrator (_lyn_migrations table) supporting .lua and .sql (with `-- down`) migrations.
+local Db = require("lyn.db.db")
+local Schema = require("lyn.db.schema")
+local fs = require("lyn.util.fs")
+local str = require("lyn.util.str")
+
+local M = {}
+M.__index = M
+
+M.TABLE = "_lyn_migrations"
+
+function M.new(directory, conn_name)
+  return setmetatable({
+    directory = directory,
+    conn_name = conn_name or "default",
+  }, M)
+end
+
+function M:ensure_table()
+  Db.enable_wal(self.conn_name)
+  Schema.create(M.TABLE, function(t)
+    t:id()
+    t:string("migration", 255):unique()
+    t:integer("batch")
+    t:timestamp("ran_at"):default_current()
+  end, { if_not_exists = true, connection = self.conn_name })
+end
+
+function M:discover_files()
+  if not self.directory or not fs.is_dir(self.directory) then return {} end
+  local out = {}
+  for _, name in ipairs(fs.list_dir(self.directory)) do
+    if (name:sub(-4) == ".lua" or name:sub(-4) == ".sql") and not name:find("..", 1, true) then
+      out[#out + 1] = name
+    end
+  end
+  table.sort(out)
+  return out
+end
+
+local function load_migration(path)
+  if path:sub(-4) == ".lua" then
+    local chunk, err = loadfile(path)
+    if not chunk then error("Migration syntax error (" .. path .. "): " .. tostring(err)) end
+    local res = chunk()
+    assert(type(res) == "table" and type(res.up) == "function", "Lua migration must return { up = fn, down = fn }")
+    return res.up, res.down
+  else
+    local raw = assert(fs.read_file(path))
+    local up_sql, down_sql = raw, nil
+    local s, e = raw:find("\n%-%-%s*[dD][oO][wW][nN]%s*\n")
+    if s then
+      up_sql = raw:sub(1, s - 1)
+      down_sql = raw:sub(e + 1)
+    end
+    return function(conn)
+      if str.trim(up_sql) ~= "" then Db.statement(up_sql, nil, conn) end
+    end, down_sql and function(conn)
+      if str.trim(down_sql) ~= "" then Db.statement(down_sql, nil, conn) end
+    end or nil
+  end
+end
+
+function M:ran_map()
+  self:ensure_table()
+  local rows = Db.table(M.TABLE, self.conn_name):order_by("id", "ASC"):get()
+  local map = {}
+  local max_batch = 0
+  for _, r in ipairs(rows) do
+    map[r.migration] = r
+    local b = tonumber(r.batch) or 0
+    if b > max_batch then max_batch = b end
+  end
+  return map, max_batch
+end
+
+function M:migrate()
+  if type(self) == "string" then return M.new(self):migrate() end
+  local ran, max_batch = self:ran_map()
+  local batch = max_batch + 1
+  local applied = {}
+  for _, name in ipairs(self:discover_files()) do
+    if not ran[name] then
+      local full = fs.join(self.directory, name)
+      local up_fn = load_migration(full)
+      Db.transaction(function()
+        up_fn(self.conn_name)
+        Db.table(M.TABLE, self.conn_name):insert({
+          migration = name,
+          batch = batch,
+        })
+      end, { connection = self.conn_name })
+      applied[#applied + 1] = name
+    end
+  end
+  return applied
+end
+
+function M:rollback(steps)
+  if type(self) == "string" then return M.new(self):rollback(steps) end
+  steps = math.max(1, tonumber(steps) or 1)
+  self:ensure_table()
+  local rolled_back = {}
+  for _ = 1, steps do
+    local latest = Db.select_one("SELECT MAX(batch) AS b FROM " .. Db.quote_identifier(M.TABLE, self.conn_name), nil, self.conn_name)
+    local batch = latest and tonumber(latest.b) or 0
+    if batch == 0 then break end
+    local rows = Db.table(M.TABLE, self.conn_name):where("batch", batch):order_by("id", "DESC"):get()
+    for _, r in ipairs(rows) do
+      local full = fs.join(self.directory, r.migration)
+      if fs.is_file(full) then
+        local _, down_fn = load_migration(full)
+        Db.transaction(function()
+          if type(down_fn) == "function" then down_fn(self.conn_name) end
+          Db.table(M.TABLE, self.conn_name):where("id", r.id):delete()
+        end, { connection = self.conn_name })
+      else
+        Db.table(M.TABLE, self.conn_name):where("id", r.id):delete()
+      end
+      rolled_back[#rolled_back + 1] = r.migration
+    end
+  end
+  return rolled_back
+end
+
+function M:status()
+  if type(self) == "string" then return M.new(self):status() end
+  local ran = self:ran_map()
+  local out = {}
+  for _, name in ipairs(self:discover_files()) do
+    local rec = ran[name]
+    out[#out + 1] = {
+      migration = name,
+      status = rec and "ran" or "pending",
+      batch = rec and tonumber(rec.batch) or nil,
+      ran_at = rec and rec.ran_at or nil,
+    }
+  end
+  return out
+end
+
+return M

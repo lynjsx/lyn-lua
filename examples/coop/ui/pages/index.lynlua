@@ -1,0 +1,127 @@
+function Layout(children)
+  Page.head('<link rel="stylesheet" href="/style.css">')
+  return (
+    <div class="coop-shell">
+      <header class="coop-bar">
+        <a href="/" class="coop-brand">BayaniCoop</a>
+        <nav class="coop-nav">
+          <a href="/">Dashboard</a>
+          <a href="/savings">Savings</a>
+          <a href="/loans">Loans</a>
+          <a href="/approvals">Approvals</a>
+          <a href="/store">Store</a>
+          <a href="/raffles">Raffles</a>
+        </nav>
+      </header>
+      <main class="coop-main">{children}</main>
+    </div>
+  )
+end
+
+-- @route('/')
+function DashboardPage()
+  Page.title("BayaniCoop — Member Dashboard")
+  local summary = api_coop_summary()
+  return (
+    <section class="coop-page">
+      <h1>BayaniCoop Member Portal</h1>
+      <div class="coop-stats">
+        <div class="stat"><span>Active Members</span><strong>{summary.members}</strong></div>
+        <div class="stat"><span>Total Share Capital</span><strong>PHP {number_format(summary.total_share_capital, 2)}</strong></div>
+        <div class="stat"><span>Total Savings</span><strong>PHP {number_format(summary.total_savings, 2)}</strong></div>
+        <div class="stat"><span>Pending Loans</span><strong>{summary.pending_loans}</strong></div>
+      </div>
+    </section>
+  )
+end
+
+-- @route('/savings')
+function SavingsPage()
+  Page.title("Savings — BayaniCoop")
+  local members = db("members"):order_by("id", "asc"):get()
+  return (
+    <section class="coop-page">
+      <h1>Member Savings &amp; Share Capital</h1>
+      <table>
+        <thead><tr><th>Member No</th><th>Name</th><th>Share Capital</th><th>Savings</th></tr></thead>
+        <tbody>
+          {table_map(members, function(m)
+            return <tr key={m.id}><td>{m.member_no}</td><td>{m.name}</td><td>PHP {number_format(m.share_capital, 2)}</td><td>PHP {number_format(m.savings_balance, 2)} <button type="button" onClick={function() deposit_savings(m.id, 100) end}>+100</button></td></tr>
+          end)}
+        </tbody>
+      </table>
+    </section>
+  )
+end
+
+-- @route('/loans')
+function LoansPage()
+  Page.title("Loans & Calculator — BayaniCoop")
+  local loans = db("loans"):order_by("id", "desc"):get()
+  local principal = 15000
+  local months = 12
+  local monthly = (principal * (1 + 0.015 * months)) / months
+  return (
+    <section class="coop-page">
+      <h1>Cooperative Loans &amp; Calculator</h1>
+      <div class="calc-card">
+        <label>Principal (PHP): <input type="number" value={principal} onInput={function(e) principal = tonumber(e.target.value) or 1000 end} /></label>
+        <label>Term (months): <input type="number" value={months} onInput={function(e) months = math.max(1, tonumber(e.target.value) or 12) end} /></label>
+        <p>Estimated Monthly Amortization: <strong>PHP {number_format(monthly, 2)}</strong></p>
+      </div>
+      <ul>
+        {table_map(loans, function(l)
+          return <li key={l.id}>#{l.id} {l.purpose} — PHP {number_format(l.principal, 2)} ({l.term_months} mos) [{l.status}]</li>
+        end)}
+      </ul>
+    </section>
+  )
+end
+
+-- @route('/approvals')
+function ApprovalsPage()
+  Page.title("Loan Approvals — BayaniCoop")
+  local loans = db("loans"):where("status", "pending"):get()
+  return (
+    <section class="coop-page">
+      <h1>Pending Approvals ({#loans})</h1>
+      <ul>
+        {table_map(loans, function(l)
+          return <li key={l.id}>{l.purpose} — PHP {number_format(l.principal, 2)} <button type="button" onClick={function() approve_loan(l.id) end}>Approve</button></li>
+        end)}
+      </ul>
+    </section>
+  )
+end
+
+-- @route('/store')
+function StorePage()
+  Page.title("Coop Store — BayaniCoop")
+  local items = db("store_products"):get()
+  return (
+    <section class="coop-page">
+      <h1>BayaniCoop Community Store</h1>
+      <ul>
+        {table_map(items, function(it)
+          return <li key={it.id}><strong>{it.name}</strong> ({it.category}) — PHP {number_format(it.price, 2)} · {it.stock} in stock</li>
+        end)}
+      </ul>
+    </section>
+  )
+end
+
+-- @route('/raffles')
+function RafflesPage()
+  Page.title("Raffles — BayaniCoop")
+  local raffles = db("raffles"):get()
+  return (
+    <section class="coop-page">
+      <h1>Community Raffles</h1>
+      <ul>
+        {table_map(raffles, function(r)
+          return <li key={r.id}><strong>{r.title}</strong> — Prize: {r.prize} (PHP {number_format(r.ticket_price, 2)}/ticket)</li>
+        end)}
+      </ul>
+    </section>
+  )
+end

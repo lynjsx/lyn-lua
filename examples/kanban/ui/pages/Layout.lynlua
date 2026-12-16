@@ -1,0 +1,27 @@
+local Auth = require("lyn.auth.auth")
+
+function Layout(children)
+  local user = Auth.user()
+  local theme = context("theme", "dark")
+  Page.head('<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect width=%2732%27 height=%2732%27 rx=%276%27 fill=%27%234f5b93%27/%3E%3Ctext x=%2716%27 y=%2722%27 text-anchor=%27middle%27 fill=%27%23fff%27 font-family=%27sans-serif%27 font-weight=%27800%27 font-size=%2716%27%3ESF%3C/text%3E%3C/svg%3E"><link rel="stylesheet" href="/style.css">')
+  return (
+    <div class={"sf-shell theme-" .. tostring(theme)}>
+      <header class="sf-topbar">
+        <a href="/" class="sf-brand">SprintFlow</a>
+        <nav class="sf-nav">
+          <a href="/">Board</a>
+          <a href="/sprints">Sprints</a>
+          <a href="/team">Team</a>
+          <a href="/insights">Insights</a>
+          <a href="/jobs">Jobs</a>
+        </nav>
+        <div class="sf-right">
+          <a href="/_lyn/admin" class="sf-pill">Admin</a>
+          <a href="/_lyn/studio" class="sf-pill">Studio</a>
+          {user and <span class="sf-user">{user.name}</span> or <a href="/login" class="sf-pill">Sign In</a>}
+        </div>
+      </header>
+      <main class="sf-main">{children}</main>
+    </div>
+  )
+end

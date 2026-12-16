@@ -1,0 +1,27 @@
+local Engine = require("app.board_engine")
+
+-- @route('/insights')
+function InsightsPage()
+  Page.title("Insights — SprintFlow")
+  local k = Engine.kpis()
+  local v = Engine.velocity_series()
+  return (
+    <section class="sf-page">
+      <h1>Sprint Insights</h1>
+      <div class="sf-stats">
+        <div class="sf-stat"><span>Total Tasks</span><strong>{k.totalTasks}</strong></div>
+        <div class="sf-stat"><span>Completed</span><strong>{k.completedTasks}</strong></div>
+        <div class="sf-stat"><span>In Progress</span><strong>{k.inProgress}</strong></div>
+        <div class="sf-stat"><span>Completion Rate</span><strong>{k.completionRate}</strong></div>
+      </div>
+      <div class="sf-panel">
+        <h3>Column Breakdown</h3>
+        <ul>
+          {table_map(v.labels, function(lbl, i)
+            return <li key={i}>{lbl}: <strong>{v.values[i]}</strong></li>
+          end)}
+        </ul>
+      </div>
+    </section>
+  )
+end

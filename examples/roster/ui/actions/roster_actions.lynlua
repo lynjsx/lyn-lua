@@ -1,0 +1,50 @@
+-- ShiftGrid Roster RPC actions, Holidays API & Admin endpoints.
+local Scheduler = require("app.scheduler")
+local Queue = require("lyn.queue.queue")
+
+function create_shift(staff_id, day_date, start_time, end_time, department)
+  local conflict, msg = Scheduler.has_conflict(tonumber(staff_id), day_date, start_time, end_time)
+  if conflict then RpcError.raise(msg, 409) end
+  local id = db("shifts"):insert_get_id({
+    staff_id = tonumber(staff_id),
+    day_date = day_date,
+    start_time = start_time,
+    end_time = end_time,
+    department = department or "Operations",
+    status = "published",
+    hours = 8,
+  })
+  return db("shifts"):find(id)
+end
+
+function decide_request(req_id, decision)
+  local status = decision == "approved" and "approved" or "declined"
+  db("shift_requests"):where("id", tonumber(req_id)):update({ status = status })
+  return db("shift_requests"):find(tonumber(req_id))
+end
+
+function run_payroll_export()
+  local jid = Queue.dispatch("export_payroll_csv", {})
+  Queue.work({ max_jobs = 1 })
+  return Queue.progress(jid)
+end
+
+-- @route('GET', '/api/holidays')
+function api_holidays()
+  return {
+    holidays = {
+      { date = "2026-12-25", name = "Christmas Day" },
+      { date = "2027-01-01", name = "New Year's Day" },
+    },
+  }
+end
+
+-- @admin(group="Roster Operations", type="stats", title="Coverage KPIs", icon="bar-chart", order=10)
+function admin_roster_kpis()
+  return Scheduler.coverage_summary()
+end
+
+-- @admin(group="Roster Operations", type="table", title="Published Shifts", icon="calendar", order=20)
+function admin_roster_shifts()
+  return { items = db("shifts"):order_by("day_date", "asc"):get() }
+end

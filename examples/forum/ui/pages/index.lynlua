@@ -1,0 +1,100 @@
+function create_thread(title, body, author, tag)
+  local v = validate({ title = title, body = body }, { title = "required|string|min:3|max:160", body = "required|string|min:3" })
+  local id = db("threads"):insert_get_id({
+    title = v.title,
+    body = v.body,
+    author = trim(author or "Community"),
+    tag = trim(tag or "general"),
+    votes = 1,
+  })
+  return db("threads"):find(id)
+end
+
+function upvote_thread(id)
+  db("threads"):where("id", tonumber(id)):increment("votes", 1)
+  return db("threads"):find(tonumber(id))
+end
+
+function post_reply(thread_id, author, body)
+  local v = validate({ body = body }, { body = "required|string|min:1|max:2000" })
+  local id = db("replies"):insert_get_id({ thread_id = tonumber(thread_id), author = trim(author or "Community"), body = v.body })
+  return db("replies"):find(id)
+end
+
+-- @route('GET', '/api/threads')
+function api_threads()
+  return { items = db("threads"):order_by("votes", "desc"):get() }
+end
+
+-- @route('/')
+function ForumHomePage()
+  Page.title("LynForum — Community Q&A")
+  Page.head('<link rel="stylesheet" href="/style.css">')
+  local threads = db("threads"):order_by("votes", "desc"):get()
+  local draftTitle = ""
+  local draftBody = ""
+  local function submit()
+    if trim(draftTitle) == "" or trim(draftBody) == "" then return end
+    local created = create_thread(draftTitle, draftBody, "Guest", "discussion")
+    threads = table_merge({ created }, threads)
+    draftTitle = ""
+    draftBody = ""
+  end
+  return (
+    <main class="forum-wrap">
+      <h1>LynForum Discussions ({#threads})</h1>
+      <div class="new-thread">
+        <input value={draftTitle} placeholder="Thread title..." onInput={function(e) draftTitle = e.target.value end} />
+        <textarea value={draftBody} placeholder="Write your question..." onInput={function(e) draftBody = e.target.value end}></textarea>
+        <button type="button" onClick={submit}>Post Thread</button>
+      </div>
+      <div class="thread-list">
+        {table_map(threads, function(t)
+          return (
+            <article key={t.id} class="thread-card">
+              <div class="votes">
+                <button type="button" onClick={function() upvote_thread(t.id) end}>▲ {t.votes}</button>
+              </div>
+              <div>
+                <h3><a href={"/threads/" .. t.id}>{t.title}</a></h3>
+                <p>{t.body}</p>
+                <small>by {t.author} · #{t.tag}</small>
+              </div>
+            </article>
+          )
+        end)}
+      </div>
+    </main>
+  )
+end
+
+-- @route('/threads/{id}')
+function ThreadDetailPage(id)
+  local thread = db("threads"):find(tonumber(id))
+  if not thread then Page.not_found() end
+  Page.title(thread.title .. " — LynForum")
+  Page.head('<link rel="stylesheet" href="/style.css">')
+  local replies = db("replies"):where("thread_id", thread.id):order_by("id", "asc"):get()
+  local replyText = ""
+  local function sendReply()
+    if trim(replyText) == "" then return end
+    local r = post_reply(thread.id, "Guest", replyText)
+    replies = table_merge(replies, { r })
+    replyText = ""
+  end
+  return (
+    <main class="forum-wrap">
+      <a href="/">← All Discussions</a>
+      <h1>{thread.title}</h1>
+      <p>{thread.body}</p>
+      <h2>Replies ({#replies})</h2>
+      <ul>
+        {table_map(replies, function(r) return <li key={r.id}><strong>{r.author}:</strong> {r.body}</li> end)}
+      </ul>
+      <div>
+        <textarea value={replyText} placeholder="Write a reply..." onInput={function(e) replyText = e.target.value end}></textarea>
+        <button type="button" onClick={sendReply}>Reply</button>
+      </div>
+    </main>
+  )
+end

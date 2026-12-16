@@ -1,0 +1,28 @@
+-- @route('/products/{sku}')
+function ProductDetailPage(sku)
+  local tea = find_tea(sku)
+  if not tea then Page.not_found() end
+  Page.title(tea.name .. " — Leaf & Lua")
+  local cart = context("cart", {})
+  local qty = 1
+  local function add()
+    local added = {}
+    for i = 1, qty do added[i] = tea.sku end
+    cart = table_merge(cart, added)
+  end
+  return (
+    <article class="detail-page">
+      <a href="/products">← Back to catalog</a>
+      <h1>{tea.name}</h1>
+      <p class="origin">{tea.origin}</p>
+      <p>{tea.notes}</p>
+      <p class="price">{format_money(tea.price)}</p>
+      <div class="qty-row">
+        <button type="button" onClick={function() if qty > 1 then qty = qty - 1 end end}>-</button>
+        <span>{qty}</span>
+        <button type="button" onClick={function() qty = qty + 1 end}>+</button>
+        <button type="button" class="cta-btn" onClick={add}>Add {qty} to Cart</button>
+      </div>
+    </article>
+  )
+end

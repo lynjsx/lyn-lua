@@ -1,0 +1,109 @@
+function Layout(children)
+  local theme = context("theme", "dark")
+  Page.head('<link rel="stylesheet" href="/style.css">')
+  return (
+    <div class={"sg-shell theme-" .. tostring(theme)}>
+      <header class="sg-bar">
+        <a href="/" class="sg-brand">ShiftGrid</a>
+        <nav class="sg-nav">
+          <a href="/">Schedule</a>
+          <a href="/staff">Staff</a>
+          <a href="/requests">Requests</a>
+          <a href="/analytics">Analytics</a>
+        </nav>
+        <button type="button" onClick={function() theme = theme == "dark" and "light" or "dark" end}>Theme: {theme}</button>
+      </header>
+      <main class="sg-main">{children}</main>
+    </div>
+  )
+end
+
+-- @route('/')
+function SchedulePage()
+  Page.title("ShiftGrid — Weekly Roster")
+  local shifts = db("shifts"):order_by("day_date", "asc"):get()
+  local staff = db("staff"):order_by("name", "asc"):get()
+  local deptFilter = ""
+  local modalOpen = false
+
+  local visible = table_filter(shifts, function(s)
+    return deptFilter == "" or s.department == deptFilter
+  end)
+
+  return (
+    <section class="sg-page">
+      <div class="sg-head">
+        <h1>Weekly Shift Grid ({#visible})</h1>
+        <select value={deptFilter} onChange={function(e) deptFilter = e.target.value end}>
+          <option value="">All Departments</option>
+          <option value="ICU">ICU</option>
+          <option value="ER">ER</option>
+        </select>
+        <button type="button" onClick={function() modalOpen = not modalOpen end}>Payroll Export</button>
+        <button type="button" onClick={function() create_shift(1, "2026-12-16", "09:00", "17:00", "ICU") end}>+ Quick Shift</button>
+      </div>
+      {modalOpen and <div class="sg-modal" style={"z-index:" .. z_index("modal")}><p>Export ready for {#staff} staff members.</p><button type="button" onClick={function() run_payroll_export(); modalOpen = false end}>Run Export</button></div> or ""}
+      <table>
+        <thead><tr><th>Date</th><th>Shift</th><th>Department</th><th>Hours</th><th>Status</th></tr></thead>
+        <tbody>
+          {table_map(visible, function(s)
+            return <tr key={s.id}><td>{s.day_date}</td><td>{s.start_time} – {s.end_time}</td><td>{s.department}</td><td>{s.hours}h</td><td>{s.status}</td></tr>
+          end)}
+        </tbody>
+      </table>
+    </section>
+  )
+end
+
+-- @route('/staff')
+function StaffPage()
+  Page.title("Staff — ShiftGrid")
+  local staff = db("staff"):order_by("name", "asc"):get()
+  return (
+    <section class="sg-page">
+      <h1>Staff Directory ({#staff})</h1>
+      <ul>
+        {table_map(staff, function(s)
+          return <li key={s.id}><strong>{s.name}</strong> — {s.role} ({s.department}) · ${number_format(s.hourly_rate, 2)}/hr</li>
+        end)}
+      </ul>
+    </section>
+  )
+end
+
+-- @route('/requests')
+function RequestsPage()
+  Page.title("Swap & PTO Requests — ShiftGrid")
+  local reqs = db("shift_requests"):order_by("id", "desc"):get()
+  local function approve(id)
+    decide_request(id, "approved")
+    reqs = table_map(reqs, function(r) return r.id == id and { id = r.id, kind = r.kind, day_date = r.day_date, reason = r.reason, status = "approved" } or r end)
+  end
+  return (
+    <section class="sg-page">
+      <h1>Swap &amp; PTO Requests ({#reqs})</h1>
+      <ul>
+        {table_map(reqs, function(r)
+          return (
+            <li key={r.id}>
+              [{r.kind}] {r.day_date} — {r.reason} (<strong>{r.status}</strong>)
+              {r.status == "pending" and <button type="button" onClick={function() approve(r.id) end}>Approve</button> or ""}
+            </li>
+          )
+        end)}
+      </ul>
+    </section>
+  )
+end
+
+-- @route('/analytics')
+function AnalyticsPage()
+  Page.title("Analytics — ShiftGrid")
+  local summary = require("app.scheduler").coverage_summary()
+  return (
+    <section class="sg-page">
+      <h1>Coverage Analytics</h1>
+      <p>Total Shifts: <strong>{summary.total_shifts}</strong> · Total Hours: <strong>{summary.total_hours}h</strong></p>
+    </section>
+  )
+end

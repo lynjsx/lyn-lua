@@ -1,0 +1,40 @@
+# Lyn Lua (`lyn-lua`)
+
+Full-stack **LuaJIT + JSX** web framework with zero LuaRocks dependencies — a complete Lua port of [Lyn PHP](file:///Volumes/1tb_External/dev/phpeir) featuring exact visual and functional parity for **Lyn Studio**, the **Application Admin Console**, **instant SSE HMR**, full-stack backend batteries, LSP 3.17, CLI, and 7 complete demo applications.
+
+## Highlights
+
+- **`.lynlua` JSX-in-Lua Compiler**: Server-renders HTML on LuaJIT, compiles reactive event handlers & derived state to minimal tree-shaken JavaScript, emits **0 bytes of JS** for static pages, and generates SourceMap v3 VLQ maps.
+- **Zero External Dependencies**: Uses LuaJIT's built-in `ffi` + `bit` for native `libsqlite3`, POSIX filesystem & `flock`, non-blocking HTTP + SSE push dev server, and pure-Lua SHA-256/SHA-1/HMAC-SHA256/PBKDF2/JSON/Base64/RESP2/SigV4/HS256.
+- **Lyn Studio (`/_lyn/studio`)**: Dark & light PHP.net-inspired developer dashboard with 7 top tabs, masked `.env`, Routes/Endpoints/RPC Playground, Account Impersonation & Middleware Matrix, Database browser/SQL Runner/Migrations/Queue Monitor, Shareable UI Kit + Online Explorer + CRUD Generator, Request/SQL Profiler, and Diagnostics.
+- **Application Admin Console (`/_lyn/admin`)**: Production-ready auto-discovered admin console with 9 typed renderers (`stats`, `table`, `chart`, `log`, `detail`, `form`, `import` CSV, `action`, `custom`), built-in Login + Localhost Dev Quick Admin Sign-In, Access Control RBAC tabs (Roles, User Groups, Permission Objects, User Inspector), Tab Docs, and fixed 9-guide Documentation dock.
+- **Instant HMR (`GET /_lyn/hmr`)**: Push-first SSE + JSON polling fallback with state-preserving component hot swaps, live CSS reload, and Ignition-style Dev ErrorPage.
+- **Full-Stack Batteries**: SQLite FFI `Db` + `Query` + `Schema` + `Migrator` + ActiveRecord `Model`, `Auth` + `Session` + `OAuth` PKCE + `RateLimiter` + `Permissions` (7 RBAC tables), 27-rule `Validator`, Local/S3 SigV4 `Storage`, RFC 5322 `Mailer` (SMTP/Resend/Postmark/Mailgun/Log/Array/Queue), SQL `Queue` + Progress, Cron `Schedule`, Realtime `Live` (SQL/SSE/Redis/Mercure), `--split` Microservices `Mesh` + `ServiceAuth`, `ZIndex` Layer Manager, LSP 3.17, and OpenResty adapter.
+
+## Quick Start
+
+```bash
+# Run any demo app with hot reload, Studio (/_lyn/studio), and Admin Console (/_lyn/admin)
+./bin/lynlua serve examples/kanban --port=8000
+
+# Create a new app
+./bin/lynlua new my-app --saas
+
+# Check diagnostics or inspect routes
+./bin/lynlua check examples/kanban
+./bin/lynlua list examples/kanban
+
+# Run full Lua test suite with line-coverage verification (>= 98%) and JS browser runtime tests
+luajit tests/coverage.lua
+node tests/test_browser_js_runtime.mjs
+```
+
+## Demo Applications
+
+- `examples/kanban` — **SprintFlow**: DnD Kanban, Sprints, Team, Insights, Jobs, Multipart Attachments, RBAC Roles/Groups, and full Admin Console (4 groups, 11 panels including CSV Import).
+- `examples/roster` — **ShiftGrid**: Weekly shift grid, conflict detection, swap/PTO requests, payroll queue jobs, dark/light theme context, and ZIndex modal.
+- `examples/coop` — **BayaniCoop**: Cooperative portal with balances, loan calculator, approvals, store, raffles, and REST v1 API.
+- `examples/forum` — **LynForum**: Community Q&A discussions, upvotes, replies, and REST API.
+- `examples/site` — **Leaf & Lua Tea House**: Multi-page SPA with persistent `context('cart')` & `context('theme')` and zero-JS static pages.
+- `examples/board` — **Minimal Sprint Board**: Composable keyed `<TaskCard>`, `<Avatar>`, `<Pill>` components.
+- `examples/app.lynlua` — Single-file starter showcase.

@@ -1,0 +1,56 @@
+-- BayaniCoop RPC actions, REST v1 API, and Admin Console panels.
+local Auth = require("lyn.auth.auth")
+
+function apply_loan(member_id, purpose, principal, term_months)
+  local v = validate({ purpose = purpose, principal = principal, term_months = term_months }, {
+    purpose = "required|string|min:3|max:200",
+    principal = "required|numeric|between:1000,250000",
+    term_months = "required|int|between:3,36",
+  })
+  local id = db("loans"):insert_get_id({
+    member_id = tonumber(member_id) or 1,
+    purpose = v.purpose,
+    principal = tonumber(v.principal),
+    term_months = tonumber(v.term_months),
+    status = "pending",
+  })
+  return db("loans"):find(id)
+end
+
+function approve_loan(loan_id)
+  db("loans"):where("id", tonumber(loan_id)):update({ status = "approved" })
+  return db("loans"):find(tonumber(loan_id))
+end
+
+function deposit_savings(member_id, amount)
+  local amt = tonumber(amount) or 0
+  if amt <= 0 then RpcError.raise("Deposit amount must be positive", 422) end
+  db("members"):where("id", tonumber(member_id)):increment("savings_balance", amt)
+  return db("members"):find(tonumber(member_id))
+end
+
+-- @route('GET', '/api/v1/summary')
+function api_coop_summary()
+  local members = db("members"):get()
+  local total_cap, total_sav = 0, 0
+  for _, m in ipairs(members) do
+    total_cap = total_cap + (tonumber(m.share_capital) or 0)
+    total_sav = total_sav + (tonumber(m.savings_balance) or 0)
+  end
+  return {
+    members = #members,
+    total_share_capital = total_cap,
+    total_savings = total_sav,
+    pending_loans = db("loans"):where("status", "pending"):count(),
+  }
+end
+
+-- @admin(group="Cooperative", type="stats", title="Cooperative Treasury", icon="dollar-sign", order=10)
+function admin_coop_kpis()
+  return api_coop_summary()
+end
+
+-- @admin(group="Cooperative", type="table", title="Loan Applications", icon="file-text", order=20)
+function admin_coop_loans()
+  return { items = db("loans"):order_by("id", "desc"):get() }
+end

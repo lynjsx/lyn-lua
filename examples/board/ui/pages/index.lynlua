@@ -1,0 +1,98 @@
+-- Minimal Sprint Board components (Avatar, Pill, Checklist, TaskCard) + team RPC.
+local fs = require("lyn.util.fs")
+local json = require("lyn.util.json")
+
+function load_team_members()
+  local raw = fs.read_file(fs.join(fs.cwd(), "examples/board/data/team.json"))
+    or fs.read_file("data/team.json")
+  if raw then
+    local dec = json.decode(raw)
+    if type(dec) == "table" then return dec end
+  end
+  return {
+    { name = "Ada", role = "Lead", color = "#4f5b93" },
+    { name = "Linus", role = "Systems", color = "#059669" },
+    { name = "Grace", role = "Compiler", color = "#d97706" },
+  }
+end
+
+function Avatar(name, color)
+  local initials = string.upper(string.sub(tostring(name or "?"), 1, 2))
+  return <span class="avatar" style={"background:" .. tostring(color or "#4f5b93")}>{initials}</span>
+end
+
+function Pill(label, tone)
+  return <span class={"pill pill-" .. tostring(tone or "neutral")}>{label}</span>
+end
+
+function TaskCard(task, onAdvance)
+  local checks = task.checks or {}
+  local done = 0
+  for _, c in ipairs(checks) do if c.done then done = done + 1 end end
+  return (
+    <article class="task-card">
+      <div class="task-head">
+        <strong>{task.title}</strong>
+        <Pill label={task.priority or "medium"} tone={task.priority or "medium"} />
+      </div>
+      <div class="task-meta">
+        <Avatar name={task.owner} color="#4f5b93" />
+        <span>{done}/{#checks} done</span>
+        {onAdvance and <button type="button" onClick={function() onAdvance(task.id) end}>Advance →</button> or ""}
+      </div>
+    </article>
+  )
+end
+
+-- @route('/')
+function BoardPage()
+  Page.title("Minimal Sprint Board — Lyn Lua")
+  Page.head('<link rel="stylesheet" href="/board.css">')
+  local team = load_team_members()
+  local tasks = {
+    { id = 1, title = "Write .lynlua JSX parser", status = "doing", priority = "high", owner = "Grace", checks = { { label = "Tokenizer", done = true }, { label = "AST", done = false } } },
+    { id = 2, title = "Add SQLite FFI bindings", status = "todo", priority = "medium", owner = "Linus", checks = { { label = "WAL mode", done = true } } },
+    { id = 3, title = "Ship Admin Console", status = "done", priority = "high", owner = "Ada", checks = { { label = "9 renderers", done = true } } },
+  }
+  local draft = ""
+  local function addTask()
+    if trim(draft) == "" then return end
+    tasks = table_merge(tasks, { { id = #tasks + 1, title = trim(draft), status = "todo", priority = "medium", owner = "Ada", checks = {} } })
+    draft = ""
+  end
+  local function advance(id)
+    tasks = table_map(tasks, function(t)
+      if t.id ~= id then return t end
+      local nxt = t.status == "todo" and "doing" or "done"
+      return { id = t.id, title = t.title, status = nxt, priority = t.priority, owner = t.owner, checks = t.checks }
+    end)
+  end
+  local cols = { "todo", "doing", "done" }
+  return (
+    <main class="board-wrap">
+      <header class="board-head">
+        <h1>Minimal Sprint Board</h1>
+        <div class="team-row">
+          {table_map(team, function(m, i) return <Avatar key={i} name={m.name} color={m.color} /> end)}
+        </div>
+      </header>
+      <div class="add-row">
+        <input value={draft} placeholder="New task title..." onInput={function(e) draft = e.target.value end} />
+        <button type="button" onClick={addTask}>Add Task</button>
+      </div>
+      <div class="board-cols">
+        {table_map(cols, function(col)
+          local col_tasks = table_filter(tasks, function(t) return t.status == col end)
+          return (
+            <section key={col} class="board-col">
+              <h2>{string.upper(col)} ({#col_tasks})</h2>
+              {table_map(col_tasks, function(t)
+                return <TaskCard key={t.id} task={t} onAdvance={col ~= "done" and advance or nil} />
+              end)}
+            </section>
+          )
+        end)}
+      </div>
+    </main>
+  )
+end

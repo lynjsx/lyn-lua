@@ -1,0 +1,9 @@
+.lyn-cache/
+node_modules/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+examples/*/data/storage/
+*.log
+.DS_Store
+coverage.json
