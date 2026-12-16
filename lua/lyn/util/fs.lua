@@ -26,6 +26,9 @@ pcall(ffi.cdef, [[
   int closedir(void *dirp);
   int open(const char *pathname, int flags, ...);
   int close(int fd);
+  long write(int fd, const void *buf, size_t count);
+  int __xstat(int ver, const char *path, uint8_t *buf);
+  int __lxstat(int ver, const char *path, uint8_t *buf);
   int flock(int fd, int operation);
   struct lyn_timeval { long tv_sec; int tv_usec; };
   int gettimeofday(struct lyn_timeval *tv, void *tz);
@@ -37,7 +40,10 @@ pcall(ffi.cdef, [[
 -- Stat field offsets verified per platform ABI
 local STAT_MODE_OFF, STAT_MTIME_OFF, STAT_SIZE_OFF, DIRENT_NAME_OFF
 local O_CREAT, O_RDWR, LOCK_EX, LOCK_NB, LOCK_UN
+local O_WRONLY, O_EXCL, O_NOFOLLOW = 1, nil, nil
+local STAT_VER = 0
 if is_osx then
+  O_EXCL, O_NOFOLLOW = 0x800, 0x100
   STAT_MODE_OFF = 4
   STAT_MTIME_OFF = 48
   STAT_SIZE_OFF = 96
@@ -49,6 +55,8 @@ if is_osx then
   LOCK_UN = 8
 elseif is_arm64 then
   -- Linux arm64 generic struct stat
+  O_EXCL, O_NOFOLLOW = 0x80, 0x8000
+  STAT_VER = 0
   STAT_MODE_OFF = 16
   STAT_SIZE_OFF = 48
   STAT_MTIME_OFF = 88
@@ -60,6 +68,8 @@ elseif is_arm64 then
   LOCK_UN = 8
 else
   -- Linux x86_64 struct stat
+  O_EXCL, O_NOFOLLOW = 0x80, 0x20000
+  STAT_VER = 1
   STAT_MODE_OFF = 24
   STAT_SIZE_OFF = 48
   STAT_MTIME_OFF = 88
@@ -75,6 +85,21 @@ local S_IFMT = 0xF000
 local S_IFDIR = 0x4000
 local S_IFREG = 0x8000
 local S_IFLNK = 0xA000
+
+-- glibc before 2.33 exports no stat/lstat symbols, only __xstat/__lxstat (ubuntu 20.04, older distros).
+local stat_fn, lstat_fn
+do
+  local ok_stat = pcall(function() return ffi.C.stat end)
+  local ok_lstat = pcall(function() return ffi.C.lstat end)
+  if ok_stat and ok_lstat then
+    stat_fn, lstat_fn = ffi.C.stat, ffi.C.lstat
+  else
+    local ok_x = pcall(function() return ffi.C.__xstat end)
+    if not ok_x then error("lyn.util.fs: neither stat() nor __xstat() is available in this C library") end
+    stat_fn = function(p, buf) return ffi.C.__xstat(STAT_VER, p, buf) end
+    lstat_fn = function(p, buf) return ffi.C.__lxstat(STAT_VER, p, buf) end
+  end
+end
 
 local function read_stat(fn, path)
   if type(path) ~= "string" or path == "" then return nil end
@@ -96,11 +121,11 @@ local function read_stat(fn, path)
 end
 
 function M.stat(path)
-  return read_stat(ffi.C.stat, path)
+  return read_stat(stat_fn, path)
 end
 
 function M.lstat(path)
-  return read_stat(ffi.C.lstat, path)
+  return read_stat(lstat_fn, path)
 end
 
 function M.exists(path)
@@ -304,20 +329,59 @@ function M.append_file(path, content)
   return true, nil
 end
 
-function M.write_atomic(path, content, mode)
+-- Creates a NEW file with `mode` (O_CREAT|O_EXCL|O_NOFOLLOW: never follows or reuses an existing path or link)
+-- and writes `content`. The mode is set at creation, so the file is never readable by others, even briefly.
+function M.write_new_file(path, content, mode)
+  content = tostring(content or "")
+  local fd = ffi.C.open(path, bit.bor(O_WRONLY, O_CREAT, O_EXCL, O_NOFOLLOW), ffi.cast("int", mode or 0x1A4))
+  if fd < 0 then return false, "Cannot create " .. path .. " (exists or not writable)" end
+  local off, len = 0, #content
+  local buf = ffi.cast("const char*", content)
+  while off < len do
+    local n = tonumber(ffi.C.write(fd, buf + off, len - off))
+    if n <= 0 then
+      ffi.C.close(fd)
+      ffi.C.unlink(path)
+      return false, "Write failed: " .. path
+    end
+    off = off + n
+  end
+  ffi.C.close(fd)
+  if mode then M.chmod(path, mode) end -- the umask may have cleared bits the caller asked for
+  return true, nil
+end
+
+local atomic_counter = 0
+function M.write_atomic(path, content, mode, dir_mode)
   local dir = M.dirname(path)
   if dir and dir ~= "." and dir ~= "/" and not M.is_dir(dir) then
-    M.mkdir_p(dir)
+    M.mkdir_p(dir, dir_mode)
   end
-  local tmp = path .. "." .. M.getpid() .. "." .. tostring(math.floor(M.hrtime_ms() * 1000)) .. ".tmp"
-  local ok, err = M.write_file(tmp, content)
+  local ok, err, tmp
+  for _ = 1, 5 do
+    atomic_counter = atomic_counter + 1
+    tmp = string.format("%s.%d.%d.%d.tmp", path, M.getpid(), math.floor(M.hrtime_ms() * 1000), atomic_counter)
+    ok, err = M.write_new_file(tmp, content, mode)
+    if ok then break end
+  end
   if not ok then return false, err end
-  if mode then M.chmod(tmp, mode) end
   if ffi.C.rename(tmp, path) ~= 0 then
     ffi.C.unlink(tmp)
     return false, "Failed to rename temp file to " .. path
   end
   return true, nil
+end
+
+-- Framework-owned private data (sessions, rate limits, revocations, caches, storage): file 0600 in a 0700 dir (H-30).
+M.PRIVATE_FILE_MODE = 0x180 -- 0600
+M.PRIVATE_DIR_MODE = 0x1C0  -- 0700
+
+function M.write_private(path, content)
+  return M.write_atomic(path, content, M.PRIVATE_FILE_MODE, M.PRIVATE_DIR_MODE)
+end
+
+function M.mkdir_private(path)
+  return M.mkdir_p(path, M.PRIVATE_DIR_MODE)
 end
 
 function M.remove(path)
@@ -416,12 +480,15 @@ function M.temp_dir()
   return d:gsub("/+$", "")
 end
 
-local tmp_counter = 0
+-- A new private (0700) directory with an unpredictable name; never reuses an existing path (shared /tmp).
 function M.mkdtemp(prefix)
-  tmp_counter = tmp_counter + 1
-  local path = string.format("%s/%s-%d-%d-%d", M.temp_dir(), prefix or "lyn", M.getpid(), os.time(), tmp_counter)
-  M.mkdir_p(path, 0x1C0) -- 0700
-  return path
+  local crypto = require("lyn.util.crypto")
+  local base = M.temp_dir()
+  for _ = 1, 10 do
+    local path = string.format("%s/%s-%d-%s", base, prefix or "lyn", M.getpid(), crypto.random_hex(8))
+    if ffi.C.mkdir(path, 0x1C0) == 0 then return path end
+  end
+  error("mkdtemp: could not create a directory in " .. base)
 end
 
 -- Non-blocking POSIX advisory file lock (for RateLimiter & Schedule overlap protection)

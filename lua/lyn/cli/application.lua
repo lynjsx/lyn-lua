@@ -276,6 +276,7 @@ function M:run(argv)
   end
 
   if cmd == "schedule:list" or cmd == "schedule:run" or cmd == "schedule:work" then
+    Schedule.use_lock_directory(fs.join(project:cache_path(), "schedule-locks"))
     project:boot()
     if cmd == "schedule:list" then
       for _, t in ipairs(Schedule.tasks()) do

@@ -1,6 +1,18 @@
 -- Standard 5-field Vixie Cron expression parser & evaluator with aliases.
+--
+-- Follows Vixie cron where implementations differ (same rules as Lyn PHP):
+--  * When both day-of-month and day-of-week are restricted (neither starts with "*"), a day matches if EITHER
+--    matches: "0 0 1 * 1" runs on the 1st and on every Monday.
+--  * Daylight saving only affects fixed-time entries (minute and hour both not starting with "*"). When clocks go
+--    back, the repeated hour doesn't run them a second time. When clocks go forward, entries whose time fell in the
+--    skipped hour run in the first minute after the change. Entries whose minute or hour starts with "*" follow the
+--    real clock (they run in both copies of a repeated hour and not at all in a skipped one).
+-- Transitions are found by comparing UTC offsets at instants (no transition-listing API, so it works with any
+-- zoneinfo). is_due(ts, tz) evaluates in the IANA zone `tz` (e.g. "America/New_York"), or the process zone.
 local str = require("lyn.util.str")
+local ffi = require("ffi")
 
+pcall(ffi.cdef, "void tzset(void);")
 local M = {}
 M.__index = M
 
@@ -70,31 +82,108 @@ function M.parse(expr)
   for i = 1, 5 do
     fields[i] = parse_field(parts[i], LIMITS[i][1], LIMITS[i][2], i == 5)
   end
-  return setmetatable({ expression = raw, fields = fields }, M)
+  return setmetatable({
+    expression = raw,
+    fields = fields,
+    day_star = parts[3]:sub(1, 1) == "*" or parts[5]:sub(1, 1) == "*",
+    fixed_time = parts[1]:sub(1, 1) ~= "*" and parts[2]:sub(1, 1) ~= "*",
+  }, M)
 end
 
-function M:is_due(ts)
+-- Runs fn() with the process time zone set to `tz` (TZ + tzset), restoring it afterwards.
+function M.with_zone(tz, fn)
+  if tz == nil or tz == "" then return fn() end
+  local fs = require("lyn.util.fs")
+  local old = fs.getenv("TZ")
+  fs.setenv("TZ", tz)
+  ffi.C.tzset()
+  local ok, a, b = pcall(fn)
+  if old then fs.setenv("TZ", old) else fs.unsetenv("TZ") end
+  ffi.C.tzset()
+  if not ok then error(a, 0) end
+  return a, b
+end
+
+-- Days since 1970-01-01 for a civil date (proleptic Gregorian).
+local function days_from_civil(y, m, d)
+  if m <= 2 then y = y - 1 end
+  local era = math.floor(y / 400)
+  local yoe = y - era * 400
+  local mp = (m + 9) % 12
+  local doy = math.floor((153 * mp + 2) / 5) + d - 1
+  local doe = yoe * 365 + math.floor(yoe / 4) - math.floor(yoe / 100) + doy
+  return era * 146097 + doe - 719468
+end
+
+-- UTC offset (seconds) of the current process zone at instant t.
+local function offset_at(t)
+  local l = os.date("*t", t)
+  return days_from_civil(l.year, l.month, l.day) * 86400 + l.hour * 3600 + l.min * 60 + l.sec - t
+end
+M.offset_at = offset_at
+
+function M:matches_wall_clock(minute, hour, day, month, weekday)
+  local f = self.fields
+  if not (f[1][minute] and f[2][hour] and f[4][month]) then return false end
+  if self.day_star then
+    return f[3][day] == true and f[5][weekday] == true
+  end
+  return f[3][day] == true or f[5][weekday] == true
+end
+
+-- Offset change in the 3 hours up to ts (Vixie cron's window): { at, delta, offset_before } or nil.
+local function transition_before(ts)
+  local lo = ts - 10800
+  local before, after = offset_at(lo), offset_at(ts)
+  if before == after then return nil end
+  local hi = ts
+  while hi - lo > 1 do
+    local mid = math.floor((lo + hi) / 2)
+    if offset_at(mid) == before then lo = mid else hi = mid end
+  end
+  return { at = hi, delta = after - before, before = before }
+end
+
+-- True if the entry should run in the minute containing `ts`, read as wall-clock time in zone `tz` (default: the
+-- process zone), with the DST rules described at the top of this file.
+function M:is_due(ts, tz)
   ts = ts or os.time()
-  local dt = os.date("*t", ts)
-  -- Lua os.date wday is 1=Sunday..7=Saturday -> convert to 0=Sunday..6=Saturday
-  local dow = dt.wday - 1
-  return self.fields[1][dt.min] == true
-    and self.fields[2][dt.hour] == true
-    and self.fields[3][dt.day] == true
-    and self.fields[4][dt.month] == true
-    and self.fields[5][dow] == true
+  return M.with_zone(tz, function()
+    local dt = os.date("*t", ts)
+    -- Lua os.date wday is 1=Sunday..7=Saturday -> 0=Sunday..6=Saturday
+    if self:matches_wall_clock(dt.min, dt.hour, dt.day, dt.month, dt.wday - 1) then
+      if not self.fixed_time then return true end
+      -- Second pass through a repeated hour: a fixed-time entry already ran in the first one.
+      local tr = transition_before(ts)
+      return not (tr and tr.delta < 0 and ts >= tr.at and ts < tr.at - tr.delta)
+    end
+    if not self.fixed_time then return false end
+    -- First minute after the clocks went forward: run entries whose time fell in the skipped minutes.
+    local tr = transition_before(ts)
+    if not tr or tr.delta <= 0 or ts < tr.at or ts >= tr.at + 60 then return false end
+    local wall = tr.at + tr.before
+    local stop = wall + tr.delta
+    while wall < stop do
+      local g = os.date("!*t", wall)
+      if self:matches_wall_clock(g.min, g.hour, g.day, g.month, g.wday - 1) then return true end
+      wall = wall + 60
+    end
+    return false
+  end)
 end
 
-function M:next_run_date(from_ts)
+function M:next_run_date(from_ts, tz)
   local ts = (from_ts or os.time())
   -- Advance to start of next minute
   ts = ts - (ts % 60) + 60
-  -- Scan up to 1 year (527040 minutes)
-  for _ = 1, 527040 do
-    if self:is_due(ts) then return ts end
-    ts = ts + 60
-  end
-  return nil
+  return M.with_zone(tz, function()
+    -- Scan up to 1 year (527040 minutes)
+    for _ = 1, 527040 do
+      if self:is_due(ts) then return ts end
+      ts = ts + 60
+    end
+    return nil
+  end)
 end
 
 return M

@@ -30,9 +30,24 @@ pcall(ffi.cdef, [[
   int sqlite3_column_bytes(sqlite3_stmt *pStmt, int iCol);
   int sqlite3_changes(sqlite3 *db);
   int64_t sqlite3_last_insert_rowid(sqlite3 *db);
+  int sqlite3_get_autocommit(sqlite3 *db);
 ]])
 
-local lib = ffi.load("sqlite3")
+-- The unversioned libsqlite3.so only ships with the -dev package on Debian/Ubuntu; fall back to the runtime soname.
+local function load_sqlite()
+  local names = { "sqlite3", "libsqlite3.so.0", "libsqlite3.so", "/usr/lib/libsqlite3.dylib", "libsqlite3.dylib" }
+  local env_path = os.getenv("LYN_SQLITE_LIB")
+  if env_path and env_path ~= "" then table.insert(names, 1, env_path) end
+  local errs = {}
+  for _, n in ipairs(names) do
+    local ok, l = pcall(ffi.load, n)
+    if ok then return l end
+    errs[#errs + 1] = tostring(l)
+  end
+  error("Lyn: could not load the SQLite library (install libsqlite3, or set LYN_SQLITE_LIB): " .. table.concat(errs, "; "))
+end
+
+local lib = load_sqlite()
 
 local SQLITE_OK = 0
 local SQLITE_ROW = 100
@@ -55,6 +70,12 @@ function M.open(path)
     error("SQLite open error (" .. tostring(path) .. "): " .. msg)
   end
   return setmetatable({ handle = pp[0], path = path, driver = "sqlite" }, M)
+end
+
+-- True while a transaction is open on this connection, however it was started (raw BEGIN included).
+function M:in_transaction()
+  if self.handle == nil then return false end
+  return lib.sqlite3_get_autocommit(self.handle) == 0
 end
 
 function M:close()
