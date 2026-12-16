@@ -9,4 +9,5 @@ return {
   "test_studio_admin_hmr_dev",
   "test_uikit_lsp_cli_testing",
   "test_demo_apps",
+  "test_common_hardening",
 }

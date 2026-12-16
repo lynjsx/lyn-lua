@@ -1,6 +1,7 @@
 -- Immutable HTTP Response builder (html, json, text, redirect, sse, file, cookies).
 local json = require("lyn.util.json")
 local str = require("lyn.util.str")
+local Security = require("lyn.http.security")
 
 local M = {}
 M.__index = M
@@ -70,10 +71,32 @@ function M.json(data, status, headers)
   return M.new(status or 200, h, json.encode(data))
 end
 
+-- Redirect on this origin (H-09). The target must be a local path ("/x"): "//host", "/\\host", absolute URLs and
+-- control characters fall back to "/", unless the host is listed with Security.allow_redirect_hosts().
+-- Use redirect_external() to leave the site on purpose.
 function M.redirect(location, status, headers)
-  local clean = tostring(location or "/"):gsub("[\r\n]", "")
-  local h = str.merge({ Location = clean }, headers)
+  local target = tostring(location or "/")
+  if not Security.is_local_redirect(target) and not Security.is_allowed_external_redirect(target) then
+    io.stderr:write("[lyn] refused redirect to a non-local URL: " .. target:gsub("[%c]", "?"):sub(1, 200) .. "\n")
+    target = "/"
+  end
+  local h = str.merge({ Location = target }, headers)
   return M.new(status or 302, h, "")
+end
+
+-- Redirect to another site on purpose (OAuth providers, payment pages): absolute http(s) URLs only,
+-- without credentials or control characters.
+function M.redirect_external(url, status, headers)
+  local target = tostring(url or "")
+  local scheme, authority = target:match("^([A-Za-z][A-Za-z0-9+%.%-]*)://([^/?#]*)")
+  if Security.is_local_redirect(target) then
+    return M.new(status or 302, str.merge({ Location = target }, headers), "")
+  end
+  if not scheme or (scheme:lower() ~= "http" and scheme:lower() ~= "https") or authority == ""
+    or authority:find("@", 1, true) or target:find("[%z\1-\31\127\\%s]") then
+    error("redirect_external needs an absolute http(s) URL without credentials: " .. target:sub(1, 200), 2)
+  end
+  return M.new(status or 302, str.merge({ Location = target }, headers), "")
 end
 
 function M.sse(body, headers)
@@ -119,6 +142,13 @@ function M:with_cookie(name_or_str, value, opts)
   local cookie_str
   if value ~= nil then
     opts = opts or {}
+    -- H-08: the name must be a token and the value cookie-octets, or ";" / "," could add attributes or cookies.
+    if not Security.is_token(tostring(name_or_str)) then
+      error("Invalid cookie name: " .. tostring(name_or_str), 2)
+    end
+    if not Security.is_cookie_value(tostring(value)) then
+      error("Invalid cookie value for '" .. tostring(name_or_str) .. "' (encode it first)", 2)
+    end
     local parts = { tostring(name_or_str) .. "=" .. tostring(value) }
     parts[#parts + 1] = "Path=" .. tostring(opts.path or "/")
     if opts.max_age ~= nil then parts[#parts + 1] = "Max-Age=" .. tostring(opts.max_age) end
@@ -140,12 +170,15 @@ function M:to_http_bytes(is_head)
   local keys = str.keys(self.headers)
   table.sort(keys)
   for _, k in ipairs(keys) do
-    local v = tostring(self.headers[k]):gsub("[\r\n]", "")
-    if k:lower() == "content-length" then has_cl = true end
-    lines[#lines + 1] = k .. ": " .. v
+    -- H-08: CR, LF and NUL never reach the wire; header names must be RFC 7230 tokens.
+    local v = tostring(self.headers[k]):gsub("[\r\n%z]", "")
+    if Security.is_token(k) then
+      if k:lower() == "content-length" then has_cl = true end
+      lines[#lines + 1] = k .. ": " .. v
+    end
   end
   for _, c in ipairs(self.cookies or {}) do
-    lines[#lines + 1] = "Set-Cookie: " .. tostring(c):gsub("[\r\n]", "")
+    lines[#lines + 1] = "Set-Cookie: " .. tostring(c):gsub("[\r\n%z]", "")
   end
   if not has_cl then
     lines[#lines + 1] = "Content-Length: " .. tostring(#self.body)

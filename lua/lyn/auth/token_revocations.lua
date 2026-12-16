@@ -17,9 +17,8 @@ function M:revoke(jti, expires_at)
   local exp = tonumber(expires_at) or (os.time() + 3600)
   self.mem[tostring(jti)] = exp
   if self.dir then
-    fs.mkdir_p(self.dir)
     local p = fs.join(self.dir, "jti_" .. crypto.sha256(tostring(jti)))
-    fs.write_atomic(p, tostring(exp))
+    fs.write_private(p, tostring(exp))
   end
 end
 
@@ -51,8 +50,7 @@ function M:revoke_user(user_id, before_ts)
   local k = tostring(user_id)
   self.users[k] = ts
   if self.dir then
-    fs.mkdir_p(self.dir)
-    fs.write_atomic(fs.join(self.dir, "usr_" .. crypto.sha256(k)), tostring(ts))
+    fs.write_private(fs.join(self.dir, "usr_" .. crypto.sha256(k)), tostring(ts))
   end
 end
 

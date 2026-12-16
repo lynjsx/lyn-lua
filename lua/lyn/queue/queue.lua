@@ -9,6 +9,10 @@ local M = {}
 local handlers = {}
 local job_guard_fn = nil
 local tables_ready = {}
+-- Forget "tables ready" when the connection changes (B4): a fresh database must get its tables again.
+Db.on_change(function(name)
+  if name then tables_ready[name] = nil else tables_ready = {} end
+end)
 local current_job = nil
 
 function M.ensure_tables(connection)
@@ -82,7 +86,9 @@ function M.can_view_job(progress_row, user)
     return job_guard_fn(progress_row, user) == true
   end
   if not progress_row then return false end
-  if progress_row.owner_id == nil or progress_row.owner_id == "" then return true end
+  -- H-19: a job without an owner (dispatched by a guest or the scheduler) is not public: job ids are sequential,
+  -- so anyone could read every such job's progress. Use Queue.job_guard(fn) to open them on purpose.
+  if progress_row.owner_id == nil or progress_row.owner_id == "" then return false end
   if type(user) == "table" and tostring(user.id) == tostring(progress_row.owner_id) then return true end
   return false
 end

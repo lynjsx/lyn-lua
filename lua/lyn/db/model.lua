@@ -348,21 +348,28 @@ function M.define(name, opts)
     _hooks = opts.hooks or {},
   }
 
+  -- H-21: fillable/guarded names and input keys are compared trimmed, unquoted and case-folded (SQLite column names
+  -- are case-insensitive, so "IS_ADMIN" would otherwise slip past guarded = { "is_admin" }).
+  local function norm_key(k)
+    return (tostring(k):gsub('^%s*["`%[]?', ""):gsub('["`%]]?%s*$', ""):lower())
+  end
   local fillable_set = {}
-  for _, k in ipairs(cls._fillable) do fillable_set[k] = true end
+  for _, k in ipairs(cls._fillable) do fillable_set[norm_key(k)] = true end
   local hidden_set = {}
   for _, k in ipairs(cls._hidden) do hidden_set[k] = true end
   local guarded_all = false
   local guarded_set = {}
   for _, k in ipairs(cls._guarded) do
-    if k == "*" then guarded_all = true else guarded_set[k] = true end
+    if k == "*" then guarded_all = true else guarded_set[norm_key(k)] = true end
   end
 
   local methods = {}
 
   function methods:is_fillable(key)
-    if fillable_set[key] then return true end
-    if guarded_all or guarded_set[key] then return false end
+    if type(key) ~= "string" or not key:match("^[A-Za-z_][A-Za-z0-9_]*$") then return false end
+    local nk = norm_key(key)
+    if fillable_set[nk] then return true end
+    if guarded_all or guarded_set[nk] then return false end
     return #cls._fillable == 0
   end
 

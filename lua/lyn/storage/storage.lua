@@ -29,8 +29,7 @@ end
 
 function M.fake(name)
   name = name or default_disk
-  local dir = fs.join("/tmp", "lyn_storage_fake_" .. crypto.random_hex(8))
-  fs.mkdir_p(dir)
+  local dir = fs.mkdtemp("lyn-storage-fake") -- private 0700 dir under $TMPDIR, never an existing path
   temp_dirs[#temp_dirs + 1] = dir
   local d = LocalDisk.new(dir)
   disks[name] = d

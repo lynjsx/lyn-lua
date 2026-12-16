@@ -301,8 +301,66 @@ function M.hmac_sha256(key, msg)
   return M.to_hex(M.hmac_sha256_raw(key, msg))
 end
 
+-- OpenSSL's libcrypto (PKCS5_PBKDF2_HMAC) when it can be loaded: ~30x faster than pure Lua, which makes 600k
+-- iterations practical. macOS's /usr/lib/libcrypto.dylib aborts the process when loaded, so only Homebrew/MacPorts
+-- paths are tried there. Set LYN_LIBCRYPTO to a path, or "none" to force pure Lua.
+local libcrypto = nil
+local libcrypto_tried = false
+local function load_libcrypto()
+  if libcrypto_tried then return libcrypto end
+  libcrypto_tried = true
+  local env = os.getenv("LYN_LIBCRYPTO")
+  if env == "none" then return nil end
+  local names
+  if jit and jit.os == "OSX" then
+    names = {
+      "/opt/homebrew/opt/openssl@3/lib/libcrypto.3.dylib", "/opt/homebrew/lib/libcrypto.3.dylib",
+      "/usr/local/opt/openssl@3/lib/libcrypto.3.dylib", "/usr/local/lib/libcrypto.3.dylib",
+      "/opt/local/lib/libcrypto.3.dylib",
+    }
+  else
+    names = { "libcrypto.so.3", "libcrypto.so.1.1", "libcrypto.so" }
+  end
+  if env and env ~= "" then table.insert(names, 1, env) end
+  pcall(ffi.cdef, [[
+    typedef struct evp_md_st EVP_MD;
+    const EVP_MD *EVP_sha256(void);
+    int PKCS5_PBKDF2_HMAC(const char *pass, int passlen, const unsigned char *salt, int saltlen, int iter,
+                          const EVP_MD *digest, int keylen, unsigned char *out);
+  ]])
+  for _, n in ipairs(names) do
+    local ok, lib = pcall(ffi.load, n)
+    if ok and pcall(function() return lib.PKCS5_PBKDF2_HMAC end) then
+      libcrypto = lib
+      return lib
+    end
+  end
+  return nil
+end
+
+function M.has_native_pbkdf2()
+  return load_libcrypto() ~= nil
+end
+
 -- RFC 2898 PBKDF2-HMAC-SHA256
 function M.pbkdf2_sha256(password, salt, iterations, dk_len)
+  iterations = iterations or 10000
+  dk_len = dk_len or 32
+  local lib = load_libcrypto()
+  if lib then
+    local out = ffi.new("unsigned char[?]", dk_len)
+    local rc = lib.PKCS5_PBKDF2_HMAC(password, #password, salt, #salt, iterations, lib.EVP_sha256(), dk_len, out)
+    if rc == 1 then return ffi.string(out, dk_len) end
+  end
+  if iterations >= 100000 and not M._warned_slow_pbkdf2 then
+    M._warned_slow_pbkdf2 = true
+    io.stderr:write("[lyn] libcrypto not found: PBKDF2 runs in pure Lua (~5 s per password hash at 600k iterations). "
+      .. "Install OpenSSL (libcrypto) or set LYN_LIBCRYPTO.\n")
+  end
+  return M.pbkdf2_sha256_lua(password, salt, iterations, dk_len)
+end
+
+function M.pbkdf2_sha256_lua(password, salt, iterations, dk_len)
   iterations = iterations or 10000
   dk_len = dk_len or 32
   local blocks = math.ceil(dk_len / 32)
@@ -324,10 +382,17 @@ function M.pbkdf2_sha256(password, salt, iterations, dk_len)
 end
 
 -- Password hashing using PBKDF2-HMAC-SHA256 ($lyn$pbkdf2-sha256$iters$salt_b64$hash_b64)
-M.DEFAULT_PBKDF2_ITERS = 15000
+-- 600,000 iterations (OWASP 2023 for PBKDF2-HMAC-SHA256, H-15). Stored hashes with fewer iterations still verify and
+-- are upgraded on the next successful login (Auth.attempt). Verify refuses iteration counts above MAX_PBKDF2_ITERS
+-- and derived keys outside 16..64 bytes, so a tampered hash can't make a login burn minutes of CPU.
+M.DEFAULT_PBKDF2_ITERS = 600000
+M.MAX_PBKDF2_ITERS = 5000000
 
 function M.password_hash(password, iterations)
-  local iters = iterations or M.DEFAULT_PBKDF2_ITERS
+  local iters = math.floor(tonumber(iterations) or M.DEFAULT_PBKDF2_ITERS)
+  if iters < 1 or iters > M.MAX_PBKDF2_ITERS then
+    error("PBKDF2 iterations must be between 1 and " .. M.MAX_PBKDF2_ITERS, 2)
+  end
   local salt = M.random_bytes(16)
   local dk = M.pbkdf2_sha256(tostring(password), salt, iters, 32)
   return string.format("$lyn$pbkdf2-sha256$%d$%s$%s", iters, M.base64url_encode(salt), M.base64url_encode(dk))
@@ -342,7 +407,8 @@ function M.password_verify(password, encoded)
   local iters = tonumber(iters_s)
   local salt = M.base64url_decode(salt_b64)
   local expected = M.base64url_decode(dk_b64)
-  if not iters or iters < 1 or not salt or not expected then return false end
+  if not iters or iters < 1 or iters > M.MAX_PBKDF2_ITERS or not salt or not expected then return false end
+  if #expected < 16 or #expected > 64 or #salt < 8 or #salt > 64 then return false end
   local actual = M.pbkdf2_sha256(password, salt, iters, #expected)
   return M.timing_safe_equal(actual, expected)
 end

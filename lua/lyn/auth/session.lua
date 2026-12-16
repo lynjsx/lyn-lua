@@ -3,6 +3,7 @@ local crypto = require("lyn.util.crypto")
 local json = require("lyn.util.json")
 local fs = require("lyn.util.fs")
 local Env = require("lyn.config.env")
+local Signing = require("lyn.auth.signing")
 
 local M = {}
 
@@ -12,35 +13,48 @@ local config = {
   same_site = "Lax",
   directory = nil,
   secret = nil,
+  max_memory_sessions = 10000,
 }
 
 local memory_store = {} -- sid -> { data = {}, expires = ts }
+local memory_count = 0
+local last_sweep = 0
 local current_sid = nil
 local current_data = {}
 local dirty = false
 local is_new = false
 
-local function get_secret()
-  if config.secret and #config.secret >= 16 then return config.secret end
-  local env_key = Env.get("APP_KEY") or Env.get("LYN_APP_KEY")
-  if env_key and #env_key >= 16 then return env_key end
-  -- Ephemeral process key for dev/tests
-  config.secret = crypto.random_hex(32)
-  return config.secret
-end
-
+-- Session ids are signed with the "session" purpose key (H-17), derived from APP_KEY or configure{secret=...}.
 local function sign_sid(sid)
-  local sig = crypto.base64url_encode(crypto.hmac_sha256_raw(get_secret(), sid))
-  return sid .. "." .. sig
+  return sid .. "." .. Signing.mac("session", sid, config.secret)
 end
 
 local function verify_sid(token)
   if type(token) ~= "string" then return nil end
   local sid, sig = token:match("^([a-f0-9]+)%.([A-Za-z0-9_%-]+)$")
   if not sid or not sig then return nil end
-  local expected = crypto.base64url_encode(crypto.hmac_sha256_raw(get_secret(), sid))
-  if not crypto.timing_safe_equal(sig, expected) then return nil end
+  if not Signing.verify_mac("session", sid, sig, config.secret) then return nil end
   return sid
+end
+
+-- In-memory store hygiene (H-11): expired sessions are swept at most once a minute, and the store is capped
+-- (the sessions closest to expiry are dropped first).
+local function sweep_memory(now, force)
+  if not force and now - last_sweep < 60 and memory_count <= config.max_memory_sessions then return end
+  last_sweep = now
+  local n = 0
+  for sid, rec in pairs(memory_store) do
+    if rec.expires and rec.expires < now then memory_store[sid] = nil else n = n + 1 end
+  end
+  memory_count = n
+  if memory_count > config.max_memory_sessions then
+    local list = {}
+    for sid, rec in pairs(memory_store) do list[#list + 1] = { sid = sid, exp = rec.expires or 0 } end
+    table.sort(list, function(a, b) return a.exp < b.exp end)
+    local drop = memory_count - config.max_memory_sessions
+    for i = 1, drop do memory_store[list[i].sid] = nil end
+    memory_count = memory_count - drop
+  end
 end
 
 local function load_session(sid)
@@ -68,12 +82,14 @@ local function load_session(sid)
 end
 
 local function save_session(sid, data)
-  local rec = { data = data, expires = os.time() + config.ttl }
+  local now = os.time()
+  local rec = { data = data, expires = now + config.ttl }
   if config.directory then
-    fs.mkdir_p(config.directory)
-    fs.write_atomic(fs.join(config.directory, sid .. ".json"), json.encode(rec))
+    fs.write_private(fs.join(config.directory, sid .. ".json"), json.encode(rec))
   else
+    if memory_store[sid] == nil then memory_count = memory_count + 1 end
     memory_store[sid] = rec
+    sweep_memory(now, false)
   end
 end
 
@@ -82,7 +98,10 @@ local function delete_session(sid)
   if config.directory then
     fs.remove(fs.join(config.directory, sid .. ".json"))
   end
-  memory_store[sid] = nil
+  if memory_store[sid] ~= nil then
+    memory_store[sid] = nil
+    memory_count = memory_count - 1
+  end
 end
 
 function M.configure(opts)
@@ -92,12 +111,33 @@ function M.configure(opts)
   if opts.same_site then config.same_site = opts.same_site end
   if opts.directory ~= nil then config.directory = opts.directory end
   if opts.secret ~= nil then config.secret = opts.secret end
+  if opts.max_memory_sessions ~= nil then config.max_memory_sessions = tonumber(opts.max_memory_sessions) or 10000 end
 end
 
+-- Secure cookies (H-11): in production, when APP_URL is https, or when the request is HTTPS (directly or via a
+-- trusted proxy's X-Forwarded-Proto).
 function M.is_secure(req)
+  if Env.is_production() then return true end
+  if req and type(req.is_https) == "function" and req:is_https() then return true end
   if req and req.scheme == "https" then return true end
-  local app_url = Env.get("APP_URL", "")
-  return app_url:lower():sub(1, 8) == "https://"
+  local app_url = Env.get("APP_URL", "") or ""
+  return tostring(app_url):lower():sub(1, 8) == "https://"
+end
+
+-- True when the request arrived with a valid session (nothing is created by asking).
+function M.exists()
+  return current_sid ~= nil and (not is_new or dirty)
+end
+
+-- The CSRF token when a session already exists, else nil (pages use this so that cookieless page views don't
+-- create a session each).
+function M.peek_csrf_token()
+  if not M.exists() then return nil end
+  return M.csrf_token()
+end
+
+function M.memory_size()
+  return memory_count
 end
 
 function M.start_from_request(req)
@@ -233,6 +273,9 @@ end
 
 function M.reset()
   memory_store = {}
+  memory_count = 0
+  last_sweep = 0
+  config.max_memory_sessions = 10000
   current_sid = nil
   current_data = {}
   dirty = false

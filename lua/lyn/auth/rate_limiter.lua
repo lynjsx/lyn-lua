@@ -8,7 +8,55 @@ local M = {}
 local directory = nil
 local default_directory = nil
 local mem_buckets = {}
+local mem_count = 0
 local clock_fn = os.time
+local last_sweep = 0
+
+M.MAX_MEMORY_BUCKETS = 10000
+M.SWEEP_INTERVAL = 60
+
+-- H-14: expired buckets are evicted. Memory: whenever there are more than MAX_MEMORY_BUCKETS keys, or once a
+-- minute. Files: the bucket file and its lock are removed once a minute when the window has passed.
+local function sweep(now, force)
+  if not force and now - last_sweep < M.SWEEP_INTERVAL and mem_count <= M.MAX_MEMORY_BUCKETS then return end
+  last_sweep = now
+  local n = 0
+  for k, rec in pairs(mem_buckets) do
+    if rec.reset_at <= now then mem_buckets[k] = nil else n = n + 1 end
+  end
+  mem_count = n
+  local d = directory or default_directory
+  if d and fs.is_dir(d) then
+    for _, name in ipairs(fs.list_dir(d)) do
+      if name:match("^%x+%.json$") then
+        local fpath = fs.join(d, name)
+        local lock_path = fpath .. ".lock"
+        local fd = fs.flock_try(lock_path)
+        if fd then
+          local raw = fs.read_file(fpath)
+          local dec = raw and json.decode(raw)
+          if type(dec) ~= "table" or (tonumber(dec.reset_at) or 0) <= now then
+            fs.remove(fpath)
+            fs.remove(lock_path)
+          end
+          fs.flock_unlock(fd)
+        end
+      elseif name:match("^%x+%.json%.lock$") and not fs.exists(fs.join(d, name:sub(1, -6))) then
+        local lp = fs.join(d, name)
+        local fd = fs.flock_try(lp)
+        if fd then fs.remove(lp); fs.flock_unlock(fd) end
+      end
+    end
+  end
+end
+
+function M.sweep(now)
+  sweep(now or clock_fn(), true)
+end
+
+function M.memory_size()
+  return mem_count
+end
 
 local function active_dir()
   return directory or default_directory
@@ -17,18 +65,21 @@ end
 local function bucket_file(key)
   local d = active_dir()
   if not d then return nil end
-  fs.mkdir_p(d)
+  fs.mkdir_private(d)
   return fs.join(d, crypto.sha256(tostring(key)) .. ".json")
 end
 
 local function with_bucket(key, mutate_fn)
   local now = clock_fn()
+  sweep(now, false)
   local fpath = bucket_file(key)
   if not fpath then
     local rec = mem_buckets[key]
     if rec and rec.reset_at <= now then rec = nil end
+    local had = mem_buckets[key] ~= nil
     local new_rec, result = mutate_fn(rec, now)
     mem_buckets[key] = new_rec
+    if had and new_rec == nil then mem_count = mem_count - 1 elseif not had and new_rec ~= nil then mem_count = mem_count + 1 end
     return result
   end
 
@@ -47,7 +98,7 @@ local function with_bucket(key, mutate_fn)
     if new_rec == nil then
       fs.remove(fpath)
     else
-      fs.write_atomic(fpath, json.encode(new_rec))
+      fs.write_private(fpath, json.encode(new_rec))
     end
     return result
   end)
@@ -124,6 +175,8 @@ end
 
 function M.reset()
   mem_buckets = {}
+  mem_count = 0
+  last_sweep = 0
   directory = nil
   default_directory = nil
   clock_fn = os.time

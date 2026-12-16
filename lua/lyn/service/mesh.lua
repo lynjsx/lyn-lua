@@ -121,16 +121,9 @@ function M.call(service_name, fqn, args)
 
   local Auth = require("lyn.auth.auth")
   local user = Auth.user()
-  local token = ServiceAuth.issue({
-    issuer = self_service or "gateway",
-    audience = service_name,
-    user = user,
-  })
-
   local body = json.encode({ fn = fqn, args = args or {} })
   local headers = {
     ["Content-Type"] = "application/json",
-    ["Authorization"] = "Bearer " .. token,
     ["X-Lyn-Service-Token"] = "1",
     ["X-Lyn-Rpc"] = "1",
     ["X-Lyn-Hop"] = tostring(current_hop + 1),
@@ -142,6 +135,15 @@ function M.call(service_name, fqn, args)
     entry.rr = (entry.rr % n) + 1
     local base_url = entry.urls[entry.rr]
     local target = base_url .. "/_lyn/rpc"
+    -- H-18: a fresh token per attempt, bound to this method, path and body
+    headers["Authorization"] = "Bearer " .. ServiceAuth.issue({
+      issuer = self_service or "gateway",
+      audience = service_name,
+      user = user,
+      method = "POST",
+      path = target:match("^%a+://[^/]+(/[^?#]*)") or "/_lyn/rpc",
+      body = body,
+    })
     local ok, res
     if transport_fn then
       ok, res = pcall(transport_fn, "POST", target, headers, body)

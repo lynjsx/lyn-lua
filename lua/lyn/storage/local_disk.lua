@@ -3,27 +3,29 @@
 local fs = require("lyn.util.fs")
 local str = require("lyn.util.str")
 local crypto = require("lyn.util.crypto")
-local Env = require("lyn.config.env")
+local Signing = require("lyn.auth.signing")
 
 local M = {}
 M.__index = M
 
+-- Files are written 0600 and directories 0700 by default (H-30); pass file_mode/dir_mode to change that (for
+-- example when a web server reads the directory directly).
 function M.new(root, opts)
   opts = opts or {}
-  fs.mkdir_p(root)
+  local dir_mode = opts.dir_mode or fs.PRIVATE_DIR_MODE
+  fs.mkdir_p(root, dir_mode)
   return setmetatable({
     root = fs.realpath(root) or root,
     url_prefix = (opts.url_prefix or "/storage"):gsub("/+$", ""),
     secret = opts.secret,
+    file_mode = opts.file_mode or fs.PRIVATE_FILE_MODE,
+    dir_mode = dir_mode,
   }, M)
 end
 
-function M:_secret()
-  if self.secret and #self.secret >= 16 then return self.secret end
-  local k = Env.get("APP_KEY") or Env.get("LYN_APP_KEY")
-  if k and #k >= 16 then return k end
-  self.secret = crypto.random_hex(32)
-  return self.secret
+-- Temporary URLs are signed with the "storage-url" purpose key (H-17).
+local function url_sig(self, norm, exp)
+  return Signing.mac("storage-url", norm .. "|" .. tostring(exp), self.secret)
 end
 
 function M:_normalize_key(rel)
@@ -75,7 +77,7 @@ end
 
 function M:put(path, content)
   local full = self:_resolve(path, false)
-  local ok, err = fs.write_atomic(full, tostring(content or ""))
+  local ok, err = fs.write_atomic(full, tostring(content or ""), self.file_mode, self.dir_mode)
   if not ok then error("Storage put failed: " .. tostring(err)) end
   return true
 end
@@ -150,8 +152,7 @@ end
 function M:temporary_url(path, ttl_seconds)
   local norm = self:_normalize_key(path)
   local exp = os.time() + (tonumber(ttl_seconds) or 300)
-  local msg = norm .. "|" .. tostring(exp)
-  local sig = crypto.base64url_encode(crypto.hmac_sha256_raw(self:_secret(), msg))
+  local sig = url_sig(self, norm, exp)
   return self.url_prefix .. "/" .. norm .. "?expires=" .. exp .. "&sig=" .. sig
 end
 
@@ -161,8 +162,7 @@ function M:verify_temporary_url(path, expires, sig)
   local exp = tonumber(expires)
   if not exp or exp < os.time() then return false end
   if type(sig) ~= "string" or sig == "" then return false end
-  local expected = crypto.base64url_encode(crypto.hmac_sha256_raw(self:_secret(), norm .. "|" .. tostring(exp)))
-  return crypto.timing_safe_equal(sig, expected)
+  return crypto.timing_safe_equal(sig, url_sig(self, norm, exp))
 end
 
 function M:path(rel)

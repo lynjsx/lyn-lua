@@ -339,7 +339,13 @@
     array_keys(t) { return keysOf(t); },
     array_merge(...arrs) {
       if (arrs.every((x) => Array.isArray(x))) return arrs.flat();
-      return Object.assign({}, ...arrs);
+      // Own data properties only: Object.assign would turn an own "__proto__" key into the result's prototype
+      const out = {};
+      for (const a of arrs) {
+        if (a === null || typeof a !== 'object') continue;
+        for (const k of Object.keys(a)) Object.defineProperty(out, k, { value: a[k], enumerable: true, writable: true, configurable: true });
+      }
+      return out;
     },
     array_slice(t, offset, length) {
       const vals = valuesOf(t);
@@ -382,13 +388,13 @@
     z_index(layer, offset) {
       const st = zState();
       const k = String(layer || 'base').trim().toLowerCase();
-      const base = k in st.layers ? st.layers[k] : 0;
+      const base = Object.prototype.hasOwnProperty.call(st.layers, k) ? st.layers[k] : 0;
       return base + (offset ? Math.trunc(Number(offset)) : 0);
     },
     z_index_next(layer) {
       const st = zState();
       const k = String(layer || 'modal').trim().toLowerCase();
-      const base = k in st.layers ? st.layers[k] : 500;
+      const base = Object.prototype.hasOwnProperty.call(st.layers, k) ? st.layers[k] : 500;
       const stack = st.stacks[k] || (st.stacks[k] = []);
       const top = stack.length === 0 ? base : Math.max(...stack);
       const next = top + 1;
@@ -398,7 +404,7 @@
     z_index_current(layer) {
       const st = zState();
       const k = String(layer || 'modal').trim().toLowerCase();
-      const base = k in st.layers ? st.layers[k] : 500;
+      const base = Object.prototype.hasOwnProperty.call(st.layers, k) ? st.layers[k] : 500;
       const stack = st.stacks[k] || [];
       return stack.length === 0 ? base : Math.max(...stack);
     },
