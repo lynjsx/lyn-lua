@@ -11,28 +11,28 @@ local CATALOG = {
     version = "1.0.0",
     description = "Sortable, searchable data table component with reactive filtering.",
     tags = { "table", "data", "search", "sort" },
-    file = "DataTable.lynlua",
+    file = "DataTable.lynl",
   },
   {
     name = "Pagination",
     version = "1.0.0",
     description = "Accessible pagination bar with prev/next controls and page counters.",
     tags = { "pagination", "navigation", "list" },
-    file = "Pagination.lynlua",
+    file = "Pagination.lynl",
   },
   {
     name = "VirtualList",
     version = "1.0.0",
     description = "Windowed virtual scrolling list for 10,000+ records with minimal DOM nodes.",
     tags = { "virtual", "performance", "list" },
-    file = "VirtualList.lynlua",
+    file = "VirtualList.lynl",
   },
   {
     name = "CrudPanel",
     version = "1.0.0",
     description = "Turnkey CRUD container with filter bar and responsive table.",
     tags = { "crud", "admin", "panel" },
-    file = "CrudPanel.lynlua",
+    file = "CrudPanel.lynl",
   },
 }
 
@@ -105,7 +105,7 @@ function M.export_bundle(project, file_path, opts)
     return { ok = false, error = "File not found inside project: " .. tostring(file_path) }
   end
   local source = fs.read_file(real_file)
-  local base = fs.basename(real_file):gsub("%.lynlua$", "")
+  local base = fs.basename(real_file):gsub("%.lynl$", "")
   local bundle = {
     schema = "lyn-ui/v1",
     language = "lua",
@@ -134,7 +134,7 @@ function M.install_bundle(project, bundle_or_json, force)
   local name = tostring(bundle.name or "Component"):gsub("[^A-Za-z0-9_]", "")
   if name == "" then name = "Component" end
   local target_dir = fs.join(project:source_dir(), "components")
-  local target_path = fs.join(target_dir, name .. ".lynlua")
+  local target_path = fs.join(target_dir, name .. ".lynl")
   if fs.is_file(target_path) and not force then
     return { ok = false, error = "Component already exists at " .. target_path }
   end

@@ -11,7 +11,7 @@ T.test("CompileError formatting and line/col mapping", function()
   local src = "line1\nline2\nline3"
   local l, c = CompileError.line_col(src, 8)
   T.eq(l, 2); T.eq(c, 2)
-  local err = T.err(function() CompileError.raise("bad tag", src, 8, "demo.lynlua") end, "demo.lynlua:2:2")
+  local err = T.err(function() CompileError.raise("bad tag", src, 8, "demo.lynl") end, "demo.lynl:2:2")
   T.ok(CompileError.is_error(err))
   T.ok(not CompileError.is_error("plain"))
 end)
@@ -32,7 +32,7 @@ function Demo()
   )
 end
 ]]
-  local tmpl, nodes = JsxParser.extract(src, "demo.lynlua")
+  local tmpl, nodes = JsxParser.extract(src, "demo.lynl")
   T.ok(#nodes == 1)
   T.contains(tmpl, "__LYN_JSX_1__")
   T.eq(nodes[1].tag, "div")
@@ -40,22 +40,22 @@ end
 
   -- Reject dangerous inline string event handlers (XSS prevention)
   T.err(function()
-    JsxParser.extract('function X() return <button onClick="alert(1)">x</button> end', "x.lynlua")
+    JsxParser.extract('function X() return <button onClick="alert(1)">x</button> end', "x.lynl")
   end, "event")
   -- Reject lowercase event attribute
   T.err(function()
-    JsxParser.extract('function X() return <button onclick={fn}>x</button> end', "x.lynlua")
+    JsxParser.extract('function X() return <button onclick={fn}>x</button> end', "x.lynl")
   end, "camelCase")
   -- Reject mismatched closing tag
   T.err(function()
-    JsxParser.extract('function X() return <div><span></div> end', "x.lynlua")
+    JsxParser.extract('function X() return <div><span></div> end', "x.lynl")
   end)
   -- Reject unclosed tag
   T.err(function()
-    JsxParser.extract('function X() return <div>hello end', "x.lynlua")
+    JsxParser.extract('function X() return <div>hello end', "x.lynl")
   end)
   -- Reject nested Lua comments/strings containing `<` without confusing JSX scanner
-  local t2, n2 = JsxParser.extract('function X() local a = "<div>"; local b = 1 < 2; return <p>{b}</p> end', "x.lynlua")
+  local t2, n2 = JsxParser.extract('function X() local a = "<div>"; local b = 1 < 2; return <p>{b}</p> end', "x.lynl")
   T.eq(#n2, 1)
   T.eq(n2[1].tag, "p")
 end)
@@ -65,7 +65,7 @@ T.test("SourceMap VLQ encoding, inline debug map, and JS minifier", function()
   T.eq(SourceMap.vlq_encode(1), "C")
   T.eq(SourceMap.vlq_encode(-1), "D")
   T.eq(SourceMap.vlq_encode(16), "gB")
-  local sm = SourceMap.build_v3("a.lynlua", "function A() end", {
+  local sm = SourceMap.build_v3("a.lynl", "function A() end", {
     { gen_line = 1, gen_col = 0, src_line = 1, src_col = 0 },
     { gen_line = 1, gen_col = 10, src_line = 2, src_col = 4 },
     { gen_line = 2, gen_col = 2, src_line = 3, src_col = 2 },
@@ -73,7 +73,7 @@ T.test("SourceMap VLQ encoding, inline debug map, and JS minifier", function()
   local sm_tbl = require("lyn.util.json").decode_strict(sm)
   T.eq(sm_tbl.version, 3)
   T.ok(#sm_tbl.mappings > 0)
-  local dbg = SourceMap.inline_debug_js("window.__lyn.register('A',{});", "a.lynlua", "A", "src", {})
+  local dbg = SourceMap.inline_debug_js("window.__lyn.register('A',{});", "a.lynl", "A", "src", {})
   T.contains(dbg, "sourceMappingURL=data:application/json;charset=utf-8;base64,")
   local min = SourceMap.minify_js("/* cmt */\nconst x = 1 + 2; // tail\nreturn 'a // b';")
   T.contains(min, "'a // b'")
@@ -172,7 +172,7 @@ function PayPage(currency, unused_secret)
   )
 end
 ]]
-  local comp = FileCompiler.compile(src, "pay.lynlua", "app.pay")
+  local comp = FileCompiler.compile(src, "pay.lynl", "app.pay")
   T.ok(loadstring(comp.lua_code) ~= nil, "Compiled Lua must parse cleanly")
   T.eq(#comp.components, 2)
   T.eq(comp.components[1].name, "StaticHero")

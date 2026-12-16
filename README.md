@@ -4,7 +4,7 @@ Full-stack **LuaJIT + JSX** web framework with zero LuaRocks dependencies — a 
 
 ## Highlights
 
-- **`.lynlua` JSX-in-Lua Compiler**: Server-renders HTML on LuaJIT, compiles reactive event handlers & derived state to minimal tree-shaken JavaScript, emits **0 bytes of JS** for static pages, and generates SourceMap v3 VLQ maps.
+- **`.lynl` JSX-in-Lua Compiler**: Server-renders HTML on LuaJIT, compiles reactive event handlers & derived state to minimal tree-shaken JavaScript, emits **0 bytes of JS** for static pages, and generates SourceMap v3 VLQ maps.
 - **Zero External Dependencies**: Uses LuaJIT's built-in `ffi` + `bit` for native `libsqlite3`, POSIX filesystem & `flock`, non-blocking HTTP + SSE push dev server, and pure-Lua SHA-256/SHA-1/HMAC-SHA256/PBKDF2/JSON/Base64/RESP2/SigV4/HS256.
 - **Lyn Studio (`/_lyn/studio`)**: Dark & light PHP.net-inspired developer dashboard with 7 top tabs, masked `.env`, Routes/Endpoints/RPC Playground, Account Impersonation & Middleware Matrix, Database browser/SQL Runner/Migrations/Queue Monitor, Shareable UI Kit + Online Explorer + CRUD Generator, Request/SQL Profiler, and Diagnostics.
 - **Application Admin Console (`/_lyn/admin`)**: Production-ready auto-discovered admin console with 9 typed renderers (`stats`, `table`, `chart`, `log`, `detail`, `form`, `import` CSV, `action`, `custom`), built-in Login + Localhost Dev Quick Admin Sign-In, Access Control RBAC tabs (Roles, User Groups, Permission Objects, User Inspector), Tab Docs, and fixed 9-guide Documentation dock.
@@ -37,4 +37,4 @@ node tests/test_browser_js_runtime.mjs
 - `examples/forum` — **LynForum**: Community Q&A discussions, upvotes, replies, and REST API.
 - `examples/site` — **Leaf & Lua Tea House**: Multi-page SPA with persistent `context('cart')` & `context('theme')` and zero-JS static pages.
 - `examples/board` — **Minimal Sprint Board**: Composable keyed `<TaskCard>`, `<Avatar>`, `<Pill>` components.
-- `examples/app.lynlua` — Single-file starter showcase.
+- `examples/app.lynl` — Single-file starter showcase.

@@ -59,7 +59,7 @@ function M.build_v3(source_path, source_content, mappings_list)
 
   local map = {
     version = 3,
-    sources = json.array({ source_path or "component.lynlua" }),
+    sources = json.array({ source_path or "component.lynl" }),
     sourcesContent = json.array({ source_content or "" }),
     names = json.array({}),
     mappings = table.concat(line_strs, ";"),
@@ -70,7 +70,7 @@ end
 function M.inline_debug_js(js_code, source_path, comp_name, source_content, mappings)
   local map_json = M.build_v3(source_path, source_content, mappings)
   local b64 = crypto.base64_encode(map_json)
-  local safe_name = tostring(source_path or "component.lynlua"):gsub("^/+", "")
+  local safe_name = tostring(source_path or "component.lynl"):gsub("^/+", "")
   return js_code
     .. "\n//# sourceURL=lyn:///" .. safe_name .. "." .. tostring(comp_name or "App") .. ".js"
     .. "\n//# sourceMappingURL=data:application/json;charset=utf-8;base64," .. b64 .. "\n"

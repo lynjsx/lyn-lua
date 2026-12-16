@@ -9,7 +9,7 @@ local Env = require("lyn.config.env")
 local Config = require("lyn.config.config")
 
 T.test("version metadata", function()
-  T.eq(Version.EXTENSION, ".lynlua")
+  T.eq(Version.EXTENSION, ".lynl")
   T.eq(Version.FRAMEWORK, "lyn-lua")
   T.ok(#Version.VERSION >= 5)
 end)

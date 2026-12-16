@@ -34,31 +34,31 @@ T.test("LSP 3.17 Analyzer & JSON-RPC Server (initialize, diagnostics, completion
   local valid_src = "-- @route('/')\nfunction HelloPage()\n  local c = context('x', 1)\n  return <div>{trim('hi')}</div>\nend\n"
   local bad_src = "function Bad() return <div onclick={x}></div> end"
 
-  T.eq(#LspAnalyzer.diagnostics(valid_src, "a.lynlua"), 0)
-  T.eq(#LspAnalyzer.diagnostics(bad_src, "b.lynlua"), 1)
-  T.eq(LspAnalyzer.document_symbols(valid_src, "a.lynlua")[1].name, "HelloPage")
+  T.eq(#LspAnalyzer.diagnostics(valid_src, "a.lynl"), 0)
+  T.eq(#LspAnalyzer.diagnostics(bad_src, "b.lynl"), 1)
+  T.eq(LspAnalyzer.document_symbols(valid_src, "a.lynl")[1].name, "HelloPage")
   T.ok(LspAnalyzer.hover(valid_src, 2, 13) ~= nil) -- hover on `context`
   T.ok(LspAnalyzer.hover(valid_src, 3, 16) ~= nil) -- hover on `trim`
-  T.ok(#LspAnalyzer.completions("<d", 0, 2, { ["a.lynlua"] = valid_src }) > 5)
+  T.ok(#LspAnalyzer.completions("<d", 0, 2, { ["a.lynl"] = valid_src }) > 5)
   T.ok(#LspAnalyzer.completions("-- @r", 0, 5, {}) >= 1)
   T.ok(#LspAnalyzer.completions("con", 0, 3, {}) >= 1)
-  local def = LspAnalyzer.definition("HelloPage()", "b.lynlua", 0, 2, { ["a.lynlua"] = valid_src })
-  T.ok(def ~= nil and def.uri == "a.lynlua")
+  local def = LspAnalyzer.definition("HelloPage()", "b.lynl", 0, 2, { ["a.lynl"] = valid_src })
+  T.ok(def ~= nil and def.uri == "a.lynl")
 
   local frames = {}
   local srv = LspServer.new({ write_fn = function(s) frames[#frames + 1] = s end })
   local stream = table.concat({
     LspServer.encode_frame({ jsonrpc = "2.0", id = 1, method = "initialize", params = {} }),
     LspServer.encode_frame({ jsonrpc = "2.0", method = "initialized", params = {} }),
-    LspServer.encode_frame({ jsonrpc = "2.0", method = "textDocument/didOpen", params = { textDocument = { uri = "file:///a.lynlua", text = valid_src } } }),
-    LspServer.encode_frame({ jsonrpc = "2.0", method = "textDocument/didChange", params = { textDocument = { uri = "file:///a.lynlua" }, contentChanges = { { text = bad_src } } } }),
-    LspServer.encode_frame({ jsonrpc = "2.0", method = "textDocument/didSave", params = { textDocument = { uri = "file:///a.lynlua" }, text = valid_src } }),
-    LspServer.encode_frame({ jsonrpc = "2.0", id = 2, method = "textDocument/completion", params = { textDocument = { uri = "file:///a.lynlua" }, position = { line = 0, character = 1 } } }),
-    LspServer.encode_frame({ jsonrpc = "2.0", id = 3, method = "textDocument/hover", params = { textDocument = { uri = "file:///a.lynlua" }, position = { line = 2, character = 13 } } }),
-    LspServer.encode_frame({ jsonrpc = "2.0", id = 4, method = "textDocument/definition", params = { textDocument = { uri = "file:///a.lynlua" }, position = { line = 1, character = 10 } } }),
-    LspServer.encode_frame({ jsonrpc = "2.0", id = 5, method = "textDocument/documentSymbol", params = { textDocument = { uri = "file:///a.lynlua" } } }),
+    LspServer.encode_frame({ jsonrpc = "2.0", method = "textDocument/didOpen", params = { textDocument = { uri = "file:///a.lynl", text = valid_src } } }),
+    LspServer.encode_frame({ jsonrpc = "2.0", method = "textDocument/didChange", params = { textDocument = { uri = "file:///a.lynl" }, contentChanges = { { text = bad_src } } } }),
+    LspServer.encode_frame({ jsonrpc = "2.0", method = "textDocument/didSave", params = { textDocument = { uri = "file:///a.lynl" }, text = valid_src } }),
+    LspServer.encode_frame({ jsonrpc = "2.0", id = 2, method = "textDocument/completion", params = { textDocument = { uri = "file:///a.lynl" }, position = { line = 0, character = 1 } } }),
+    LspServer.encode_frame({ jsonrpc = "2.0", id = 3, method = "textDocument/hover", params = { textDocument = { uri = "file:///a.lynl" }, position = { line = 2, character = 13 } } }),
+    LspServer.encode_frame({ jsonrpc = "2.0", id = 4, method = "textDocument/definition", params = { textDocument = { uri = "file:///a.lynl" }, position = { line = 1, character = 10 } } }),
+    LspServer.encode_frame({ jsonrpc = "2.0", id = 5, method = "textDocument/documentSymbol", params = { textDocument = { uri = "file:///a.lynl" } } }),
     LspServer.encode_frame({ jsonrpc = "2.0", id = 6, method = "unknown/method", params = {} }),
-    LspServer.encode_frame({ jsonrpc = "2.0", method = "textDocument/didClose", params = { textDocument = { uri = "file:///a.lynlua" } } }),
+    LspServer.encode_frame({ jsonrpc = "2.0", method = "textDocument/didClose", params = { textDocument = { uri = "file:///a.lynl" } } }),
     LspServer.encode_frame({ jsonrpc = "2.0", id = 7, method = "shutdown", params = {} }),
     LspServer.encode_frame({ jsonrpc = "2.0", method = "exit", params = {} }),
   })
@@ -80,7 +80,7 @@ T.test("CLI Application all commands (new, compile, build, check, list, clear, m
 
   local app_dir = fs.join(dir, "demo")
   local cli2 = Cli.new({ cwd = app_dir, out = function(s) logs[#logs + 1] = tostring(s) end, err = function(s) logs[#logs + 1] = "ERR:" .. tostring(s) end })
-  T.eq(cli2:run({ "compile", "ui/pages/index.lynlua" }), 0)
+  T.eq(cli2:run({ "compile", "ui/pages/index.lynl" }), 0)
   T.eq(cli2:run({ "build" }), 0)
   T.eq(cli2:run({ "check" }), 0)
   T.eq(cli2:run({ "list" }), 0)
@@ -90,7 +90,7 @@ T.test("CLI Application all commands (new, compile, build, check, list, clear, m
   T.eq(cli2:run({ "make:crud", "Product", "--fields=name:string" }), 0)
   T.eq(cli2:run({ "ui:list" }), 0)
   T.eq(cli2:run({ "ui:add", "Pagination" }), 0)
-  T.eq(cli2:run({ "ui:export", "ui/components/Pagination.lynlua" }), 0)
+  T.eq(cli2:run({ "ui:export", "ui/components/Pagination.lynl" }), 0)
   T.eq(cli2:run({ "migrate" }), 0)
   T.eq(cli2:run({ "migrate:status" }), 0)
   T.eq(cli2:run({ "migrate:rollback" }), 0)

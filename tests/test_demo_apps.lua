@@ -1,4 +1,4 @@
--- End-to-end integration tests across ALL 7 complete demo apps (kanban, roster, coop, forum, site, board, app.lynlua).
+-- End-to-end integration tests across ALL 7 complete demo apps (kanban, roster, coop, forum, site, board, app.lynl).
 local T = require("harness")
 local Lyn = require("lyn")
 local Admin = require("lyn.admin.admin")
@@ -112,7 +112,7 @@ T.test("Demo 4 — LynForum: pages, thread detail, upvote, reply, threads API", 
   t:rpc("ui.pages.index.post_reply", { 1, "Tester", "Awesome!" }):assert_ok()
 end)
 
-T.test("Demo 5, 6, 7 — Tea Shop SPA (0-JS static /about), Minimal Board, and app.lynlua", function()
+T.test("Demo 5, 6, 7 — Tea Shop SPA (0-JS static /about), Minimal Board, and app.lynl", function()
   reset_all()
   local proj = Lyn.Project.from_config(BASE .. "/site/lyn.json")
   local app = Lyn.App.new(proj)
@@ -128,9 +128,9 @@ T.test("Demo 5, 6, 7 — Tea Shop SPA (0-JS static /about), Minimal Board, and a
   local bapp = Lyn.App.new(bproj)
   AppTester.new(bapp):get("/"):assert_ok():assert_see("Minimal Sprint Board")
 
-  -- Single-file app.lynlua
-  local src = fs.read_file(BASE .. "/app.lynlua")
-  local comp = Lyn.FileCompiler.compile(src, "app.lynlua")
+  -- Single-file app.lynl
+  local src = fs.read_file(BASE .. "/app.lynl")
+  local comp = Lyn.FileCompiler.compile(src, "app.lynl")
   T.ok(loadstring(comp.lua_code) ~= nil)
   T.eq(#comp.components, 4)
 end)

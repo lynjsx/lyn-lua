@@ -1,4 +1,4 @@
--- Lua expression & statement transpiler to browser JavaScript for reactive .lynlua components.
+-- Lua expression & statement transpiler to browser JavaScript for reactive .lynl components.
 local CompileError = require("lyn.compiler.compile_error")
 local json = require("lyn.util.json")
 local str = require("lyn.util.str")
@@ -162,7 +162,7 @@ function M.tokenize(src, path)
       local _, e = src:find("^[A-Za-z_][A-Za-z0-9_]*", i)
       local word = src:sub(start, e)
       if word == "async" or word == "await" then
-        CompileError.raise("Do not use '" .. word .. "' in .lynlua — server functions await automatically and external calls use call()", src, start, path)
+        CompileError.raise("Do not use '" .. word .. "' in .lynl — server functions await automatically and external calls use call()", src, start, path)
       end
       if KEYWORDS[word] then
         tokens[#tokens + 1] = { type = "kw", value = word, pos = start }

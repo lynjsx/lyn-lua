@@ -237,7 +237,7 @@ async function renderOverview(sub) {
       <div class="card-head"><span>Project Info</span><span>Navigation: ${esc(d.navigation)}</span></div>
       <table><tbody>
         <tr><td class="muted" style="width:180px">Root</td><td><code>${esc(d.root)}</code></td></tr>
-        <tr><td class="muted">Source Files</td><td>${d.filesCount ?? 0} <code>.lynlua</code> files</td></tr>
+        <tr><td class="muted">Source Files</td><td>${d.filesCount ?? 0} <code>.lynl</code> files</td></tr>
         <tr><td class="muted">Last Compile Run</td><td><code>${esc(compileVal)}</code> (${esc(compileNote)}, check: ${d.refreshMs ?? 0} ms)</td></tr>
         <tr><td class="muted">Database</td><td><code>${d.dbConnected ? esc(d.dbDriver) + ' (' + d.tablesCount + ' tables)' : 'Not connected'}</code></td></tr>
         <tr><td class="muted">Recorded Requests</td><td>${d.recentRequests}</td></tr>
@@ -826,8 +826,8 @@ window.renderRemoteList = () => {
       <pre>components/
   Overlay/
     Modal/
-      component/Modal.lynlua
-      demo/Demo.lynlua
+      component/Modal.lynl
+      demo/Demo.lynl
       docs/README.md
       faq/FAQ.md
 
@@ -840,8 +840,8 @@ window.renderRemoteList = () => {
       "category": "Overlay",
       "description": "Accessible dialog modal",
       "tags": ["modal", "dialog", "a11y"],
-      "file": "components/Overlay/Modal/component/Modal.lynlua",
-      "demo": "components/Overlay/Modal/demo/Demo.lynlua",
+      "file": "components/Overlay/Modal/component/Modal.lynl",
+      "demo": "components/Overlay/Modal/demo/Demo.lynl",
       "docs": "components/Overlay/Modal/docs/README.md",
       "faq": "components/Overlay/Modal/faq/FAQ.md"
     }
@@ -1010,7 +1010,7 @@ window.inspectRemoteComponent = async (idx, section = 'file') => {
     content = `
       <iframe src="${esc(demoUrl)}" title="${esc(item.name)} live demo" style="width:100%;height:460px;border:1px solid var(--border);border-radius:8px;background:#f8fafc;display:block"></iframe>
       <details style="margin-top:12px">
-        <summary style="cursor:pointer;color:var(--muted);font-size:12px;user-select:none">View Demo.lynlua source</summary>
+        <summary style="cursor:pointer;color:var(--muted);font-size:12px;user-select:none">View Demo.lynl source</summary>
         <pre style="margin-top:8px"><code>${highlightCode(res.source, 'php')}</code></pre>
       </details>`;
   } else if (res.kind === 'markdown') {

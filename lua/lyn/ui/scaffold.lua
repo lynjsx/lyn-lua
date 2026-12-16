@@ -137,7 +137,7 @@ function M.generate_crud(project, opts)
   }, "\n")
 
   local pages_dir = fs.join(project:source_dir(), "pages")
-  local target_path = fs.join(pages_dir, pascal .. "Page.lynlua")
+  local target_path = fs.join(pages_dir, pascal .. "Page.lynl")
   if fs.is_file(target_path) and not opts.force then
     return { ok = false, error = "File already exists: " .. target_path }
   end
@@ -154,7 +154,7 @@ end
 
 function M.make_component(project, name, force)
   local pascal = str.pascal_case(name)
-  local p = fs.join(project:source_dir(), "components", pascal .. ".lynlua")
+  local p = fs.join(project:source_dir(), "components", pascal .. ".lynl")
   if fs.is_file(p) and not force then
     return { ok = false, error = "Component already exists: " .. p }
   end
@@ -251,13 +251,13 @@ button { background: #4f5b93; color: #fff; border: none; padding: 8px 14px; bord
 ]])
 
   if preset == "api" then
-    fs.write_atomic(fs.join(dir, "ui", "api.lynlua"), [[-- @route('GET', '/api/health')
+    fs.write_atomic(fs.join(dir, "ui", "api.lynl"), [[-- @route('GET', '/api/health')
 function api_health()
   return { ok = true, service = "]] .. app_name .. [[", time = os.time() }
 end
 ]])
   else
-    fs.write_atomic(fs.join(dir, "ui", "pages", "index.lynlua"), [[-- @route('/')
+    fs.write_atomic(fs.join(dir, "ui", "pages", "index.lynl"), [[-- @route('/')
 function HomePage()
   local count = 0
   return (

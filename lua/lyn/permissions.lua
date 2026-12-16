@@ -259,7 +259,7 @@ function M.delete_object(key)
   M.clear_cache()
 end
 
--- Discover permission keys from compiled metadata & .lynlua source files
+-- Discover permission keys from compiled metadata & .lynl source files
 function M.discover_in_project(project)
   local found = {}
   local function record(key, src)
@@ -277,7 +277,7 @@ function M.discover_in_project(project)
 
   if project and project.root then
     local files = fs.walk(project.root, function(p)
-      return p:sub(-7) == ".lynlua" or p:sub(-4) == ".lua"
+      return p:sub(-5) == ".lynl" or p:sub(-4) == ".lua"
     end)
     for _, file in ipairs(files) do
       if not file:find("/.lyn/", 1, true) and not file:find("/node_modules/", 1, true) then

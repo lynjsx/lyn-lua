@@ -1,4 +1,4 @@
--- Global helper functions automatically in scope inside compiled .lynlua components & endpoints.
+-- Global helper functions automatically in scope inside compiled .lynl components & endpoints.
 local str = require("lyn.util.str")
 local json = require("lyn.util.json")
 local ZIndex = require("lyn.runtime.z_index")

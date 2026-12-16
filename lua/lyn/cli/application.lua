@@ -74,10 +74,10 @@ function M:run(argv)
     self.out("Lyn Lua v" .. Version.VERSION .. " — Full-stack LuaJIT + JSX framework\n")
     self.out("Commands:")
     self.out("  new <dir> [--minimal|--api|--saas]   Scaffold a new Lyn Lua app")
-    self.out("  compile <file.lynlua>                Compile a single .lynlua file and inspect output")
-    self.out("  build [dir]                          Compile all .lynlua files and write cache")
+    self.out("  compile <file.lynl>                Compile a single .lynl file and inspect output")
+    self.out("  build [dir]                          Compile all .lynl files and write cache")
     self.out("  serve [dir] [--host=127.0.0.1] [--port=8000] [--no-hot] [--split] [--service=name]")
-    self.out("  check [dir]                          Static diagnostics across all .lynlua files")
+    self.out("  check [dir]                          Static diagnostics across all .lynl files")
     self.out("  list [dir]                           List pages, endpoints, and RPC functions")
     self.out("  cache [dir] / clear [dir]            Pre-warm or clear .lyn/cache")
     self.out("  make <Name> | make:model | make:crud | make:migration")
@@ -106,7 +106,7 @@ function M:run(argv)
 
   if cmd == "compile" then
     local file = pos[1]
-    if not file then self.err("Usage: lynlua compile <file.lynlua>"); return 1 end
+    if not file then self.err("Usage: lynlua compile <file.lynl>"); return 1 end
     local full = str.starts_with(file, "/") and file or fs.join(self.cwd, file)
     local src = fs.read_file(full)
     if not src then self.err("File not found: " .. full); return 1 end

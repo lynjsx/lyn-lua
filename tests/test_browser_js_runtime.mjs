@@ -1,5 +1,5 @@
 // End-to-end Browser JS Runtime tests (runtime/dist/lyn.js, nav.js, hmr.js, lua.js helpers)
-// executing compiled .lynlua components inside Fake-DOM / Fake-Browser!
+// executing compiled .lynl components inside Fake-DOM / Fake-Browser!
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
@@ -31,7 +31,7 @@ function renderCompiledPage(lynluaSource, urlPath = '/') {
     local dir = fs.mkdtemp("lyn-js-e2e")
     fs.mkdir_p(dir .. "/ui/pages")
     fs.write_file(dir .. "/lyn.json", '{"name":"js-e2e","sourceDir":"ui","navigation":"spa"}')
-    fs.write_file(dir .. "/ui/pages/index.lynlua", ${JSON.stringify(lynluaSource)})
+    fs.write_file(dir .. "/ui/pages/index.lynl", ${JSON.stringify(lynluaSource)})
     local proj = Lyn.Project.from_config(dir .. "/lyn.json")
     local app = Lyn.App.new(proj)
     local res = app:handle("GET", ${JSON.stringify(urlPath)}, { Host = "localhost:8000" }, "")

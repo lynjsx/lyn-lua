@@ -24,7 +24,7 @@ return function(project)
   end, { if_not_exists = true })
 
   if Db.table("threads"):count() == 0 then
-    local t1 = Db.table("threads"):insert_get_id({ title = "Welcome to Lyn Lua Forum!", body = "Ask questions about .lynlua JSX components, SQLite FFI, HMR, and Studio.", author = "Ada", tag = "announcements", votes = 12 })
+    local t1 = Db.table("threads"):insert_get_id({ title = "Welcome to Lyn Lua Forum!", body = "Ask questions about .lynl JSX components, SQLite FFI, HMR, and Studio.", author = "Ada", tag = "announcements", votes = 12 })
     Db.table("threads"):insert({ title = "Tips for 0-JS static landing pages", body = "Avoid mutating local state or attaching event handlers and Lyn compiles zero bytes of JS.", author = "Grace", tag = "performance", votes = 7 })
     Db.table("replies"):insert({ thread_id = t1, author = "Linus", body = "LuaJIT FFI SQLite + SSE HMR feels instantaneous!" })
   end

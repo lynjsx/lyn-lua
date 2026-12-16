@@ -1,5 +1,5 @@
 -- JSX-in-Lua parser & extractor.
--- Extracts JSX elements/fragments from .lynlua source into AST nodes and replaces them with
+-- Extracts JSX elements/fragments from .lynl source into AST nodes and replaces them with
 -- /*__LYN_JSX_{id}__*/ placeholders while preserving exact line counts and source offsets.
 local CompileError = require("lyn.compiler.compile_error")
 local str = require("lyn.util.str")
@@ -468,7 +468,7 @@ local function create_extractor(src, path)
         node.id = next_id
         nodes[next_id] = node
         seg_nodes[next_id] = node
-        -- Preserve newline count in placeholder so Lua line numbers stay 1:1 with .lynlua!
+        -- Preserve newline count in placeholder so Lua line numbers stay 1:1 with .lynl!
         local orig_slice = src:sub(abs_pos, next_abs - 1)
         local _, nl_count = orig_slice:gsub("\n", "\n")
         local placeholder = "__LYN_JSX_" .. next_id .. "__"

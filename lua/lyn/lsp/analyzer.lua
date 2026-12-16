@@ -1,4 +1,4 @@
--- LSP 3.17 document analyzer for .lynlua files: diagnostics, completions, hover, definitions, symbols.
+-- LSP 3.17 document analyzer for .lynl files: diagnostics, completions, hover, definitions, symbols.
 local FileCompiler = require("lyn.compiler.file_compiler")
 local CompileError = require("lyn.compiler.compile_error")
 local BrowserFunctions = require("lyn.runtime.browser_functions")
@@ -28,7 +28,7 @@ local BUILTIN_DOCS = {
 local HTML_TAGS = { "div", "span", "p", "h1", "h2", "h3", "section", "main", "header", "footer", "nav", "ul", "li", "a", "button", "input", "textarea", "select", "option", "form", "table", "thead", "tbody", "tr", "th", "td", "img", "label" }
 
 function M.diagnostics(text, uri)
-  local ok, res = pcall(FileCompiler.compile, text or "", uri or "untitled.lynlua")
+  local ok, res = pcall(FileCompiler.compile, text or "", uri or "untitled.lynl")
   if ok then
     return {}, res
   end

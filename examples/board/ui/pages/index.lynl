@@ -50,7 +50,7 @@ function BoardPage()
   Page.head('<link rel="stylesheet" href="/board.css">')
   local team = load_team_members()
   local tasks = {
-    { id = 1, title = "Write .lynlua JSX parser", status = "doing", priority = "high", owner = "Grace", checks = { { label = "Tokenizer", done = true }, { label = "AST", done = false } } },
+    { id = 1, title = "Write .lynl JSX parser", status = "doing", priority = "high", owner = "Grace", checks = { { label = "Tokenizer", done = true }, { label = "AST", done = false } } },
     { id = 2, title = "Add SQLite FFI bindings", status = "todo", priority = "medium", owner = "Linus", checks = { { label = "WAL mode", done = true } } },
     { id = 3, title = "Ship Admin Console", status = "done", priority = "high", owner = "Ada", checks = { { label = "9 renderers", done = true } } },
   }

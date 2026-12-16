@@ -78,21 +78,21 @@ T.test("Studio all 28 API endpoints, DNS rebinding guard, CSRF guard, SQL read-o
   t:get("/_lyn/studio/api/ui/catalog", SH):assert_ok()
   t:post("/_lyn/studio/api/ui/add", { name = "Pagination", force = true }, SH):assert_ok():assert_json({ ok = true })
   t:post("/_lyn/studio/api/ui/crud", { model = "Widget", fields = "title:string,price:float", force = true }, SH):assert_ok():assert_json({ ok = true })
-  local exp = t:post("/_lyn/studio/api/ui/export", { file = "ui/components/Pagination.lynlua", name = "MyPager" }, SH):assert_ok():json()
+  local exp = t:post("/_lyn/studio/api/ui/export", { file = "ui/components/Pagination.lynl", name = "MyPager" }, SH):assert_ok():json()
   T.ok(exp.ok and exp.bundle.schema == "lyn-ui/v1")
   t:post("/_lyn/studio/api/ui/install", { bundle = exp.bundle, force = true }, SH):assert_ok():assert_json({ ok = true })
 
   RemoteRegistry.clear_cache()
   RemoteRegistry.use_fetcher(function(url)
     if url:find("registry.json", 1, true) then
-      return { status = 200, body = json.encode({ commit = "abc123", components = { { name = "Badge", version = "1.0.0", category = "Display", tags = { "ui" }, file = "components/Badge.lynlua", demo = "components/Demo.lynlua" } } }) }
+      return { status = 200, body = json.encode({ commit = "abc123", components = { { name = "Badge", version = "1.0.0", category = "Display", tags = { "ui" }, file = "components/Badge.lynl", demo = "components/Demo.lynl" } } }) }
     end
     return { status = 200, body = "function Badge() return <span>ok</span> end" }
   end)
   t:get("/_lyn/studio/api/ui/remote?repo=org/repo&branch=main", SH):assert_ok()
-  t:get("/_lyn/studio/api/ui/remote/preview?repo=org/repo&branch=main&file=components/Badge.lynlua", SH):assert_ok()
-  t:get("/_lyn/studio/api/ui/remote/demo?repo=org/repo&branch=main&file=components/Badge.lynlua&demo=components/Demo.lynlua", { ["Sec-Fetch-Site"] = "same-origin" }):assert_ok()
-  t:post("/_lyn/studio/api/ui/remote/install", { repo = "org/repo", branch = "main", file = "components/Badge.lynlua", force = true }, SH):assert_ok():assert_json({ ok = true })
+  t:get("/_lyn/studio/api/ui/remote/preview?repo=org/repo&branch=main&file=components/Badge.lynl", SH):assert_ok()
+  t:get("/_lyn/studio/api/ui/remote/demo?repo=org/repo&branch=main&file=components/Badge.lynl&demo=components/Demo.lynl", { ["Sec-Fetch-Site"] = "same-origin" }):assert_ok()
+  t:post("/_lyn/studio/api/ui/remote/install", { repo = "org/repo", branch = "main", file = "components/Badge.lynl", force = true }, SH):assert_ok():assert_json({ ok = true })
   RemoteRegistry.use_fetcher(nil)
 
   Lyn.Db.reset()

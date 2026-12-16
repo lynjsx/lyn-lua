@@ -1,4 +1,4 @@
--- Lyn Lua Project manager: loads lyn.json, compiles .lynlua files with caching,
+-- Lyn Lua Project manager: loads lyn.json, compiles .lynl files with caching,
 -- builds RouteTable, discovers permissions/services/admin items, supports check(), freeze(), and clear().
 local fs = require("lyn.util.fs")
 local json = require("lyn.util.json")
@@ -194,7 +194,7 @@ end
 
 function M:module_prefix_for(abs_path)
   local rel = self:display(abs_path)
-  local no_ext = rel:gsub("%.lynlua$", ""):gsub("%.lyn$", "")
+  local no_ext = rel:gsub("%.lynl$", ""):gsub("%.lyn$", "")
   return (no_ext:gsub("[/\\]+", "."))
 end
 
@@ -203,7 +203,7 @@ function M:discover_files()
   local seen = {}
   for src_dir in pairs(self.sources) do
     if fs.is_dir(src_dir) then
-      for _, f in ipairs(fs.walk(src_dir, { extensions = { lynlua = true } })) do
+      for _, f in ipairs(fs.walk(src_dir, { extensions = { lynl = true } })) do
         if not seen[f] then
           seen[f] = true
           found[#found + 1] = f
@@ -237,9 +237,9 @@ function M:compile_file(abs_path, global_fns, global_comps)
   return compiled
 end
 
--- Convert page file relative path under pages_dir to URL path (e.g. Products/Show.lynlua -> /products/show/{param})
+-- Convert page file relative path under pages_dir to URL path (e.g. Products/Show.lynl -> /products/show/{param})
 local function page_url_for(rel_under_pages, params)
-  local no_ext = rel_under_pages:gsub("%.lynlua$", "")
+  local no_ext = rel_under_pages:gsub("%.lynl$", "")
   local segs = str.split(no_ext, "/")
   local parts = {}
   for i, seg in ipairs(segs) do
@@ -267,7 +267,7 @@ function M:rebuild_routes()
   local rt = RouteTable.new()
   local layouts_by_dir = {}
 
-  -- Pass 1: find Layout.lynlua / layout.lynlua and NotFound.lynlua / not_found.lynlua
+  -- Pass 1: find Layout.lynl / layout.lynl and NotFound.lynl / not_found.lynl
   if self.pages_dir and fs.is_dir(self.pages_dir) then
     local pages_real = fs.realpath(self.pages_dir) or self.pages_dir
     for _, abs in ipairs(self._files) do
@@ -276,7 +276,7 @@ function M:rebuild_routes()
         local abs_real = fs.realpath(abs) or abs
         if str.starts_with(abs_real, pages_real .. "/") then
           local rel = abs_real:sub(#pages_real + 2)
-          local base_low = fs.basename(rel, ".lynlua"):lower()
+          local base_low = fs.basename(rel, ".lynl"):lower()
           local dir_key = fs.dirname(rel)
           if dir_key == "." then dir_key = "" end
           if base_low == "layout" and comp.components[1] then
@@ -330,7 +330,7 @@ function M:rebuild_routes()
       local abs_real = fs.realpath(abs) or abs
       local in_pages = pages_real and str.starts_with(abs_real, pages_real .. "/")
       local rel = in_pages and abs_real:sub(#pages_real + 2) or nil
-      local base_low = rel and fs.basename(rel, ".lynlua"):lower() or ""
+      local base_low = rel and fs.basename(rel, ".lynl"):lower() or ""
 
       -- Register explicit @route endpoints
       for _, r in ipairs(comp.routes) do
@@ -366,7 +366,7 @@ function M:rebuild_routes()
           end
         end
         if not had_explicit then
-          local expected = str.pascal_case(fs.basename(rel, ".lynlua")):lower()
+          local expected = str.pascal_case(fs.basename(rel, ".lynl")):lower()
           local main_c = nil
           for _, c in ipairs(comp.components) do
             if c.name ~= "Layout" and c.name:lower() == expected then main_c = c; break end

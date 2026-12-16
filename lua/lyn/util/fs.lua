@@ -374,7 +374,7 @@ function M.walk(root, opts)
   end
   opts = opts or {}
   local skip = opts.skip_dirs or { node_modules = true, vendor = true, [".git"] = true, storage = true, [".lyn-cache"] = true }
-  local exts = opts.extensions -- table like { lynlua = true }
+  local exts = opts.extensions -- table like { lynl = true }
   local max_files = opts.max_files or 5000
   local out = {}
 

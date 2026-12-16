@@ -1,5 +1,5 @@
 -- Ignition-style developer error page matching Lyn\Dev\ErrorPage verbatim (dark GitHub/rose aesthetic).
--- Maps compiled Lua paths back to .lynlua source files with code snippet, stack trace, SQL queries & redacted headers.
+-- Maps compiled Lua paths back to .lynl source files with code snippet, stack trace, SQL queries & redacted headers.
 local Response = require("lyn.http.response")
 local CompileError = require("lyn.compiler.compile_error")
 local Html = require("lyn.runtime.html")

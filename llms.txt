@@ -1,5 +1,5 @@
 # Lyn Lua — LLM Quick Reference
-Framework: lyn-lua (LuaJIT 2.1+, zero LuaRocks deps, extension `.lynlua`, CLI `bin/lynlua`)
+Framework: lyn-lua (LuaJIT 2.1+, zero LuaRocks deps, extension `.lynl`, CLI `bin/lynlua`)
 Annotations (Lua comments above functions):
 - `-- @route('/path')` or `-- @route('POST', '/api/items/{id}')`
 - `-- @auth` or `-- @auth('admin')`

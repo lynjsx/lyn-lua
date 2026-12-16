@@ -471,7 +471,7 @@ function renderOverview() {
       <div class="card">
         <div class="card-head"><span>Quickstart — Annotate Endpoints &amp; RPCs with -- @admin]</span></div>
         <div class="pad">
-          <p class="muted" style="margin-top:0">No admin endpoints or RPCs were discovered yet. Add <code>-- @admin(...)]</code> to any <code>-- @route]</code> endpoint, RPC server function, or plain <code>.lynlua</code> function (or create routes under <code>/api/admin/*</code>):</p>
+          <p class="muted" style="margin-top:0">No admin endpoints or RPCs were discovered yet. Add <code>-- @admin(...)]</code> to any <code>-- @route]</code> endpoint, RPC server function, or plain <code>.lynl</code> function (or create routes under <code>/api/admin/*</code>):</p>
           ${docCodeBlock(`<?php
 use Lyn\\Admin;
 use Lyn\\Auth;
@@ -681,11 +681,11 @@ function renderDocs(sec = 'quickstart') {
       <div class="card">
         <div class="card-head"><span>How Lyn Admin Works End-to-End</span><span>Zero boilerplate UI</span></div>
         <div class="pad">
-          <p class="muted" style="margin-top:0">Lyn Admin inspects your compiled <code>.lynlua</code> functions, <code>-- @route]</code> endpoints, RPCs, and <code>Admin::register()</code> callables via PHP reflection, builds a typed JSON schema at <code>GET ${esc(schema.prefix)}/api/schema</code>, organizes items into top-level group tabs, and renders native interactive controls for each declared type.</p>
+          <p class="muted" style="margin-top:0">Lyn Admin inspects your compiled <code>.lynl</code> functions, <code>-- @route]</code> endpoints, RPCs, and <code>Admin::register()</code> callables via PHP reflection, builds a typed JSON schema at <code>GET ${esc(schema.prefix)}/api/schema</code>, organizes items into top-level group tabs, and renders native interactive controls for each declared type.</p>
           <div class="doc-flow">
             <div class="doc-step">
               <div class="doc-step-title">${svgIcon('terminal', 13)}<span>1. Declare</span></div>
-              <div class="doc-step-body">Add <code>-- @admin(...)]</code> to any <code>.lynlua</code> endpoint/RPC, follow <code>/api/admin/*</code> conventions, or call <code>Admin::register()</code>.</div>
+              <div class="doc-step-body">Add <code>-- @admin(...)]</code> to any <code>.lynl</code> endpoint/RPC, follow <code>/api/admin/*</code> conventions, or call <code>Admin::register()</code>.</div>
             </div>
             <div class="doc-arrow">${svgIcon('arrow-right', 15)}</div>
             <div class="doc-step">
@@ -815,7 +815,7 @@ function create_admin_user(string $name, string $email, string $role = 'member')
               <td><strong>1. HTTP Endpoints</strong></td>
               <td><code>endpoint:METHOD:/path</code></td>
               <td>Direct HTTP <code>GET</code> / <code>POST</code> / <code>PUT</code> / <code>PATCH</code> / <code>DELETE</code> (or <code>multipart/form-data</code> for uploads)</td>
-              <td>Add <code>-- @admin(...)]</code> alongside <code>-- @route('/api/...')]</code> on any plain function in a <code>.lynlua</code> file.</td>
+              <td>Add <code>-- @admin(...)]</code> alongside <code>-- @route('/api/...')]</code> on any plain function in a <code>.lynl</code> file.</td>
               <td>At its <code>-- @route]</code> URL</td>
             </tr>
             <tr>
@@ -829,7 +829,7 @@ function create_admin_user(string $name, string $email, string $role = 'member')
               <td><strong>3. Admin-Only .lyn Functions</strong></td>
               <td><code>admin_rpc:Namespace\\fn</code></td>
               <td><code>POST ${esc(schema.prefix)}/api/invoke</code></td>
-              <td>Add <code>-- @admin(...)]</code> to a plain <code>.lynlua</code> function with <em>no</em> <code>-- @route]</code> and <em>no</em> UI callers.</td>
+              <td>Add <code>-- @admin(...)]</code> to a plain <code>.lynl</code> function with <em>no</em> <code>-- @route]</code> and <em>no</em> UI callers.</td>
               <td><span class="badge b-get">Admin Only</span> (never on <code>/_lyn/rpc</code>)</td>
             </tr>
             <tr>
@@ -854,7 +854,7 @@ function create_admin_user(string $name, string $email, string $role = 'member')
             <li>Function carries <code>#[Auth('...admin...')]</code> (any ability name containing <code>admin</code>)</li>
           </ul>
           <div class="doc-callout">
-            <strong>Plain helper safety:</strong> Plain <code>.lynlua</code> functions with neither <code>-- @route]</code> nor JSX callers are <strong>never</strong> guessed by convention — they only appear when explicitly annotated with <code>-- @admin(...)]</code>.
+            <strong>Plain helper safety:</strong> Plain <code>.lynl</code> functions with neither <code>-- @route]</code> nor JSX callers are <strong>never</strong> guessed by convention — they only appear when explicitly annotated with <code>-- @admin(...)]</code>.
           </div>
 
           <div class="doc-sub">${svgIcon('terminal', 14)}<span>How Unspecified Metadata Is Inferred</span></div>
@@ -926,7 +926,7 @@ $app->admin(ability: 'admin', includeAll: true);`)}
       <div class="card">
         <div class="card-head"><span>Programmatic APIs — Admin::group() &amp; Admin::register()</span><span>For bootstrap.lua &amp; plain PHP services</span></div>
         <div class="pad">
-          <p class="muted" style="margin-top:0">Use <code>Admin::group()</code> to configure tab metadata in one place, and <code>Admin::register()</code> to expose closures, static methods, or service callables that live outside <code>.lynlua</code> files:</p>
+          <p class="muted" style="margin-top:0">Use <code>Admin::group()</code> to configure tab metadata in one place, and <code>Admin::register()</code> to expose closures, static methods, or service callables that live outside <code>.lynl</code> files:</p>
           ${docCodeBlock(`<?php
 use Lyn\\Admin;
 
@@ -1408,7 +1408,7 @@ function SprintAnalyticsCard(int $projectId): mixed
             <tr><td><code>POST ${esc(schema.prefix)}/api/dev-login</code></td><td>One-click localhost sign-in for <code>admin</code>-role accounts</td><td><strong>Strictly disabled in production</strong> + loopback IP + admin-role verification</td></tr>
             <tr><td><code>POST ${esc(schema.prefix)}/api/logout</code></td><td>Clears Admin &amp; <code>Lyn\\Auth</code> session</td><td><code>X-Lyn-Admin: 1</code> + Same-Origin</td></tr>
             <tr><td><code>GET ${esc(schema.prefix)}/api/schema</code></td><td>Returns groups, items, params, and session metadata</td><td><code>X-Lyn-Admin: 1</code> + Same-Origin + Auth/Guard + Per-item ability filter</td></tr>
-            <tr><td><code>POST ${esc(schema.prefix)}/api/invoke</code></td><td>Invokes admin-only <code>.lynlua</code> functions &amp; <code>Admin::register()</code> callables</td><td><code>X-Lyn-Admin: 1</code> + Same-Origin + Auth/Guard + Per-item ability + target <code>@auth</code>/<code>#[RateLimit]</code>/<code>#[Middleware]</code></td></tr>
+            <tr><td><code>POST ${esc(schema.prefix)}/api/invoke</code></td><td>Invokes admin-only <code>.lynl</code> functions &amp; <code>Admin::register()</code> callables</td><td><code>X-Lyn-Admin: 1</code> + Same-Origin + Auth/Guard + Per-item ability + target <code>@auth</code>/<code>#[RateLimit]</code>/<code>#[Middleware]</code></td></tr>
           </tbody>
         </table></div>
       </div>
@@ -1459,7 +1459,7 @@ $app->admin(title: 'Ops Console');`)}
         <div class="tbl-wrap"><table>
           <thead><tr><th>Symptom</th><th>Cause</th><th>Fix</th></tr></thead>
           <tbody>
-            <tr><td><strong>Endpoint did not appear in Admin</strong></td><td>Path isn't under <code>/api/admin*</code>, name doesn't start with <code>admin_</code>, or it has no <code>-- @admin]</code> attribute (plain <code>.lynlua</code> helpers without <code>-- @route]</code> require explicit <code>-- @admin]</code>).</td><td>Add <code>-- @admin(group: '...', type: Admin::TABLE)]</code> on the function, or check <code>autoDiscover</code> / <code>hidden: true</code>.</td></tr>
+            <tr><td><strong>Endpoint did not appear in Admin</strong></td><td>Path isn't under <code>/api/admin*</code>, name doesn't start with <code>admin_</code>, or it has no <code>-- @admin]</code> attribute (plain <code>.lynl</code> helpers without <code>-- @route]</code> require explicit <code>-- @admin]</code>).</td><td>Add <code>-- @admin(group: '...', type: Admin::TABLE)]</code> on the function, or check <code>autoDiscover</code> / <code>hidden: true</code>.</td></tr>
             <tr><td><strong>Table or Stats card did not auto-load</strong></td><td>One or more PHP parameters are required with no default value, so Lyn waits for user input first.</td><td>Provide a default (e.g. <code>string $project = 'SFL'</code>) or set <code>autoLoad: true</code> on <code>-- @admin]</code>.</td></tr>
             <tr><td><strong>Item visible in dev but missing in production</strong></td><td>Current signed-in user does not satisfy the item's <code>ability</code> or <code>#[Auth('...')]</code> gate.</td><td>Ensure the user passes <code>Auth::can($ability)</code>; per-item gates hide restricted items from <code>/api/schema</code> and block <code>/api/invoke</code> with 403.</td></tr>
             <tr><td><strong>CSV Import button missing on Table toolbar</strong></td><td>No <code>Admin::IMPORT</code> item exists in the same <code>group</code> as the <code>Admin::TABLE</code>.</td><td>Add a <code>POST</code> endpoint with <code>type: Admin::IMPORT</code> in the exact same <code>group:</code> name.</td></tr>
@@ -1715,7 +1715,7 @@ function renderRbacView() {
     ? `<div class="status-banner ${rbacFlash.ok ? 'ok' : 'err'}"><span style="display:inline-flex;align-items:center;gap:6px">${svgIcon(rbacFlash.ok ? 'check' : 'alert', 14)}<span>${esc(rbacFlash.text)}</span></span><button class="btn sec sm" onclick="rbacFlash=null;renderRbacView()">Dismiss</button></div>`
     : '';
   const dbWarn = !data.dbAvailable
-    ? `<div class="doc-callout warn"><strong>Database not connected:</strong> Discovered Permission Objects from <code>.lynlua</code> files are shown read-only. Connect a database via <code>Db.connect()</code> to create Roles and User Groups.</div>`
+    ? `<div class="doc-callout warn"><strong>Database not connected:</strong> Discovered Permission Objects from <code>.lynl</code> files are shown read-only. Connect a database via <code>Db.connect()</code> to create Roles and User Groups.</div>`
     : '';
 
   const statsHtml = `
@@ -1779,7 +1779,7 @@ function renderRbacView() {
               }).join('')}</div>
             </div>`;
           }).join('')
-        : `<div class="muted" style="padding:12px 0">No permission objects match. Add <code>&lt;div permission="key"&gt;</code> or <code>isAllowed('key')</code> in a <code>.lynlua</code> component, or define a custom permission object in the Permission Objects tab.</div>`;
+        : `<div class="muted" style="padding:12px 0">No permission objects match. Add <code>&lt;div permission="key"&gt;</code> or <code>isAllowed('key')</code> in a <code>.lynl</code> component, or define a custom permission object in the Permission Objects tab.</div>`;
 
       editorHtml = `<div class="card">
         <div class="card-head">

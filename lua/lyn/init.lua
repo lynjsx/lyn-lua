@@ -83,7 +83,7 @@ local M = {
 }
 
 function M.compile_source(source, filename)
-  return FileCompiler.compile(source, filename or "inline.lynlua")
+  return FileCompiler.compile(source, filename or "inline.lynl")
 end
 
 function M.render_page(project_or_root, path, req_opts)

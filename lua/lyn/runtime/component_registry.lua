@@ -1,4 +1,4 @@
--- Component registry: registers compiled .lynlua components, renders them, tracks page JS, enforces @permission.
+-- Component registry: registers compiled .lynl components, renders them, tracks page JS, enforces @permission.
 local RawHtml = require("lyn.runtime.raw_html")
 local Env = require("lyn.config.env")
 

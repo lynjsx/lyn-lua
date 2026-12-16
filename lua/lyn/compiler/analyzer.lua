@@ -1,4 +1,4 @@
--- Top-level .lynlua file & component analyzer: discovers functions, annotations, params,
+-- Top-level .lynl file & component analyzer: discovers functions, annotations, params,
 -- state/context/live/call declarations, local handlers, derived expressions, Page effects, and RBAC permissions.
 local CompileError = require("lyn.compiler.compile_error")
 local str = require("lyn.util.str")

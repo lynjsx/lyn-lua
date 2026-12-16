@@ -19,7 +19,7 @@ function Counter(initial)
 end
 
 function TodoList()
-  local items = { "Compile .lynlua to Lua + JS", "Ship zero JS on static pages", "Try Lyn Studio & Admin Console" }
+  local items = { "Compile .lynl to Lua + JS", "Ship zero JS on static pages", "Try Lyn Studio & Admin Console" }
   local draft = ""
   local function addItem()
     local t = trim(draft)

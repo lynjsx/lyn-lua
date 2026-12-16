@@ -1,4 +1,4 @@
--- Node.js headless Fake-DOM browser E2E runner for testing compiled .lynlua hydration & interactions.
+-- Node.js headless Fake-DOM browser E2E runner for testing compiled .lynl hydration & interactions.
 local fs = require("lyn.util.fs")
 local json = require("lyn.util.json")
 local crypto = require("lyn.util.crypto")

@@ -1,4 +1,4 @@
--- File-based Page & JSON Endpoint RouteTable with dynamic {param} matching, nested Layout.lynlua stacking, and NotFound.lynlua.
+-- File-based Page & JSON Endpoint RouteTable with dynamic {param} matching, nested Layout.lynl stacking, and NotFound.lynl.
 local str = require("lyn.util.str")
 
 local M = {}

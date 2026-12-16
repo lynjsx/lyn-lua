@@ -41,7 +41,7 @@ return function(project)
     Db.table("sprints"):insert({ name = "Sprint 15 — Scale & Mesh", goal = "Multi-node service mesh and Redis realtime", status = "planned", starts_at = "2026-12-15", ends_at = "2026-12-28" })
 
     Db.table("tasks"):insert({
-      { sprint_id = s1, assignee_id = ada, title = "Build .lynlua JSX-in-Lua compiler", description = "Parse JSX tags, expressions, and emit minimal Lua+JS.", status = "done", priority = "critical", points = 8, position = 1, labels = "compiler,core" },
+      { sprint_id = s1, assignee_id = ada, title = "Build .lynl JSX-in-Lua compiler", description = "Parse JSX tags, expressions, and emit minimal Lua+JS.", status = "done", priority = "critical", points = 8, position = 1, labels = "compiler,core" },
       { sprint_id = s1, assignee_id = grace, title = "Port Lyn Studio & Admin Console", description = "Match exact dark/light PHP.net look with all 9 typed renderers.", status = "in_progress", priority = "high", points = 5, position = 1, labels = "studio,admin" },
       { sprint_id = s1, assignee_id = linus, title = "Native LuaJIT FFI SQLite & DevServer HMR", description = "Zero LuaRocks dependencies with SSE push hot reload.", status = "review", priority = "high", points = 5, position = 1, labels = "runtime,hmr" },
       { sprint_id = s1, assignee_id = ada, title = "RBAC Role & Group Inspector", description = "Wildcard permissions + admin access control UI.", status = "todo", priority = "medium", points = 3, position = 1, labels = "security,rbac" },

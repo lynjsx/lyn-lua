@@ -84,7 +84,7 @@ function M:fingerprint()
   if type(self.source) == "table" and self.source.source_dirs then
     for root in pairs(self.source:source_dirs()) do
       if fs.is_dir(root) then
-        for _, f in ipairs(fs.walk(root, { extensions = { lynlua = true, lua = true }, skip_dirs = M.SKIP_DIRS })) do
+        for _, f in ipairs(fs.walk(root, { extensions = { lynl = true, lua = true }, skip_dirs = M.SKIP_DIRS })) do
           add_file(f, code_entries)
         end
       else

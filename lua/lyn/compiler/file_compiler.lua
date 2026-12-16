@@ -1,5 +1,5 @@
--- Complete .lynlua single-file compiler.
--- Compiles .lynlua source into executable SSR Lua code + tree-shakeable browser JS + metadata.
+-- Complete .lynl single-file compiler.
+-- Compiles .lynl source into executable SSR Lua code + tree-shakeable browser JS + metadata.
 local JsxParser = require("lyn.compiler.jsx_parser")
 local Analyzer = require("lyn.compiler.analyzer")
 local LuaToJs = require("lyn.compiler.lua_to_js")
@@ -50,11 +50,11 @@ local function is_block_expr(expr_node, analysis)
   return false
 end
 
--- Compile a single .lynlua source string.
+-- Compile a single .lynl source string.
 -- opts: { path, module_prefix, resolve_server_fn, resolve_component }
 function M.compile(src, opts)
   opts = opts or {}
-  local path = opts.path or "<inline>.lynlua"
+  local path = opts.path or "<inline>.lynl"
   local module_prefix = opts.module_prefix or ""
 
   -- 1. Extract JSX AST nodes from Lua source

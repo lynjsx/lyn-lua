@@ -1,5 +1,5 @@
 -- RFC 5322 email Message builder with RFC 2047 UTF-8 header encoding,
--- header injection rejection, .lynlua HTML component rendering, and MIME attachments.
+-- header injection rejection, .lynl HTML component rendering, and MIME attachments.
 local crypto = require("lyn.util.crypto")
 local str = require("lyn.util.str")
 

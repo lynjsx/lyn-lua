@@ -75,7 +75,7 @@ function M.list(project, repo, branch, force_refresh)
     local cat = c.category or "General"
     cat_set[cat] = true
     for _, t in ipairs(c.tags or {}) do tag_set[t] = true end
-    local fname = fs.basename(c.file or (c.name .. ".lynlua"))
+    local fname = fs.basename(c.file or (c.name .. ".lynl"))
     items[#items + 1] = {
       name = c.name or "Unnamed",
       version = c.version or "1.0.0",
@@ -139,8 +139,8 @@ function M.install(project, opts)
   end
   local prev = M.preview(repo, ref, file)
   if prev.error then return { ok = false, error = prev.error } end
-  local base = fs.basename(file):gsub("%.lyn$", ".lynlua")
-  if not base:match("%.lynlua$") then base = base .. ".lynlua" end
+  local base = fs.basename(file):gsub("%.lyn$", ".lynl")
+  if not base:match("%.lynl$") then base = base .. ".lynl" end
   local target_dir = fs.join(project:source_dir(), "components")
   local target_path = fs.join(target_dir, base)
   if fs.is_file(target_path) and not opts.force then

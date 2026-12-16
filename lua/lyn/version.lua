@@ -1,7 +1,7 @@
 local M = {}
 
 M.VERSION = "0.8.1"
-M.EXTENSION = ".lynlua"
+M.EXTENSION = ".lynl"
 M.FRAMEWORK = "lyn-lua"
 
 function M.runtime_version()
