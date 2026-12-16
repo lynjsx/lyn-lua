@@ -1,14 +1,184 @@
 # Pages, Layouts & SPA Navigation
 
+Lyn Lua maps files inside `ui/pages/` directly to HTTP URLs, wraps them in nested `Layout.lynl` shells, and upgrades normal `<a href="...">` links into smooth Single-Page App (SPA) transitions with zero JavaScript router configuration.
+
+## What You Will Learn
+
+- How file-based routing converts filenames in `ui/pages/` into URLs.
+- How to override or define explicit URLs with `-- @route(...)` and typed path parameters.
+- How nested `Layout.lynl` files and `NotFound.lynl` work.
+- How Lyn Lua's zero-config SPA navigation swaps only the changed `<lyn-slot>`, preserves layout state, prefetches links on hover, and handles accessibility.
+- How to use `navigate(url, opts)` for programmatic redirects and shallow URL filter syncing.
+
 ## File-Based Routing (`ui/pages/`)
 
-Place page components inside `ui/pages/` or annotate any component with `-- @route('/custom/{id}')`:
+By default, `lyn.project` looks for pages in `ui/pages/` (configurable via `"pages"` in `lyn.json`, or disabled with `"pages": false`). Every `.lynl` file inside `ui/pages/` (except `Layout.lynl` and `NotFound.lynl`) automatically becomes a `GET` page route:
 
-- `ui/pages/index.lynl` → `/`
-- `ui/pages/sprints.lynl` → `/sprints`
-- `ui/pages/Layout.lynl` → Persistent application shell wrapping `<main>{children}</main>`
-- `ui/pages/NotFound.lynl` → Custom HTTP `404` page
+| File Path | Component Name | Automatic URL |
+| --- | --- | --- |
+| `ui/pages/index.lynl` | `HomePage` (or `Index`) | `/` |
+| `ui/pages/about.lynl` | `AboutPage` | `/about` |
+| `ui/pages/UserProfile.lynl` | `UserProfile` | `/user-profile` |
+| `ui/pages/blog/index.lynl` | `BlogIndex` | `/blog` |
+| `ui/pages/blog/show.lynl` | `Show(slug)` (required param) | `/blog/show/{slug}` |
+
+Notice that PascalCase or snake_case file names are automatically converted to kebab-case URLs (`UserProfile.lynl` -> `/user-profile`), and required component parameters are appended as `{param}` placeholders if you don't specify an explicit `-- @route`.
+
+## Explicit Routes & Typed Path Parameters (`-- @route`)
+
+Place `-- @route('/custom/path')` directly above any capitalized component function — inside or outside `ui/pages/` — to control its exact URL pattern:
+
+```lua
+-- ui/pages/products/detail.lynl
+-- @route('/products/{id}')
+-- @param id int
+function ProductDetailPage(id)
+  local product = db("products"):find(id)
+  if not product then
+    Page.not_found()
+  end
+
+  Page.title(product.name .. " — Store")
+  return (
+    <article>
+      <h1>{product.name}</h1>
+      <p>${number_format(product.price, 2)}</p>
+      <p><a href="/products">All Products</a></p>
+    </article>
+  )
+end
+```
+
+You can also attach multiple `-- @route(...)` annotations above the same component if two URLs should render the same page, or add `-- @auth` and `-- @permission(...)` to protect the page:
+
+```lua
+-- @route('/settings')
+-- @auth
+-- @permission('workspace.settings')
+function SettingsPage()
+  Page.title("Workspace Settings")
+  return <section><h1>Settings</h1></section>
+end
+```
+
+When an unauthenticated user visits an `-- @auth`-protected page, Lyn Lua redirects them (`302`) to `Auth.login_redirect()` (default `/login`, or custom via `-- @auth(redirect='/signin')`).
+
+## Persistent Layouts (`Layout.lynl`)
+
+A `Layout.lynl` (or `layout.lynl`) file inside `ui/pages/` wraps every page in that folder and its subfolders. It receives a single `children` parameter and renders `{children}` where the page content should appear:
+
+```lua
+-- ui/pages/Layout.lynl
+local Auth = require("lyn.auth.auth")
+
+function Layout(children)
+  local user = Auth.user()
+  local theme = context("theme", "dark")
+  Page.head('<link rel="stylesheet" href="/style.css">')
+
+  return (
+    <div class={"app-shell theme-" .. tostring(theme)}>
+      <header class="topbar">
+        <a href="/" class="brand">SprintFlow</a>
+        <nav>
+          <a href="/">Board</a>
+          <a href="/sprints">Sprints</a>
+          <a href="/team">Team</a>
+        </nav>
+        <div>
+          <button type="button" onClick={function() theme = theme == "dark" and "light" or "dark" end}>
+            Theme: {theme}
+          </button>
+          {user and <span>{user.name}</span> or <a href="/login">Sign In</a>}
+        </div>
+      </header>
+      <main>{children}</main>
+    </div>
+  )
+end
+```
+
+### Nested Subfolder Layouts
+
+If you add `ui/pages/docs/Layout.lynl`, pages under `ui/pages/docs/` are automatically wrapped by **both** the root `ui/pages/Layout.lynl` and `ui/pages/docs/Layout.lynl` (outermost to innermost). When navigating between two pages inside `/docs/*`, Lyn Lua swaps only the innermost `<lyn-slot>` — keeping both the top header and the docs sidebar alive with their client state untouched!
+
+## Custom 404 Page (`NotFound.lynl`)
+
+Create `ui/pages/NotFound.lynl` (or `not_found.lynl`) to customize HTTP `404` responses whenever a URL does not match any route or a component calls `Page.not_found()`:
+
+```lua
+-- ui/pages/NotFound.lynl
+function NotFound()
+  Page.title("Page Not Found")
+  return (
+    <section class="empty-state">
+      <h1>404 — Page Not Found</h1>
+      <p>The page you requested does not exist or was moved.</p>
+      <p><a href="/">Return Home</a></p>
+    </section>
+  )
+end
+```
+
+`NotFound.lynl` is automatically wrapped in your root `Layout.lynl` if one exists, and served with HTTP status `404`.
 
 ## Zero-Config SPA Navigation
 
-With `"navigation": "spa"` in `lyn.json`, internal `<a href="...">` clicks request partial HTML via `X-Lyn-Navigate: 1`, swap the page slot and `<title>`, and preserve shared runtime scripts. Use `navigate(url, { shallow = true })` to sync query-string filters into browser history without refetching HTML.
+In `lyn.json`, `"navigation": "spa"` is enabled by default. Here is what `runtime/nav.js` does automatically for every same-origin `<a href="...">` link:
+
+1. **Hover & touch prefetching**: Hovering over an internal link for `65ms` (or touching it on mobile) prefetches the target page in the background and caches it for `10` seconds. Links pointing to logout paths (`/logout`, `/sign-out`, etc.) or carrying `data-no-prefetch` are never prefetched.
+2. **In-place layout slot swapping**: On click, Lyn Lua sends `GET /target` with header `X-Lyn-Navigate: 1`, finds the deepest shared layout between the current page and the next page, unmounts old islands cleanly, swaps `<lyn-slot>` contents, merges new `<head>` stylesheets/meta tags, updates `document.title` and `<meta name="lyn-permissions">`, and hydrates only the new islands.
+3. **Active link marking**: Automatically sets `aria-current="page"` on links matching the current pathname and query string so you can style active nav links with `nav a[aria-current="page"]`.
+4. **Accessibility & scroll restoration**: Announces the new page title in a visually hidden `aria-live="assertive"` region, moves focus to the new `<h1>`, scrolls to `#hash` targets or top, and restores saved scroll coordinates on browser Back/Forward (`popstate`).
+5. **Safe fallbacks**: External links, `target="_blank"`, `download`, `rel="external"`, `data-reload`, modifier clicks (`Cmd`/`Ctrl`/Shift-click), non-HTML responses, and version-mismatched deploys fall back smoothly to a normal full browser page load.
+
+If you prefer traditional full-page reloads everywhere, set `"navigation": "mpa"` in `lyn.json`.
+
+## Programmatic & Shallow Navigation (`navigate`)
+
+Inside any event handler (or local handler), call `navigate(url, opts)`:
+
+```lua
+-- Normal SPA navigation (pushes history entry, swaps page slot)
+navigate("/sprints/14")
+
+-- Replace current history entry instead of pushing
+navigate("/login", { replace = true })
+
+-- Force a full browser reload (recommended right after login or logout so layouts re-render fresh!)
+navigate("/", { reload = true })
+
+-- Shallow URL update: changes address bar & history WITHOUT fetching HTML from the server!
+navigate("/products?sort=price&q=" .. urlencode(query), {
+  shallow = true,
+  replace = true,
+  title = "Search: " .. query,
+})
+```
+
+On the server side, calling `navigate(url)` falls back to `Page.redirect(url)`.
+
+### Browser Lifecycle Custom Events
+
+You can listen to SPA navigation events from browser scripts if needed:
+- `lyn:navigate` (cancelable via `e.preventDefault()`, detail: `{ url, shallow }`)
+- `lyn:navigated` (detail: `{ url, status, shallow }`)
+- `lyn:popstate` (cancelable for custom shallow history restoration)
+- While a page fetch is in flight, Lyn Lua sets `<html data-lyn-loading="">` so you can render a CSS loading progress bar with `html[data-lyn-loading] .progress-bar { opacity: 1; }`.
+
+## Common Mistakes & Troubleshooting
+
+- **Layout still shows "Sign In" after logging in via RPC**: When you log a user in or out, call `navigate("/", { reload = true })` so the persistent `Layout.lynl` re-renders on the server with the new authenticated session.
+- **Link accidentally prefetches a side-effect URL**: Never use a `GET` link (`<a href="/delete/5">`) for destructive actions! Use a `<button onClick={...}>` RPC instead. For any GET link that should never prefetch, add `data-no-prefetch`.
+- **Two files in `ui/pages/` map to the same route**: Run `./bin/lynlua list` to inspect every discovered route and verify there are no unintended collisions.
+- **Page component is not discovered**: Make sure the main component function in `ui/pages/foo.lynl` starts with a capital letter (`function FooPage()`).
+
+## Try It Yourself
+
+1. Create `ui/pages/docs/Layout.lynl` with a sidebar of links, and two pages `ui/pages/docs/index.lynl` and `ui/pages/docs/api.lynl`.
+2. Add a reactive counter inside `ui/pages/docs/Layout.lynl`, increment it, and click between `/docs` and `/docs/api` — watch the sidebar counter keep its exact value while the page body swaps instantaneously!
+
+## Next Steps
+
+- Share reactive state between your `Layout.lynl` and your pages using [Shared Context](context.md).
+- Explore the exact Lua standard library available in the browser in [Lua in the Browser](browser-stdlib.md).

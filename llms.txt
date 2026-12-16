@@ -67,8 +67,8 @@ end
 
 ## Docs
 
-- [Overview & Architecture](README.md) · [Getting Started](docs/getting-started.md) · [Snippets](docs/snippets.md) · [CLI](docs/cli.md)
-- [Components & State](docs/components.md) · [Pages & SPA Nav](docs/pages.md) · [Shared Context](docs/context.md)
-- [Endpoints & Validation](docs/endpoints.md) · [Database & ORM](docs/database.md) · [Storage & Mail](docs/storage-and-mail.md)
-- [Auth & Middleware](docs/auth-and-middleware.md) · [Live, Queue & Cron](docs/live-queue-schedule.md) · [Microservices & OpenResty](docs/microservices-openresty.md)
-- [HMR, Studio, LSP & Testing](docs/studio-hmr-lsp-testing.md) · [Admin Console & Granular RBAC](docs/admin.md)
+- **Getting Started**: [Documentation Index](docs/README.md) · [Getting Started](docs/getting-started.md) · [Snippets & Cookbook](docs/snippets.md) · [CLI Reference](docs/cli.md)
+- **Frontend & UI**: [Components & State](docs/components.md) · [Pages & SPA Nav](docs/pages.md) · [Shared Context](docs/context.md) · [Lua in the Browser](docs/browser-stdlib.md) · [UI Kit & Scaffolding](docs/ui-components.md)
+- **Backend & Data**: [Endpoints & Validation](docs/endpoints.md) · [Database & ORM](docs/database.md) · [Caching Patterns](docs/cache.md) · [Uploads & Cloud Storage](docs/uploads-and-storage.md) · [Mail & Notifications](docs/mail.md) · [Auth & Middleware](docs/auth-and-middleware.md)
+- **Realtime & Scale**: [Realtime `live()`](docs/live.md) · [Background Job Queue](docs/queue.md) · [Scheduled Tasks](docs/schedule.md) · [Microservices & `--split`](docs/microservices.md) · [OpenResty & Nginx-Lua](docs/openresty.md)
+- **Developer Experience**: [Hot Reloading (HMR)](docs/hot-reloading.md) · [Lyn Studio](docs/studio.md) · [Editors & LSP 3.17](docs/editors.md) · [Testing & Coverage](docs/testing.md) · [Admin Console & Granular RBAC](docs/admin.md)

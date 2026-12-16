@@ -1,0 +1,186 @@
+# Testing, Headless DOM E2E & Line Coverage
+
+Good tests let junior developers refactor confidently without breaking login flows, database queries, or interactive buttons. Lyn Lua ships a complete, fast testing stack with zero third-party Lua test frameworks:
+
+1. **`AppTester` & `TestResponse`** (`lyn.testing.app_tester`, `lyn.testing.test_response`): Stateful in-process HTTP + RPC + cookie-jar + `acting_as()` testing that runs hundreds of requests per second without opening TCP sockets.
+2. **`BrowserSession`** (`lyn.testing.browser_session`): Headless Node.js Fake-DOM E2E runner (`tests/js/fake-browser.js` + `tests/js/fake-dom.js`) that hydrates real compiled `.lynl` HTML + JS islands and clicks buttons, fills inputs, and verifies live DOM updates.
+3. **Exact LuaJIT Bytecode Line Coverage** (`tests/coverage.lua`): Measures every executable line across `lua/lyn/**/*.lua` and enforces >= 98% coverage.
+4. **Browser Runtime JS Test Suite** (`tests/test_browser_js_runtime.mjs`): Verifies the JavaScript browser runtime (`lyn.js`, `nav.js`, `hmr.js`, `live.js`, `call.js`, `context.js`, `lua.js`).
+
+## What You Will Learn
+
+- How to run Lyn Lua's full Lua coverage suite and browser JS runtime suite.
+- How to write fast HTTP, JSON API, RPC, auth, and RBAC tests with `AppTester` and `TestResponse`.
+- How to fake storage, mail, outbound HTTP, and microservice mesh calls in tests.
+- How to run headless DOM hydration tests with `BrowserSession:visit_and_run()`.
+
+## Running the Built-In Test Suites
+
+From the `lyn-lua` repository root:
+
+```bash
+# Run all 9 Lua test suites with exact LuaJIT bytecode line-coverage verification (>= 98%)
+luajit tests/coverage.lua
+
+# Run a single test suite by name
+luajit tests/coverage.lua test_db_and_orm
+
+# Run browser JS runtime tests (Node.js)
+node tests/test_browser_js_runtime.mjs
+```
+
+The 9 built-in Lua suites in `tests/` are:
+- `test_utils_and_config`
+- `test_compiler_and_jsx`
+- `test_runtime_http_routing`
+- `test_db_and_orm`
+- `test_auth_oauth_rbac_validation`
+- `test_storage_mail_queue_schedule_live_mesh`
+- `test_studio_admin_hmr_dev`
+- `test_uikit_lsp_cli_testing`
+- `test_demo_apps`
+
+---
+
+## Testing Pages, JSON Endpoints, RPCs & Auth (`AppTester`)
+
+`AppTester` wraps any `Lyn.App` instance, automatically captures and replays `Set-Cookie` headers across requests (just like a real browser cookie jar!), and attaches the required CSRF/Same-Origin headers for `POST /_lyn/rpc` calls.
+
+```lua
+-- tests/test_my_app.lua
+local Lyn = require("lyn")
+local AppTester = require("lyn.testing.app_tester")
+local Db = require("lyn.db.db")
+local Auth = require("lyn.auth.auth")
+local Permissions = require("lyn.permissions")
+local Mailer = require("lyn.mail.mailer")
+local Storage = require("lyn.storage.storage")
+
+-- 1. Boot your project cleanly with isolated fakes
+local project = Lyn.Project.from_config("my-app/lyn.json")
+local app = Lyn.App.new(project)
+Db.connect("sqlite::memory:")
+-- run migrations / seed test user...
+Mailer.fake()
+Storage.fake("local")
+
+local t = AppTester.new(app)
+
+-- 2. Test SSR HTML pages
+t:get("/")
+  :assert_ok()
+  :assert_see("Welcome")
+  :assert_dont_see("password_hash")
+
+-- 3. Test unauthenticated access is blocked on protected routes
+t:get("/settings")
+  :assert_redirect("/login")
+
+t:post("/api/tasks", { title = "Blocked" })
+  :assert_status(401)
+
+-- 4. Sign in as a real user via acting_as() (establishes a signed HttpOnly session cookie!)
+local ada = { id = 1, name = "Ada Lovelace", email = "ada@example.com", role = "admin" }
+t:acting_as(ada)
+
+-- 5. Test JSON API validation error (HTTP 422)
+local bad = t:post("/api/tasks", { title = "" })
+  :assert_status(422)
+local err_body = bad:json()
+assert(err_body.errors and err_body.errors.title)
+
+-- 6. Test valid JSON API creation (HTTP 201)
+local created = t:post("/api/tasks", { title = "Ship tests", priority = "high" })
+  :assert_status(201)
+  :assert_json({ ok = true })
+
+-- 7. Test Server RPC call directly (`POST /_lyn/rpc` with X-Lyn-Rpc, Origin, Sec-Fetch-Site)
+local rpc_res = t:rpc("ui.pages.notes.save_note", { "hello luajit" })
+  :assert_ok()
+local data = rpc_res:json()
+assert(data.ok == true and data.result.saved == "HELLO LUAJIT")
+
+-- 8. Clean up cookies & fakes between tests
+t:clear_cookies()
+Mailer.reset()
+Storage.reset()
+Permissions.reset()
+```
+
+### Complete `AppTester` & `TestResponse` API
+
+| Method | Description |
+| --- | --- |
+| `AppTester.new(app)` | Creates a stateful tester with an empty cookie jar and `Host: localhost:8000`. |
+| `t:get(uri, headers)` | Sends `GET` request and returns `TestResponse`. |
+| `t:post(uri, body, headers)` | Sends `POST` (auto-encodes Lua tables as `application/json`). |
+| `t:delete(uri, body, headers)` | Sends `DELETE` request. |
+| `t:request(method, uri, opts)` | Sends any HTTP method with `{ headers, body, ip, raw_peer }`. |
+| `t:rpc(fn_name, args, headers)` | Sends `POST /_lyn/rpc` with `X-Lyn-Rpc: 1`, `Origin`, and `Sec-Fetch-Site: same-origin`. |
+| `t:acting_as(user)` | Logs in `user` via `Auth.login(user)` and stores the real signed session cookie in the jar. |
+| `t:clear_cookies()` | Clears stored cookies (returns to guest state). |
+| `res:assert_ok()` / `assert_status(code)` | Verifies exact HTTP status code (chainable). |
+| `res:assert_redirect(location)` | Verifies `3xx` status and optional exact `Location` header. |
+| `res:assert_header(name, expected)` | Verifies response header presence and optional value. |
+| `res:assert_see(needle)` / `assert_dont_see(needle)` | Asserts plain substring presence/absence in response body. |
+| `res:json()` / `res:assert_json(subset)` | Decodes JSON body and verifies key/value subset matches. |
+
+---
+
+## Faking External Services in Tests
+
+Every I/O subsystem in Lyn Lua includes a built-in test double so your tests stay 100% deterministic and offline:
+
+| Subsystem | Test Fake / Hook | Reset Call |
+| --- | --- | --- |
+| **Database** | `Db.connect("sqlite::memory:")` | `Db.reset()` |
+| **Storage** | `Storage.fake("local")` + `UploadedFile.fake(name, bytes, mime)` | `Storage.reset()` |
+| **Mailer** | `Mailer.fake()` + `Mailer.assert_sent(fn)` | `Mailer.reset()` |
+| **Outbound HTTP** | `Outbound.use_sender(function(method, url, headers, body) ... end)` | `Outbound.reset()` |
+| **OAuth 2.0** | `OAuth.use_http_sender(fn)` | `OAuth.reset()` |
+| **RateLimiter** | `RateLimiter.use_clock(function() return fake_now end)` | `RateLimiter.reset()` |
+| **Microservice Mesh** | `Mesh.use_transport(fn)` | `Mesh.reset()` |
+| **Remote UI Registry** | `RemoteRegistry.use_fetcher(fn)` | `RemoteRegistry.clear_cache()` |
+
+---
+
+## Headless Browser DOM Hydration Tests (`BrowserSession`)
+
+Sometimes you want to verify that a compiled `.lynl` component actually hydrates in JavaScript, updates the DOM when you click a button, and keeps Lua semantics (1-based lists, derived locals, conditionals). `BrowserSession` (`lyn.testing.browser_session`) renders a page from your real `App` and runs JavaScript assertions against it using Node.js and `tests/js/fake-browser.js`:
+
+```lua
+local Lyn = require("lyn")
+local BrowserSession = require("lyn.testing.browser_session")
+
+local project = Lyn.Project.from_config("examples/site/lyn.json")
+local app = Lyn.App.new(project)
+local browser = BrowserSession.new(app)
+
+local ok, result = browser:visit_and_run("/products", [[
+  const btn = document.querySelector('button');
+  assert.ok(btn, 'Expected Add to Cart button');
+  btn.click();
+  await settle();
+  assert.ok(document.body.textContent.includes('Cart (1)'), 'Cart badge should update to 1');
+]])
+
+assert(ok, "Browser E2E failed: " .. tostring(result))
+```
+
+## How `tests/coverage.lua` Measures Exact Line Coverage
+
+Unlike rough regex tools, `tests/coverage.lua` disables JIT (`jit.off()`), attaches `debug.sethook(line_hook, "l")` **before** loading any `lyn.*` module, and walks LuaJIT's compiled bytecode prototypes via `jit.util.funcinfo()` to enumerate every executable line in `lua/lyn/**/*.lua`. That means comments, blank lines, and dead syntax are excluded automatically, giving you an exact, honest line-coverage percentage!
+
+## Common Mistakes & Troubleshooting
+
+- **State leaks between two test cases**: Because Lua modules (`Auth`, `Session`, `Db`, `Permissions`, `Live`, `Queue`, `Context`, `Admin`) hold module-level state, always call their `.reset()` helpers in your test teardown or setup block.
+- **Forgetting `Auth.clear_cache()` after changing a user row in SQLite during a test**: `App:handle` calls `Auth.clear_cache()` automatically on every HTTP request, but if you call `Auth.user()` directly in a unit test after mutating the DB, call `Auth.clear_cache()` first.
+- **`BrowserSession` fails with `node: command not found`**: `BrowserSession` and `tests/test_browser_js_runtime.mjs` are the only parts of Lyn Lua that require Node.js (pure Lua tests via `AppTester` and `luajit tests/coverage.lua` require only LuaJIT).
+
+## Try It Yourself
+
+Run `luajit tests/coverage.lua test_demo_apps` to watch `AppTester` boot and verify all 7 showcase applications (`kanban`, `roster`, `coop`, `forum`, `site`, `board`, `app.lynl`), then write a small test file verifying your own starter app's `/notes` RPC!
+
+## Next Steps
+
+- Build a production-ready Application Admin Console with Granular RBAC Permission Objects in [Admin Console (`/_lyn/admin`) & Granular RBAC](admin.md).

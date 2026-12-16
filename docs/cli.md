@@ -1,19 +1,244 @@
-# CLI Commands & Scaffolding (`lynlua`)
+# CLI Reference (`lynlua`)
 
-Lyn Lua ships a complete zero-dependency CLI at `bin/lynlua`:
+Lyn Lua ships a complete, zero-dependency command-line interface at `bin/lynlua` (`lua/lyn/cli/application.lua`) covering project scaffolding, static checking, compilation, development serving, code generation, UI Kit management, database migrations, background job workers, cron schedules, microservice planning, and the LSP 3.17 server.
 
-| Command | Description |
-| --- | --- |
-| `lynlua new <dir> [--minimal\|--api\|--saas]` | Scaffold a new Lyn Lua project |
-| `lynlua serve [dir] [--host=127.0.0.1] [--port=8000] [--no-hot] [--split]` | Start the non-blocking HTTP + SSE HMR dev server, Studio, and Admin Console |
-| `lynlua check [dir]` | Run static JSX, Lua, and route diagnostics across all `.lynl` files |
-| `lynlua list [dir]` | List discovered pages, JSON endpoints, components, and server RPCs |
-| `lynlua compile <file.lynl>` | Inspect compiled Lua SSR + tree-shaken JavaScript output |
-| `lynlua build [dir]` / `cache [dir]` / `clear [dir]` | Compile or clean `.lyn/cache` |
-| `lynlua make <Name>` / `make:model` / `make:crud` / `make:migration` | Code generators for components, models, CRUD pages, and migrations |
-| `lynlua ui:list` / `ui:add` / `ui:export` / `ui:install` | Manage built-in & shareable `.lyn-ui.json` UI Kit components |
-| `lynlua migrate` / `migrate:status` / `migrate:rollback` | Execute, inspect, or roll back SQLite migrations |
-| `lynlua queue:work` / `queue:status` / `queue:failed` / `queue:retry` | Process or inspect durable background jobs |
-| `lynlua schedule:list` / `schedule:run` / `schedule:work` | Inspect or execute 5-field cron schedules |
-| `lynlua split:plan` / `service:keygen` | Inspect `--split` microservice topology and generate HMAC signing keys |
-| `lynlua lsp` | Start the built-in LSP 3.17 JSON-RPC 2.0 language server over stdio |
+## What You Will Learn
+
+- How `lynlua` resolves your project directory and `lyn.json`.
+- Every CLI subcommand, its flags, and its expected terminal output.
+- How to use the CLI in local development, CI pipelines, and production deploys.
+
+## How Project Resolution Works
+
+Most project commands accept either a positional directory argument (`./bin/lynlua check examples/kanban`) or a `--dir=/path/to/app` flag. If you omit both, `lynlua` uses your current working directory. If `<dir>/lyn.json` exists, it loads `Project.from_config(...)`; otherwise it falls back to `Project.new(dir)`.
+
+Boolean flags (`--no-hot`, `--force`, `--virtual`, `--auth`, `--minimal`, `--api`, `--saas`, `--all`, `--once`) take no value. Key-value flags accept either `--port=8000` or `--port 8000`.
+
+## Quick Reference Table
+
+| Command | Category | Purpose |
+| --- | --- | --- |
+| `lynlua version` / `--version` | General | Print Lyn Lua and LuaJIT version |
+| `lynlua help` / `--help` / `-h` | General | Show command summary |
+| `lynlua new <dir>` | Scaffolding | Create a new app (`--minimal`, `--api`, `--saas`) |
+| `lynlua serve [dir]` | Dev Server | Start non-blocking HTTP + SSE HMR server, Studio, and Admin |
+| `lynlua check [dir]` | Diagnostics | Static-check all `.lynl` files (syntax, JSX, Lua) |
+| `lynlua list [dir]` | Introspection | List all pages, HTTP endpoints, and RPC functions |
+| `lynlua compile <file.lynl>` | Compiler | Compile one `.lynl` file and print generated Lua + sizes |
+| `lynlua build [dir]` / `cache [dir]` | Build | Compile all `.lynl` files and populate cache |
+| `lynlua clear [dir]` | Build | Delete the project's cache directory |
+| `lynlua make <Name>` | Generators | Generate a component under `ui/components/<Name>.lynl` |
+| `lynlua make:model <Name>` | Generators | Generate an ActiveRecord model under `app/models/<name>.lua` |
+| `lynlua make:crud <ModelOrTable>` | Generators | Generate a full CRUD page under `ui/pages/<Name>Page.lynl` |
+| `lynlua make:migration <name>` | Generators | Generate a timestamped migration in `database/migrations/` |
+| `lynlua ui:list` | UI Kit | List built-in UI Kit components and install status |
+| `lynlua ui:add <Name>` | UI Kit | Copy a built-in UI Kit component into `ui/components/` |
+| `lynlua ui:export <file.lynl>` | UI Kit | Export a component as a shareable `lyn-ui/v1` JSON bundle |
+| `lynlua ui:install <bundle.json>` | UI Kit | Install a `lyn-ui/v1` JSON component bundle |
+| `lynlua migrate` | Database | Run all pending `.lua` and `.sql` migrations |
+| `lynlua migrate:status` | Database | Show applied vs pending migrations and batch numbers |
+| `lynlua migrate:rollback` | Database | Roll back the latest migration batch |
+| `lynlua queue:work` | Queue | Process pending background jobs from SQLite |
+| `lynlua queue:status` | Queue | Print JSON queue counts (`pending`, `reserved`, `delayed`, `failed`) |
+| `lynlua queue:failed` | Queue | Print JSON list of dead-letter failed jobs |
+| `lynlua queue:retry <id>` / `--all` | Queue | Re-enqueue one failed job or all failed jobs |
+| `lynlua schedule:list` | Schedule | List registered cron tasks and expressions |
+| `lynlua schedule:run` / `schedule:work` | Schedule | Execute all cron tasks due at the current minute |
+| `lynlua split:plan [dir]` | Microservices | Inspect `-- @service` groupings for `--split` deployment |
+| `lynlua service:keygen` | Microservices | Generate a 64-hex-character `LYN_SERVICE_SECRET` |
+| `lynlua hmr [dir]` | Dev Tools | Print the current HMR source and CSS fingerprint JSON |
+| `lynlua lsp` | Editor | Start the JSON-RPC 2.0 LSP 3.17 language server on stdio |
+
+---
+
+## Detailed Command Walkthroughs
+
+### Project Creation & Serving
+
+#### `lynlua new <dir> [--minimal|--api|--saas]`
+
+Creates a new project folder with `lyn.json`, `bootstrap.lua`, `public/style.css`, and starter files for the chosen preset.
+
+```bash
+./bin/lynlua new billing-app --saas
+```
+
+```text
+Created Lyn Lua app (saas) at /Users/student/billing-app
+```
+
+#### `lynlua serve [dir] [--host=127.0.0.1] [--port=8000] [--no-hot] [--split] [--service=name]`
+
+Starts the native LuaJIT FFI non-blocking HTTP/1.1 + SSE server (`lyn.http.dev_server`).
+
+- Default mode enables `app:hot()`, which activates SSE HMR (`/_lyn/hmr`), Lyn Studio (`/_lyn/studio`), and Admin Console (`/_lyn/admin`).
+- `--no-hot`: disables hot reload, Studio, and dev error overlay (useful when testing production behavior).
+- `--service=<name>`: calls `Mesh.identify(name)` so this instance runs as an isolated microservice node.
+
+```bash
+./bin/lynlua serve examples/kanban --host=127.0.0.1 --port=8000
+```
+
+```text
+Lyn Lua dev server listening on http://127.0.0.1:8000 (Studio: /_lyn/studio, Admin: /_lyn/admin)
+```
+
+### Static Checking, Introspection & Building
+
+#### `lynlua check [dir]`
+
+Compiles every `.lynl` file in the project and reports any JSX, annotation, or Lua compilation problems. Exits with code `0` on success and `1` on errors (ideal for CI checks).
+
+```bash
+./bin/lynlua check examples/kanban
+```
+
+```text
+OK — 0 problems across 11 file(s)
+```
+
+#### `lynlua list [dir]`
+
+Lists every discovered page route, JSON/multipart HTTP endpoint, and browser-callable RPC function:
+
+```bash
+./bin/lynlua list examples/kanban
+```
+
+```text
+Pages (7):
+  GET  /          -> ui.pages.index.BoardPage
+  GET  /insights  -> ui.pages.insights.InsightsPage
+  GET  /jobs      -> ui.pages.jobs.JobsPage
+  GET  /login     -> ui.pages.login.LoginPage
+  GET  /sprints   -> ui.pages.sprints.SprintsPage
+  GET  /team      -> ui.pages.team.TeamPage
+Endpoints (3):
+  GET  /api/board                    -> ui.api.endpoints.api_board
+  GET  /api/tasks                    -> ui.api.endpoints.api_list_tasks
+  POST  /api/tasks/{id}/attachments  -> ui.api.endpoints.api_upload_attachment
+RPC Functions (6):
+  RPC  ui.actions.kanban_actions.add_task_comment
+  RPC  ui.actions.kanban_actions.create_task
+  ...
+```
+
+#### `lynlua compile <file.lynl>`
+
+Compiles a single `.lynl` file and prints both byte sizes (Lua SSR output and browser JS output) followed by the generated Lua code. Great for learning how the compiler works or debugging a component!
+
+```bash
+./bin/lynlua compile examples/app.lynl
+```
+
+```text
+-- Lua output (5412 bytes), JS output (2190 bytes)
+-- Generated by Lyn Lua Compiler ...
+```
+
+#### `lynlua build [dir]`, `lynlua cache [dir]`, `lynlua clear [dir]`
+
+`build` and `cache` compile every `.lynl` file and write cached Lua files into `<cacheDir>/compiled/`. `clear` removes the cache directory completely so the next boot starts from a clean slate.
+
+```bash
+./bin/lynlua build examples/kanban
+# Built 11 file(s) in 14.3 ms
+
+./bin/lynlua clear examples/kanban
+# Cleared cache at /path/to/examples/kanban/.lyn-cache
+```
+
+### Code Generators (`make*`)
+
+- `lynlua make <Name> [--force]`: creates `ui/components/<PascalName>.lynl`.
+- `lynlua make:model <Name> [--force]`: creates `app/models/<snake_name>.lua` with `Model.define(...)`.
+- `lynlua make:migration <name>`: creates `database/migrations/<YYYYMMDD_HHMMSS>_<name>.lua`.
+- `lynlua make:crud <ModelOrTable> [--fields=name:string,price:float] [--auth] [--force]`: introspects existing SQLite columns (or parses `--fields`) and writes a ready-to-run CRUD page in `ui/pages/<PascalName>Page.lynl`.
+
+```bash
+./bin/lynlua make TaskBadge --dir=my-app
+# Created /path/to/my-app/ui/components/TaskBadge.lynl
+
+./bin/lynlua make:model Product --dir=my-app
+# Created /path/to/my-app/app/models/product.lua
+
+./bin/lynlua make:crud Product --dir=my-app --fields=name:string,price:float --auth
+# Created CRUD page /path/to/my-app/ui/pages/ProductPage.lynl (/product)
+```
+
+### UI Kit Commands (`ui:*`)
+
+```bash
+./bin/lynlua ui:list --dir=my-app
+#   DataTable      v1.0.0             — Sortable, searchable data table component with reactive filtering.
+#   Pagination     v1.0.0             — Accessible pagination bar with prev/next controls and page counters.
+#   VirtualList    v1.0.0             — Windowed virtual scrolling list for 10,000+ records with minimal DOM nodes.
+#   CrudPanel      v1.0.0             — Turnkey CRUD container with filter bar and responsive table.
+
+./bin/lynlua ui:add DataTable --dir=my-app
+# Installed DataTable -> /path/to/my-app/ui/components/DataTable.lynl
+
+./bin/lynlua ui:export ui/components/DataTable.lynl --dir=my-app --author="Ada" > DataTable.lyn-ui.json
+./bin/lynlua ui:install DataTable.lyn-ui.json --dir=other-app --force
+```
+
+### Database Migration Commands (`migrate*`)
+
+All migration commands call `project:boot()` first so your SQLite connection from `bootstrap.lua` is ready. Pass `--migrations=/custom/path` to override `database/migrations`.
+
+```bash
+./bin/lynlua migrate --dir=my-app
+# Migrated 1 file(s)
+
+./bin/lynlua migrate:status --dir=my-app
+#   [ran] 001_init.lua (batch 1)
+
+./bin/lynlua migrate:rollback --dir=my-app
+# Rolled back 1 file(s)
+```
+
+### Queue & Schedule Commands (`queue:*`, `schedule:*`)
+
+```bash
+./bin/lynlua queue:status --dir=examples/kanban
+./bin/lynlua queue:work --dir=examples/kanban --queue=default --max=50
+./bin/lynlua queue:failed --dir=examples/kanban
+./bin/lynlua queue:retry 4 --dir=examples/kanban
+./bin/lynlua queue:retry --all --dir=examples/kanban
+
+./bin/lynlua schedule:list --dir=my-app
+./bin/lynlua schedule:run --dir=my-app
+```
+
+### Microservices, HMR & LSP Commands
+
+```bash
+./bin/lynlua split:plan my-app
+# Microservice split plan (2 service(s)):
+#   billing: ui.api.billing.charge_card, ui.api.billing.refund_order
+#   email: ui.api.mail.send_receipt
+
+./bin/lynlua service:keygen
+# 9f4c2a... (64-character random hex secret for LYN_SERVICE_SECRET)
+
+./bin/lynlua hmr examples/kanban
+# {"code":"a1b2c3d4e5f67890","css":"1122334455667788"}
+
+./bin/lynlua lsp
+# Speaks LSP 3.17 JSON-RPC 2.0 over stdin/stdout
+```
+
+## Common Mistakes & Troubleshooting
+
+- **Running `make` or `migrate` from outside your app without `--dir`**: Commands like `make`, `migrate`, `queue:work`, and `ui:add` operate on the current working directory unless you pass `--dir=path/to/app`. (Note that `build`, `serve`, `check`, `list`, `cache`, `clear`, `split:plan`, and `hmr` also accept the directory as their first positional argument.)
+- **`File already exists` on `make` or `ui:add`**: Generators refuse to overwrite existing files by default. Pass `--force` only when you want to replace the file.
+- **`Database connection 'default' is not configured` during `migrate`**: Make sure `bootstrap.lua` calls `Db.connect("sqlite:...", { wal = true })` and that `lyn.json` points `"bootstrap": "bootstrap.lua"` to it.
+
+## Try It Yourself
+
+Run `./bin/lynlua check examples/kanban`, `./bin/lynlua list examples/kanban`, and `./bin/lynlua compile examples/app.lynl` to see static checking, route introspection, and compiled Lua+JS byte sizes on real projects.
+
+## Next Steps
+
+- Learn the full component and reactivity model in [Components, State & RPC](components.md).
+- Set up editor autocomplete and diagnostics with `./bin/lynlua lsp` in [Editor Support & LSP Server](editors.md).

@@ -1,19 +1,340 @@
-# Components, State, `call()` & Drag-and-Drop
+# Components, State & Server RPC
 
-In Lyn Lua (`.lynl`), every capitalized function is a UI component and every lowercase function is a server function or helper.
+Components are the building blocks of every Lyn Lua user interface. In this guide you will learn the exact naming convention that separates UI components from server RPCs, how reactive `local` state and derived values work, how to call server functions without `async`/`await`, how to handle async HTTP calls and upload progress with `call()`, how to build HTML5 Drag-and-Drop, and how to control document `<head>` metadata and CSS stacking layers.
 
-## Static vs. Interactive Components
+## What You Will Learn
 
-- Components with no mutable state or event handlers ship **0 bytes of JavaScript** — pure server-rendered HTML only.
-- Interactive components compile Lua handlers, derived locals, and `table_map` / `table_filter` / `table_merge` expressions into minimal ES2020 JavaScript with SourceMap v3 VLQ mappings.
+- Capitalized component functions vs lowercase server functions.
+- Reactive `local` state, `state()`, derived locals, and local handlers (`local function` and `=>`).
+- Automatic Server RPC compilation (`POST /_lyn/rpc`) with CSRF and Same-Origin protection.
+- Reactive `call()` destructuring (`data, status, err, loading, run, progress`) for HTTP fetches and file uploads.
+- HTML5 Drag-and-Drop, `Page.*`, `z_index()`, and raw HTML (`<div html={...} />`).
+- Exactly what code and data reach the browser — and how to keep secrets server-only.
 
-## Reactive State & `call()`
+## Mental Model: Static vs Interactive Islands
 
-- Top-level `local` variables mutated in event handlers become reactive island state automatically.
-- `call(target, opts)` tracks external HTTP fetches and multipart file uploads with loading, error, status, manual trigger, and live 0–100% progress.
-- `Page.title(...)`, `Page.head(...)`, `Page.status(...)`, `Page.redirect(...)`, and `Page.not_found()` synchronize SSR metadata and reactive browser updates.
-- `z_index(layer)` manages semantic stacking layers (`base`, `sticky`, `dropdown`, `overlay`, `drawer`, `modal`, `popover`, `toast`, `tooltip`).
+When a browser loads a Lyn Lua page, the server executes every component function in LuaJIT to generate the full HTML immediately. Then Lyn Lua inspects each component:
+
+- **Static component** (no mutated local state, no `state()`, `context()`, `live()`, `call()`, and no `onClick`/`onInput`/etc. handlers): ships **0 bytes of JavaScript**. It is pure HTML.
+- **Interactive island** (mutates a top-level `local`, uses `state()`/`context()`/`live()`/`call()`, or attaches a JSX event handler): wraps the rendered HTML in a lightweight island marker and ships only the minimal, tree-shaken JavaScript needed for that island's handlers and dynamic DOM updates.
+
+## Rule 1: Capitalization Decides the Role
+
+In `.lynl` files, the first letter of a top-level `function` name tells the compiler what it is:
+
+| Function Name | Kind | Example | How It Is Called |
+| --- | --- | --- | --- |
+| Starts with **Uppercase** (`A-Z`) | **UI Component** | `function TaskCard(task)` | `<TaskCard task={item} />` or mapped to a page route |
+| Starts with **lowercase** (`a-z` or `_`) | **Server Function** | `function create_task(title)` | Direct Lua call on server, or automatic RPC from browser handlers |
+
+### Composing Components & Passing Props
+
+Components can live in the same `.lynl` file or in separate files under `ui/components/` — `lyn.project` pre-scans declarations across the project so cross-file components and server functions resolve automatically:
+
+```lua
+-- ui/components/Pill.lynl
+function Pill(text, tone)
+  tone = tone or "neutral"
+  return <span class={"pill pill-" .. tostring(tone)}>{text}</span>
+end
+```
+
+```lua
+-- ui/components/TaskCard.lynl
+function TaskCard(task, onDone)
+  return (
+    <article class="card">
+      <h3>{task.title}</h3>
+      <Pill text={task.priority} tone={task.priority == "high" and "danger" or "info"} />
+      {onDone and <button type="button" onClick={function() onDone(task.id) end}>Complete</button> or nil}
+    </article>
+  )
+end
+```
+
+## Rule 2: JSX Syntax in `.lynl`
+
+JSX in Lyn Lua feels familiar if you have seen HTML or React, with Lua expressions inside `{...}`:
+
+- **Parentheses for multi-line JSX**: wrap multi-line JSX expressions in parentheses: `return (<section>...</section>)`.
+- **HTML escaping by default**: `{userInput}` automatically escapes `<`, `>`, `&`, `"`, and `'` to prevent Cross-Site Scripting (XSS).
+- **Trusted raw HTML**: only when you explicitly have sanitized or trusted HTML (for example rendered Markdown), use `<div html={trustedHtml} />` or `RawHtml.new(str)`. Never pass untrusted user input into `html={...}`.
+- **Conditional rendering**: Lua has no `?:` ternary operator; use Lua's `cond and <Tag /> or nil` (or `or ""`):
+
+```lua
+{isOpen and <p>Panel is open</p> or nil}
+{#items == 0 and <p>No items yet.</p> or <p>{#items} items found.</p>}
+```
+
+- **Lists and `key={...}`**: use `table_map(list, function(item, i) ... end)` and always pass a unique `key={item.id}` on each returned root element so the DOM updater diffs items cleanly:
+
+```lua
+<ul>
+  {table_map(tasks, function(t)
+    return <li key={t.id}>{t.title}</li>
+  end)}
+</ul>
+```
+
+- **Boolean attributes**: `disabled={count <= 0}` omits the attribute when `false`/`nil` and sets it when `true`.
+- **Event handlers**: always camelCase (`onClick`, `onInput`, `onChange`, `onSubmit`, `onKeyDown`, `onScroll`, `onDragStart`, `onDragOver`, `onDrop`, `onDragEnd`).
+
+## Rule 3: Reactive State & Derived Values
+
+Lyn Lua gives you two equivalent ways to declare reactive state at the top level of a component:
+
+1. **Implicit reactive `local` (recommended)**: declare a normal `local x = initialValue` at the top level of your component. If any JSX event handler or local handler assigns to `x` (`x = ...`), the analyzer (`lyn.compiler.analyzer`) automatically promotes `x` into reactive island state!
+2. **Explicit `state(init)` (or `use_state(init)`)**: useful when you want a variable to be reactive state even if it is only mutated indirectly or you prefer explicit state markers:
+
+```lua
+function TimerCard()
+  local label = state("Ready")
+  local seconds = 0
+
+  return (
+    <div>
+      <p>{label}: {seconds}s</p>
+      <button type="button" onClick={function() seconds = seconds + 1; label = "Running" end}>+1s</button>
+    </div>
+  )
+end
+```
+
+### Derived Locals
+
+Any top-level `local` whose right-hand side reads a reactive state variable (or another derived local) automatically becomes a **derived value**. Whenever the state changes in the browser, Lyn Lua recomputes derived values automatically before updating the DOM:
+
+```lua
+function CartSummary()
+  local price = 25
+  local qty = 1
+
+  -- Derived values: automatically recomputed whenever price or qty changes!
+  local subtotal = price * qty
+  local tax = subtotal * 0.08
+  local total = subtotal + tax
+
+  return (
+    <section>
+      <p>Quantity: <strong>{qty}</strong></p>
+      <button type="button" onClick={function() qty = math.max(1, qty - 1) end}>-</button>
+      <button type="button" onClick={function() qty = qty + 1 end}>+</button>
+      <p>Subtotal: ${number_format(subtotal, 2)} · Tax: ${number_format(tax, 2)} · Total: <strong>${number_format(total, 2)}</strong></p>
+    </section>
+  )
+end
+```
+
+### Local Handlers
+
+You can organize complex event logic using top-level `local function name(...) ... end` declarations (or compact arrow syntax `local inc = () => count = count + 1`). Local handlers are compiled into the component's browser JS and can mutate reactive state and call server RPCs cleanly.
+
+### Important Rule: Top-Level Declarations Only
+
+`state()`, `context()`, `live()`, and `call()` **must** be declared at the top level of a component function — never inside `if`, `for`, or `while` blocks. The compiler raises a `CompileError` if you nest them. Also, reactive variable names cannot collide with a component parameter name.
+
+## Rule 4: Direct Server RPCs (Zero `async`/`await`)
+
+Any lowercase function defined in a `.lynl` file runs **only on the server**. When you call that function from inside a browser event handler (or local handler), Lyn Lua:
+
+1. Registers the function in `ServerRegistry` as an exposed RPC (`POST /_lyn/rpc`).
+2. Compiles your browser handler into an `async` JS function and rewrites the call into `await __lyn.callServer("module.fn_name", [...])`.
+3. Automatically attaches CSRF / Same-Origin headers (`X-Lyn-Rpc: 1`, `Origin`, `Sec-Fetch-Site`) and enforces any `-- @auth`, `-- @permission`, `-- @rate_limit`, or `-- @middleware` annotations on the server function.
+
+```lua
+-- ui/pages/todos.lynl
+
+-- Runs ONLY on the LuaJIT server. SQLite queries and secrets stay safe here.
+-- @rate_limit(30, 60)
+function add_todo(title)
+  local v = validate({ title = trim(tostring(title or "")) }, { title = "required|string|min:2|max:120" })
+  local id = db("todos"):insert_get_id({ title = v.title, done = 0 })
+  return db("todos"):find(id)
+end
+
+function TodosPage()
+  local todos = db("todos"):order_by("id", "desc"):get()
+  local draft = ""
+  local errorMsg = ""
+
+  local function createTodo(e)
+    e.preventDefault()
+    if trim(draft) == "" then return end
+    local created = add_todo(draft)
+    todos = table_merge({ created }, todos)
+    draft = ""
+    errorMsg = ""
+  end
+
+  return (
+    <main>
+      <h1>Todos ({#todos})</h1>
+      <form onSubmit={createTodo}>
+        <input value={draft} placeholder="What needs doing?" onInput={function(e) draft = e.target.value end} />
+        <button type="submit">Add</button>
+      </form>
+      <ul>
+        {table_map(todos, function(item)
+          return <li key={item.id}>{item.title}</li>
+        end)}
+      </ul>
+    </main>
+  )
+end
+```
+
+### Server RPC Limits & Error Masking
+
+`lyn.runtime.server_registry` enforces:
+- Maximum RPC request body size: `1 MiB` by default (`ServerRegistry.configure({ max_body_bytes = ... })`).
+- Batch RPC support up to `100` calls per request.
+- Error masking in production: `RpcError.raise("Not found", 404)` and `ValidationError` messages are sent cleanly to the browser, while unexpected internal Lua errors return a generic `"Internal server error"` unless debug mode is explicitly enabled in non-production.
+
+## Rule 5: Async Fetches & Upload Progress with `call()`
+
+When you want reactive loading spinners, error messages, automatic request cancellation (`AbortController` latest-wins race protection), or upload progress percentages (`0` to `100`) for HTTP endpoints or server functions, use `call(target, opts)`.
+
+`call()` destructures between **1 and 6** local variables in a fixed slot order (use `_` to skip any slot you do not need):
+
+| Slot # | Variable | Initial Value | Updates To |
+| --- | --- | --- | --- |
+| 1 | `data` | `nil` | Parsed JSON response or text |
+| 2 | `status` | `"idle"` | `"loading"`, `"success"`, or `"error"` |
+| 3 | `err` | `nil` | Error message string when request fails |
+| 4 | `loading` | `false` | `true` while request is in flight |
+| 5 | `run` | Runner function | Call `run(...)` from handlers to trigger or re-run |
+| 6 | `progress` | `0` | `0` to `100` upload progress (switches to `XMLHttpRequest` automatically when slot 6 is bound!) |
+
+```lua
+function FileUploadCard(taskId)
+  local data, status, err, loading, upload, progress = call("/api/tasks/" .. tostring(taskId) .. "/attachments", {
+    method = "POST",
+    lazy = true,
+  })
+
+  local function handleFileChange(e)
+    local file = e.target.files and e.target.files[1]
+    if file then
+      upload(file)
+    end
+  end
+
+  return (
+    <div class="upload-box">
+      <input type="file" onChange={handleFileChange} />
+      {loading and <p>Uploading: <strong>{progress}%</strong></p> or nil}
+      {err and <p class="error">{err}</p> or nil}
+      {status == "success" and data and <p>Saved: {data.attachment.filename}</p> or nil}
+    </div>
+  )
+end
+```
+
+Supported `call()` options: `method` (default `"GET"`), `headers`, `body`, `credentials`, and `lazy = true` (wait for `run()` instead of running automatically on mount). When a `Blob` or `File` is passed to `upload(file)`, `runtime/call.js` automatically wraps it in `FormData` under the field name `file`!
 
 ## HTML5 Drag-and-Drop
 
-Attach camelCase `draggable="true"`, `onDragStart`, `onDragOver`, and `onDrop` handlers directly in `.lynl` JSX — calling backend RPCs directly inside `onDrop` without `async`/`await`.
+Lyn Lua compiles `onDragStart`, `onDragOver`, `onDrop`, and `onDragEnd` directly to browser DOM listeners with full access to `e.preventDefault()` and `e.dataTransfer`:
+
+```lua
+-- From examples/kanban/ui/pages/index.lynl:
+-- On draggable card:
+<article
+  key={t.id}
+  draggable="true"
+  onDragStart={function(e)
+    dragId = t.id
+    if e.dataTransfer then
+      e.dataTransfer.effectAllowed = "move"
+      e.dataTransfer.setData("text/plain", tostring(t.id))
+    end
+  end}
+  onDragEnd={function() dragId = nil; dropCol = nil end}
+>
+  {t.title}
+</article>
+
+-- On drop column:
+<div
+  onDragOver={function(e)
+    e.preventDefault()
+    if e.dataTransfer then e.dataTransfer.dropEffect = "move" end
+    if dropCol ~= col.key then dropCol = col.key end
+  end}
+  onDrop={function(e)
+    e.preventDefault()
+    local rawId = dragId or (e.dataTransfer and tonumber(e.dataTransfer.getData("text/plain")))
+    dragId = nil
+    dropCol = nil
+    if rawId then moveTo(rawId, col.key) end
+  end}
+>
+```
+
+## Controlling Document Head & Responses (`Page.*`)
+
+The global `Page` object (`lyn.runtime.page`) lets any component set page-level metadata during SSR — and when `Page.title(...)`, `Page.head(...)`, or `Page.redirect(...)` references reactive state, Lyn Lua also updates it reactively in the browser!
+
+| Method | Purpose |
+| --- | --- |
+| `Page.title("My Page")` | Sets `<title>My Page</title>` (reactive if argument depends on state) |
+| `Page.meta("description", "...")` | Emits an escaped `<meta name="..." content="...">` tag in `<head>` |
+| `Page.head('<link rel="stylesheet" href="/app.css">')` | Appends raw HTML into `<head>` |
+| `Page.path()` | Returns the current request URL path |
+| `Page.status(404)` | Sets the HTTP status code of the rendered page |
+| `Page.redirect("/login", 302)` | Aborts rendering and sends an HTTP redirect |
+| `Page.not_found()` | Aborts rendering and renders `NotFound.lynl` with HTTP `404` |
+
+## Semantic Layer Stacking (`z_index`)
+
+Stop guessing `z-index: 99999` across stylesheets. Lyn Lua ships a semantic stacking manager (`lyn.runtime.z_index`) with identical behavior on the server and in the browser:
+
+| Layer Name | Default `z-index` | Use For |
+| --- | --- | --- |
+| `"base"` | `0` | Normal page content |
+| `"sticky"` | `100` | Sticky navbars and table headers |
+| `"dropdown"` | `200` | Select menus and action dropdowns |
+| `"overlay"` | `300` | Modal backdrops |
+| `"drawer"` | `400` | Slide-out side panels |
+| `"modal"` | `500` | Dialog boxes |
+| `"popover"` | `600` | Rich popovers and date pickers |
+| `"toast"` | `700` | Notification banners |
+| `"tooltip"` | `800` | Hover tooltips |
+
+Available helpers in `.lynl` (both SSR and compiled browser JS):
+- `z_index("modal")` -> `500`, or `z_index("modal", 10)` -> `510`.
+- `z_index_next("modal")` -> allocates the next stacking value (`501`, `502`, ...) for nested dialogs.
+- `z_index_current("modal")` -> returns the current top value in that layer's stack.
+- `z_index_release("modal", val)` -> pops a closed dialog from the stack.
+- Server config in `bootstrap.lua`: `ZIndex.define("banner", 250)` or `ZIndex.css_vars(":root")` to emit `--z-modal:500;` CSS custom properties.
+
+## Where Does Each Line Run? & What Reaches the Browser?
+
+Always keep this security boundary in mind:
+
+| Code / Data | Stays on Server | Sent to Browser |
+| --- | --- | --- |
+| Lowercase server functions (`function save_note(...)`) | Yes (100%) | Never — only its function name for RPC |
+| Server-only locals used only to compute other server values | Yes | Never |
+| Reactive `local` variables, `state()`, `context()`, props read by JSX or handlers | Initialized on server | Serialized as JSON into the island's hydration data |
+| `db("users"):get()` rows assigned to a reactive variable | Queried on server | Every column in those rows is sent to the browser! |
+
+**Security rule**: Never load `password_hash`, API keys, or private tokens into a table that is passed to a reactive variable or rendered in JSX. Always use `:select("id", "name", "email", "role")` or a `Model` with `hidden = { "password_hash" }` before returning rows to a component!
+
+## Common Mistakes & Troubleshooting
+
+- **Writing `function counter()` (lowercase) instead of `function Counter()` (uppercase)**: Lowercase functions are treated as server functions, not JSX components. Capitalize every component name.
+- **Using `!=` or `&&` or `||` inside `{...}`**: Inside `{...}` you are writing Lua, not JavaScript! Use `~=`, `and`, `or`, and `not`.
+- **Concatenating strings with `+`**: In Lua, `+` is numeric addition and throws on strings. Concatenate strings with `..` (for example `class={"card " .. activeClass}`).
+- **Mutating an array in place (`table.insert(items, x)`) without reassigning**: Prefer `items = table_merge(items, { x })` or `items = table_filter(items, ...)` so the reactive setter fires cleanly.
+- **Putting `state()` inside an `if` branch**: Move all `state()`, `context()`, `live()`, and `call()` declarations to the top level of the component function.
+
+## Try It Yourself
+
+Build a `TodoCard` component in `ui/components/TodoCard.lynl` that accepts a `todo` table prop, displays a `<Pill>` badge for its status, has a reactive `expanded` toggle to show/hide notes, and uses `z_index("modal")` for a delete confirmation dialog.
+
+## Next Steps
+
+- Learn file-based routing, nested layouts, and SPA navigation in [Pages, Layouts & SPA Navigation](pages.md).
+- Share reactive state between sibling islands in [Shared Context](context.md).
+- See every Lua function that compiles to browser JS in [Lua in the Browser](browser-stdlib.md).
