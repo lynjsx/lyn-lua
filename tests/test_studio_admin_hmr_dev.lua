@@ -208,7 +208,7 @@ while fs.hrtime_ms() < deadline do
   srv:step(20)
 end
 srv:stop()
-]], "/Volumes/1tb_External/dev/lyn-lua/lua/?.lua;/Volumes/1tb_External/dev/lyn-lua/lua/?/init.lua", fs.join(dir, "lyn.json"), port_file))
+]], T.root .. "/lua/?.lua;" .. T.root .. "/lua/?/init.lua", fs.join(dir, "lyn.json"), port_file))
 
   os.execute("luajit " .. script .. " >/dev/null 2>&1 &")
   local port = nil

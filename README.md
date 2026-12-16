@@ -24,9 +24,12 @@ Full-stack **LuaJIT + JSX** web framework with zero LuaRocks dependencies — a 
 ./bin/lynlua check examples/kanban
 ./bin/lynlua list examples/kanban
 
-# Run full Lua test suite with line-coverage verification (>= 98%) and JS browser runtime tests
-luajit tests/coverage.lua
+# Run the Lua test suite and the JS browser runtime tests (what CI runs)
+luajit tests/run.lua
 node tests/test_browser_js_runtime.mjs
+
+# Line-coverage report (slow; gate defaults to 98%, pass --min=0 for a report only)
+luajit tests/coverage.lua
 ```
 
 ## Demo Applications
