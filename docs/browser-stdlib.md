@@ -72,7 +72,8 @@ A table in the browser is a JS array (a list) or a plain object (a map), and JS 
   double, as in LuaJIT, and is never turned into a string. `NaN`, `inf` and `-inf` have no JSON form: they are
   written as `null`, so `json_encode({ 0/0 })` is `[null]` and an endpoint returning `1/0` answers `null`. `tostring(0/0)` is `"nan"` (LuaJIT prints `"-nan"` on some platforms). A number
   exactly halfway between two 14-digit ones (`123456789012345`) rounds to even, as in current LuaJIT; older builds,
-  such as Ubuntu's 2.1.1761786044, round it up on the server.
+  such as Ubuntu's 2.1.1761786044, round it up on the server. The same goes for `string.format` of an exact tie:
+  `string.format("%.2f", 0.125)` is `"0.12"` in the browser and in current LuaJIT, and `"0.13"` on those older builds.
 - **Errors Lua raises.** Comparing a number with a string (`1 < "2"`), arithmetic on a non-numeric string, or
   concatenating `nil` raise errors in Lua; in the browser the comparison is JS's, `..` treats `nil` as `""`, and
   `"abc" + 1` throws.

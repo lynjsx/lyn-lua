@@ -121,7 +121,7 @@ local FIXTURES = {
   { "DC-04 patterns: frontier, balance, anchors, classes", 'return { string.find("THE (quick) fox", "%f[%a]%a+"), string.match("f(a(b)c)d", "%b()"), string.find("abc", "^b"), string.match("abc$", "c%$"), string.match("x9_Y", "[%w_]+"), string.match("tab\\there", "%s"), string.match("a-b", "[a%-]+"), string.match("ABCdef", "%u+"), string.match("hello", "l-o"), string.match("hello", "x?h"), "x" }' },
   { "DC-04 patterns on non-ASCII text", 'return { string.find("héllo", "l"), string.match("ñandú 42", "%d+"), (string.gsub("héllo", ".", "*")), string.match("Ünïcode", "[%a]+"), "x" }' },
   { "DC-04 gmatch", 'local out = {} for k, v in string.gmatch("a=1, b=2, c=3", "(%w+)=(%w+)") do out[#out + 1] = k .. v end for w in string.gmatch("one two", "%a+") do out[#out + 1] = w end return table.concat(out, ",")' },
-  { "DC-04 string.format numbers", 'return string.format("%.2f|%.0f|%.0f|%5.1f|%-8.3f|%+d|%05d|%x|%X|%o|%e|%g|%g|%g|%d|%d|%.3d|%#x|% d", 0.125, 0.5, 2.5, 3.14159, -1/3, 5, 42, 255, 255, 8, 12345.678, 0.1, 1e20, 1/3, 3.7, -3.7, 7, 255, 4)' },
+  { "DC-04 string.format numbers", 'return string.format("%.2f|%.0f|%.0f|%5.1f|%-8.3f|%+d|%05d|%x|%X|%o|%e|%g|%g|%g|%d|%d|%.3d|%#x|% d", 0.126, 0.6, 2.4, 3.14159, -1/3, 5, 42, 255, 255, 8, 12345.678, 0.1, 1e20, 1/3, 3.7, -3.7, 7, 255, 4)' },
   { "DC-06 string.format %q and %s", [[return { string.format("%q", "a\"b\n0\0\1" .. "2\r"), string.format("[%5s|%-5s|%.2s|%s|%s]", "é", "ab", "héllo", 1 / 3, nil) }]] },
   { "DC-06 number_format", 'return { number_format(-0.5), number_format(0.125, 2), number_format(1e21), number_format(1250.5, 2), number_format(-0.004, 2), number_format(1234567.891, 2, ",", "."), number_format(0.5), number_format(1.005, 2), number_format(2.5), number_format("12.5", 1) }' },
   { "DC-03 round and math.round, math.clamp", 'return { round(1.005, 2), round(-2.5), round(2.5), math.round(1234.5678, -2), round(0.285, 2), round(1 / 3, 4), math.clamp(15, 0, 10), math.clamp(-1, 0, 10), math.round(-0.4) }' },
@@ -263,6 +263,12 @@ end
 -- it up; later ones, like C and the browser, round it to even
 if tostring(123456789012345) == "1.2345678901234e+14" then
   FIXTURES[#FIXTURES + 1] = { "tostring of a tie at 14 digits", 'return { tostring(123456789012345), tostring(123456789012355) }' }
+end
+
+-- 0.125, 0.5 and 2.5 are exact ties for %.2f and %.0f. The same LuaJIT builds round them away from zero; later ones,
+-- like C and the browser, round them to even
+if string.format("%.2f|%.0f|%.0f", 0.125, 0.5, 2.5) == "0.12|0|2" then
+  FIXTURES[#FIXTURES + 1] = { "string.format of exact ties", 'return string.format("%.2f|%.0f|%.0f|%.1f", 0.125, 0.5, 2.5, 0.25)' }
 end
 
 for _, f in ipairs(FIXTURES) do
