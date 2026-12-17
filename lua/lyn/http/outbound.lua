@@ -14,6 +14,8 @@ local Security = require("lyn.http.security")
 
 local M = {}
 
+M.MAX_RESPONSE_BYTES = 32 * 1048576 -- default for opts.max_bytes: a larger answer is refused, not read into memory
+
 local custom_sender = nil
 local custom_resolver = nil
 
@@ -47,7 +49,7 @@ local BLOCKED_V4 = {
 }
 local BLOCKED_V6 = {
   "::/128", "::1/128", "::/96", "100::/64", "2001::/32", "2001:db8::/32", "fc00::/7", "fe80::/10", "fec0::/10",
-  "ff00::/8",
+  "ff00::/8", "64:ff9b:1::/48",
 }
 local blocked_v4, blocked_v6 = {}, {}
 for _, c in ipairs(BLOCKED_V4) do blocked_v4[#blocked_v4 + 1] = Security.parse_cidr(c) end
@@ -280,6 +282,7 @@ function M.request(method_or_opts, url_opt, opts)
   local headers = cfg.headers or {}
   local body = tostring(cfg.body or "")
   local timeout = math.max(1, math.floor(tonumber(cfg.timeout) or 10))
+  local max_bytes = math.max(1, math.floor(tonumber(cfg.max_bytes) or M.MAX_RESPONSE_BYTES))
   local connect_timeout = math.max(1, math.min(timeout, math.floor(tonumber(cfg.connect_timeout) or 5)))
 
   local parsed, perr
@@ -307,6 +310,7 @@ function M.request(method_or_opts, url_opt, opts)
     "silent", "show-error", "include", "globoff",
     "proto = " .. cfg_quote("=http,https"),
     "max-redirs = 0",
+    "max-filesize = " .. string.format("%.0f", max_bytes),
     "max-time = " .. timeout,
     "connect-timeout = " .. connect_timeout,
     "request = " .. cfg_quote(method),
@@ -334,8 +338,14 @@ function M.request(method_or_opts, url_opt, opts)
   local ok, werr = fs.write_new_file(dir .. "/curl.cfg", table.concat(lines, "\n") .. "\n", fs.PRIVATE_FILE_MODE)
   if not ok then fs.rm_rf(dir); return nil, werr end
 
-  local res = ChildProcess.run({ curl, "-q", "-K", dir .. "/curl.cfg" }, { timeout = timeout + 5 })
+  local res = ChildProcess.run({ curl, "-q", "-K", dir .. "/curl.cfg" }, {
+    timeout = timeout + 5,
+    max_output = max_bytes + 262144, -- status line and headers
+  })
   fs.rm_rf(dir)
+  if res.truncated or res.code == 63 then
+    return nil, "Outbound response is larger than " .. string.format("%.0f", max_bytes) .. " bytes: " .. parsed.host
+  end
   if res.timed_out then return nil, "Outbound request timed out: " .. parsed.host end
   if res.code ~= 0 then
     return nil, "Outbound request failed (curl exit " .. tostring(res.code) .. "): " .. str.trim(res.output):sub(1, 300)

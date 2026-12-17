@@ -100,6 +100,11 @@ function M.css_vars(selector)
   return selector .. "{" .. table.concat(parts, ";") .. "}"
 end
 
+-- The stacks belong to one rendered page: without this they grew with every request and every visitor.
+function M.begin_request()
+  if next(stacks) ~= nil then stacks = {} end
+end
+
 function M.reset()
   layers = str.deep_copy(M.DEFAULT_LAYERS)
   stacks = {}

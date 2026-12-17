@@ -460,6 +460,12 @@ function M:_api_db_query(req)
   if sql == "" then return Response.json({ error = "SQL query is empty" }, 400) end
   local first_word = sql:match("^%s*(%a+)")
   local is_read = first_word and ({ SELECT = true, PRAGMA = true, EXPLAIN = true, WITH = true })[first_word:upper()] == true
+  -- WITH ... DELETE / UPDATE / INSERT writes too
+  if is_read and first_word:upper() == "WITH" then
+    for word in sql:gmatch("%a+") do
+      if ({ INSERT = true, UPDATE = true, DELETE = true, REPLACE = true })[word:upper()] then is_read = false; break end
+    end
+  end
   if not is_read and not body.allowWrite then
     return Response.json({ error = "Write queries require allowWrite=true" }, 403)
   end

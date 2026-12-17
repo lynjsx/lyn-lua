@@ -23,12 +23,27 @@ function M.parse_fields(spec)
   return out
 end
 
+-- Names end up in generated code: plain identifiers only.
+local function is_identifier(s)
+  return type(s) == "string" and #s <= 64 and s:match("^[A-Za-z_][A-Za-z0-9_]*$") ~= nil
+end
+
+-- Columns a generated page must not show or accept without the developer asking for them by name.
+local function is_secret_column(name)
+  local low = name:lower()
+  for _, w in ipairs({ "password", "passwd", "secret", "token", "api_key", "apikey", "private_key" }) do
+    if low:find(w, 1, true) then return true end
+  end
+  return false
+end
+
 function M.introspect_fields(table_name)
   if not Db.has_connection() or not Schema.has_table(table_name) then return {} end
   local cols = Schema.columns(table_name)
   local out = {}
   for _, c in ipairs(cols) do
-    if c.name ~= "id" and c.name ~= "created_at" and c.name ~= "updated_at" then
+    if c.name ~= "id" and c.name ~= "created_at" and c.name ~= "updated_at" and is_identifier(c.name)
+      and not is_secret_column(c.name) then
       local t = (c.type or "TEXT"):upper()
       local lt = "string"
       if t:find("INT", 1, true) then lt = "int"
@@ -46,6 +61,9 @@ function M.generate_crud(project, opts)
   if raw_model == "" then
     return { ok = false, error = "Specify a model or table name" }
   end
+  if not raw_model:match("^[A-Za-z][A-Za-z0-9_ -]*$") or #raw_model > 64 then
+    return { ok = false, error = "Model names can only have letters, digits, spaces, - and _" }
+  end
   local pascal = str.pascal_case(raw_model)
   local slug = str.slugify(raw_model)
   local tbl = str.snake_case(raw_model)
@@ -60,6 +78,12 @@ function M.generate_crud(project, opts)
   end
   if #fields == 0 then
     fields = { { name = "name", type = "string", nullable = false } }
+  end
+
+  for _, f in ipairs(fields) do
+    if not is_identifier(f.name) then
+      return { ok = false, error = "Invalid field name: " .. str.log_safe(f.name, 80) }
+    end
   end
 
   local auth_line = opts.auth and "-- @auth\n" or ""
@@ -85,10 +109,12 @@ function M.generate_crud(project, opts)
   end
 
   local code = table.concat({
-    "-- Auto-generated CRUD page for " .. pascal,
+    "-- Auto-generated CRUD page for " .. pascal
+      .. (opts.auth and "" or "\n-- WARNING: without @auth, everyone can list, create and delete these rows. Add -- @auth(...) above each function."),
+    "",
     auth_line .. "-- @route('GET', '/" .. slug .. "')",
     "function list_" .. tbl .. "()",
-    '  return db("' .. tbl .. '"):order_by("id", "desc"):limit(200):get()',
+    '  return db("' .. tbl .. '"):select(' .. table.concat(col_names, ", ") .. '):order_by("id", "desc"):limit(200):get()',
     "end",
     "",
     auth_line .. "function create_" .. tbl .. "(payload)",

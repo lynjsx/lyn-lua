@@ -55,6 +55,7 @@ end
 
 -- Runs argv (a list; argv[1] is the binary, looked up on PATH). opts.timeout: seconds (default 60).
 -- opts.stderr: "merge" (default) puts stderr in output; "discard" drops it.
+-- opts.max_output: stop reading (and close the pipe) after that many bytes; the result then has truncated = true.
 -- Returns { code = exit status, output = stdout, timed_out = bool }. Raises if the binary is missing.
 function M.run(argv, opts)
   opts = opts or {}
@@ -73,7 +74,23 @@ function M.run(argv, opts)
     .. " </dev/null; printf '\\n__LYN_EXIT__%d\\n' \"$?\""
   local p = io.popen(cmd, "r")
   if not p then error("Could not start " .. bin, 2) end
-  local raw = p:read("*a") or ""
+  local raw
+  if opts.max_output then
+    local chunks, size = {}, 0
+    while true do
+      local chunk = p:read(65536)
+      if not chunk then break end
+      size = size + #chunk
+      if size > opts.max_output + 64 then
+        p:close()
+        return { code = -1, output = "", timed_out = false, truncated = true, binary = bin }
+      end
+      chunks[#chunks + 1] = chunk
+    end
+    raw = table.concat(chunks)
+  else
+    raw = p:read("*a") or ""
+  end
   p:close()
   local body, code = raw:match("^(.*)\n__LYN_EXIT__(%d+)\n$")
   code = tonumber(code) or -1
