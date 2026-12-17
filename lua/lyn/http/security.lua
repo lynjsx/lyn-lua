@@ -293,6 +293,50 @@ function M.client_ip(peer, xff)
   return peer
 end
 
+-- 127.0.0.0/8, ::1 and ::ffff:127.x.x.x.
+function M.is_loopback(ip_str)
+  ip_str = str.trim(tostring(ip_str or "")):lower()
+  if ip_str == "localhost" then return true end
+  local ip = M.parse_ip(ip_str)
+  if not ip then return false end
+  if ip.v == 4 then return ip.bytes[1] == 127 end
+  for i = 1, 15 do if ip.bytes[i] ~= 0 then return false end end
+  return ip.bytes[16] == 1
+end
+
+-- Headers in which a reverse proxy or a tunnel (nginx, ngrok, cloudflared) names the client it speaks for.
+local FORWARDED_HEADERS = { "x-forwarded-for", "x-real-ip", "forwarded", "cf-connecting-ip", "true-client-ip" }
+
+-- Whether a request really comes from this machine, for the dev tools (H-01): the socket peer is loopback and no
+-- proxy on this machine says it forwards somebody else's request. These headers can only take access away here:
+-- they are never believed when they claim loopback for a remote peer.
+function M.is_local_request(req, raw_peer)
+  if not M.is_loopback(raw_peer or req.raw_peer or req.ip) then return false end
+  for _, name in ipairs(FORWARDED_HEADERS) do
+    local v = req:header(name)
+    if v and v ~= "" then
+      for part in v:gmatch("[^,]+") do
+        local addr = name == "forwarded" and (part:lower():match("for%s*=%s*([^;]+)") or "") or part
+        addr = str.trim(addr):gsub('"', "")
+        local bracketed = addr:match("^%[([^%]]+)%]")
+        addr = bracketed or addr:match("^(%d+%.%d+%.%d+%.%d+):%d+$") or addr
+        if not M.is_loopback(addr) then return false end
+      end
+    end
+  end
+  return true
+end
+
+-- What a per-address limit counts: an IPv4 address, or the /64 network of an IPv6 address (one customer owns at
+-- least a whole /64, so a limit per IPv6 address would limit nothing).
+function M.limit_key(ip_str)
+  local ip = M.parse_ip(ip_str)
+  if not ip or ip.v == 4 then return tostring(ip_str or "") end
+  local parts = {}
+  for i = 1, 8 do parts[i] = string.format("%02x", ip.bytes[i]) end
+  return table.concat(parts) .. "/64"
+end
+
 function M.reset()
   allowed_origins = {}
   redirect_hosts = {}
