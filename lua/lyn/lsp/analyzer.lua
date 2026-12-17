@@ -9,7 +9,7 @@ local M = {}
 local BUILTIN_DOCS = {
   context = { detail = "context(name, initial?)", doc = "Shared reactive state across components and pages." },
   live = { detail = "live(channel, initial?)", doc = "Subscribe to realtime server events for a channel or table." },
-  call = { detail = "call(server_fn, ...)", doc = "Call a server RPC asynchronously with loading/error/progress state." },
+  call = { detail = "call(target, opts)", doc = "Fetch a URL or call a server function asynchronously: data, status, err, loading, run, progress, error_data (a 422's per-field errors), code (the HTTP status)." },
   navigate = { detail = "navigate(url)", doc = "SPA client-side navigation (falls back to Page.redirect on server)." },
   is_allowed = { detail = "is_allowed(permission_key)", doc = "Check RBAC permission for the current user (client + server)." },
   z_index = { detail = "z_index(layer_name)", doc = "Return the base z-index for a named layer (modal, popover, toast, tooltip...)." },

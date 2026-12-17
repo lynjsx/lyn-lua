@@ -133,8 +133,10 @@ function M:call(var_names, opts)
     false,        -- 4: loading
     function() end, -- 5: run (noop during SSR)
     0,            -- 6: progress (0..100)
+    nil,          -- 7: error_data (a failed response's data: a 422's { errors = { field = { msg, ... } } })
+    0,            -- 8: code (the last response's HTTP status; 0 before the first)
   }
-  for idx = 1, 6 do
+  for idx = 1, 8 do
     local vn = var_names[idx]
     if vn and vn ~= false and idx ~= 5 then
       local val = slots[idx]
@@ -142,7 +144,7 @@ function M:call(var_names, opts)
       self.states[vn] = val == nil and json.null or val
     end
   end
-  return slots[1], slots[2], slots[3], slots[4], slots[5], slots[6]
+  return slots[1], slots[2], slots[3], slots[4], slots[5], slots[6], slots[7], slots[8]
 end
 
 function M:set_props(tbl)

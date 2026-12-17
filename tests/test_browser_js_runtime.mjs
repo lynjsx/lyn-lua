@@ -364,4 +364,204 @@ end
   assert.equal(b.textContent, '1');
 });
 
+await test('10. call(): error_data has a 422\'s per-field errors and code the HTTP status (URL and server function)', async () => {
+  const html = renderCompiledPage(`
+-- @route('/')
+function Index()
+  local _, st, _, _, save, _, error_data, code = call("/api/save", { method = "POST", lazy = true })
+  local _, sst, _, _, check, _, serror_data, scode = call(check_name)
+  return (
+    <main>
+      <p id="u">{st}|{code}|{error_data and error_data.errors.name[1]}</p>
+      <p id="s">{sst}|{scode}|{serror_data and serror_data.errors.name[1]}</p>
+      <button id="save" onClick={function() save({ name = "" }) end}>u</button>
+      <button id="chk" onClick={function() check("") end}>s</button>
+    </main>
+  )
+end
+
+function check_name(name)
+  validate({ name = name }, { name = "required" })
+  return "ok:" .. name
+end
+`);
+  // the server renders the slots' starting values: no error data, and code 0 before the first response
+  assert.match(html, /id="u"><!--pe:t:\d+-->idle<!--\/pe:t:\d+-->\|<!--pe:t:\d+-->0<!--\/pe:t:\d+-->\|<!--pe:t:\d+--><!--/);
+  const json = (status, body) => ({ status, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const required = { name: ['The name field is required.'] };
+  const saves = [
+    json(422, { ok: false, error: 'The name field is required.', errors: required }),
+    json(201, { ok: true }),
+    null, // a network error
+  ];
+  const rpc = [
+    json(422, { ok: false, error: 'The name field is required.', errors: required, data: { errors: required } }),
+    json(200, { ok: true, result: 'ok:bob' }),
+  ];
+  for (const k of Object.keys(require.cache)) {
+    if (k.includes('/runtime/dist/')) delete require.cache[k];
+  }
+  const { installBrowser, settle } = require('./js/fake-browser.js');
+  const browser = installBrowser({
+    '/': { status: 200, headers: { 'Content-Type': 'text/html' }, body: html },
+    get '/api/save'() { return saves.shift() || undefined; },
+    get '/_lyn/rpc'() { return rpc.shift(); },
+  }, '/');
+  browser.start(runtimeLynPath);
+  await settle(20);
+  const text = (id) => browser.$(`[id="${id}"]`).textContent;
+  const click = async (id) => { browser.$(`[id="${id}"]`).dispatchEvent({ type: 'click' }); await settle(20); };
+  assert.equal(text('u'), 'idle|0|');
+  // a URL's 422: its per-field errors, and the status
+  await click('save');
+  assert.equal(text('u'), 'error|422|The name field is required.');
+  // the next call starts with no error data; its response's status replaces the code
+  await click('save');
+  assert.equal(text('u'), 'success|201|');
+  // a network error has no status: code is 0 again
+  await click('save');
+  assert.equal(text('u').replace(/\|$/, ''), 'error|0');
+  // a server function's validation error: the same per-field errors, from the RPC's data
+  await click('chk');
+  assert.equal(text('s'), 'error|422|The name field is required.');
+  // a server function that succeeds: 200, and its error data is gone
+  await click('chk');
+  assert.equal(text('s'), 'success|200|');
+});
+
+await test('11. Islands are isolated: one whose first render throws leaves the next one hydrated and working', async () => {
+  const html = renderCompiledPage(`
+-- @route('/')
+function Index()
+  return <main><Broken /><Counter /></main>
+end
+
+-- The server has no window, so it renders no <b>; the browser has one, with no nope, so its first render (of the
+-- block, on mount) throws
+function Broken()
+  local n = 1
+  return <p id="broken" onClick={function() n = n + 1 end}>{n > 0 and window and <b>{window.nope.x}</b>}{n}</p>
+end
+
+function Counter()
+  local count = 1
+  return <button id="inc" onClick={function() count = count + 1 end}>{count}</button>
+end
+`);
+  const { browser, settle } = bootPage(html);
+  await settle(20);
+  // the failure is reported once, for the island that threw
+  const failed = browser.errors.filter((e) => e && /Broken/.test(String(e.component)));
+  assert.equal(failed.length >= 1, true, JSON.stringify(browser.errors.map((e) => [e.component, e.where, String(e.error)])));
+  assert.equal(browser.errors.every((e) => /Broken/.test(String(e && e.component))), true);
+  // the island after it hydrated: a click updates it
+  assert.equal(browser.$('[id="inc"]').textContent, '1');
+  browser.$('[id="inc"]').dispatchEvent({ type: 'click' });
+  await settle(10);
+  assert.equal(browser.$('[id="inc"]').textContent, '2');
+});
+
+await test('12. Hydration keeps the server\'s text for whole floats and numbers past 2^53, in texts and blocks', async () => {
+  const html = renderCompiledPage(`
+-- @route('/')
+function Index()
+  local big = 9007199254740993
+  local whole = 3.0
+  local rows = { 9007199254740993, 1e16, 2.0, 0.1 }
+  local items = { { id = 1, n = 2^60 }, { id = 2, n = 5.0 } }
+  return (
+    <main>
+      <p id="t">{big}|{whole}</p>
+      <ul id="rows">{table_map(rows, function(r) return <li>{r}</li> end)}</ul>
+      <ul id="keyed">{table_map(items, function(it) return <li key={it.id}>{it.n}</li> end)}</ul>
+      <button id="b" onClick={function()
+        whole = whole + 1
+        big = big + 2
+        rows = { 5 }
+        items = { { id = 2, n = 6 } }
+      end}>+</button>
+    </main>
+  )
+end
+`);
+  // LuaJIT writes numbers with %.14g, the browser's lua_text as well: the same text on both sides
+  assert.match(html, /<!--pe:t:\d+-->9\.007199254741e\+15<!--\/pe:t:\d+-->\|<!--pe:t:\d+-->3<!--/);
+  assert.match(html, /<li>9\.007199254741e\+15<\/li><li>1e\+16<\/li><li>2<\/li><li>0\.1<\/li>/);
+  assert.match(html, /<li[^>]*>1\.1529215046068e\+18<\/li><li[^>]*>5<\/li>/);
+  // and where a server writes a whole float as 3.0 (string.format, a cached page): the same number written another way
+  const served = html
+    .replace(/(<!--pe:t:\d+-->)3(<!--)/, '$13.0$2')
+    .replace(/(<li>)2(<\/li>)/, '$12.0$2')
+    .replace(/(<li[^>]*>)5(<\/li>)/, '$15.0$2');
+  assert.notEqual(served, html);
+  const { browser, settle } = bootPage(served);
+  await settle(20);
+  assert.deepEqual(browser.errors, []);
+  const text = (id) => browser.$(`[id="${id}"]`).textContent;
+  // hydration left the server's text as it was
+  assert.equal(text('t'), '9.007199254741e+15|3.0');
+  assert.equal(text('rows'), '9.007199254741e+151e+162.00.1');
+  assert.equal(text('keyed'), '1.1529215046068e+185.0');
+  // and a change of value is written the browser's way
+  browser.$('[id="b"]').dispatchEvent({ type: 'click' });
+  await settle(10);
+  assert.equal(text('t'), '9.007199254741e+15|4');
+  assert.equal(text('rows'), '5');
+  assert.equal(text('keyed'), '6');
+});
+
+await test('13. Adjacent values in a block hydrate once each: {n}{n} stays 00, and {a} {b} gets one text node per value', async () => {
+  const html = renderCompiledPage(`
+-- @route('/')
+function Index()
+  local n = 0
+  local a = 3
+  local b = 4
+  local show = true
+  return (
+    <main>
+      {show and <p id="dup">{n}{n}</p>}
+      {show and <p id="mix">{a} {b}</p>}
+      <button id="b" onClick={function() n = n + 1; a = a * 10; b = b + 1 end}>+</button>
+      <button id="h" onClick={function() show = not show end}>h</button>
+    </main>
+  )
+end
+`);
+  // inside a block the server writes no markers: the browser sees one text node, 00, and 3 4
+  assert.match(html, /<!--pe:b:\d+--><p id="dup">00<\/p>/);
+  assert.match(html, /<p id="mix">3 4<\/p>/);
+  // a server that wrote a as 3.0: the number kept in mixed text, written another way
+  const served = html.replace('<p id="mix">3 4</p>', '<p id="mix">3.0 4</p>');
+  const { browser, settle } = bootPage(served);
+  await settle(20);
+  assert.deepEqual(browser.errors, []);
+  const dup = browser.$('[id="dup"]');
+  const mix = browser.$('[id="mix"]');
+  // hydration split the server's text into one node per child, without writing any of it twice
+  assert.equal(dup.textContent, '00');
+  assert.deepEqual(dup.childNodes.map((c) => c.nodeValue), ['0', '0']);
+  assert.equal(mix.textContent, '3.0 4');
+  assert.deepEqual(mix.childNodes.map((c) => c.nodeValue), ['3.0', ' ', '4']);
+  // and updates patch each node
+  browser.$('[id="b"]').dispatchEvent({ type: 'click' });
+  await settle(10);
+  assert.equal(dup.textContent, '11');
+  assert.deepEqual(dup.childNodes.map((c) => c.nodeValue), ['1', '1']);
+  assert.equal(mix.textContent, '30 5');
+  assert.deepEqual(mix.childNodes.map((c) => c.nodeValue), ['30', ' ', '5']);
+  browser.$('[id="b"]').dispatchEvent({ type: 'click' });
+  await settle(10);
+  assert.equal(dup.textContent, '22');
+  assert.equal(mix.textContent, '300 6');
+  // hidden and shown again: rendered by the browser, each value once
+  browser.$('[id="h"]').dispatchEvent({ type: 'click' });
+  await settle(10);
+  assert.equal(browser.$('[id="dup"]'), null);
+  browser.$('[id="h"]').dispatchEvent({ type: 'click' });
+  await settle(10);
+  assert.equal(browser.$('[id="dup"]').textContent, '22');
+  assert.equal(browser.$('[id="mix"]').textContent, '300 6');
+});
+
 console.log(`ALL ${passed} BROWSER JS RUNTIME TESTS PASSED!`);

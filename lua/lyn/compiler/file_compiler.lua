@@ -817,11 +817,11 @@ function M.compile(src, opts)
           local env_c = make_js_env(true)
           for _, c in ipairs(analysis.calls) do
             local opts_js = LuaToJs.transpile_expr(c.opts_expr, env_c, c.line)
-            -- Format expected by runtime/call.js: { vars = { data, status, error, loading, progress }, url | fn,
-            -- method, headers, body, credentials, lazy }
-            local slot_keys = { "data", "status", "error", "loading", false, "progress" }
+            -- Format expected by runtime/call.js: { vars = { data, status, error, loading, progress, errorData, code },
+            -- url | fn, method, headers, body, credentials, lazy }
+            local slot_keys = { "data", "status", "error", "loading", false, "progress", "errorData", "code" }
             local vars_js = {}
-            for s_idx = 1, 6 do
+            for s_idx = 1, 8 do
               if slot_keys[s_idx] and c.slots[s_idx] then
                 vars_js[#vars_js + 1] = slot_keys[s_idx] .. ":" .. json.encode(c.slots[s_idx])
               end
