@@ -7,7 +7,7 @@ Components are the building blocks of every Lyn Lua user interface. In this guid
 - Capitalized component functions vs lowercase server functions.
 - Reactive `local` state, `state()`, derived locals, and local handlers (`local function` and `=>`).
 - Automatic Server RPC compilation (`POST /_lyn/rpc`) with CSRF and Same-Origin protection.
-- Reactive `call()` destructuring (`data, status, err, loading, run, progress`) for HTTP fetches and file uploads.
+- Reactive `call()` destructuring (`data, status, err, loading, run, progress, error_data, code`) for HTTP fetches and file uploads.
 - HTML5 Drag-and-Drop, `Page.*`, `z_index()`, and raw HTML (`<div html={...} />`).
 - Exactly what code and data reach the browser — and how to keep secrets server-only.
 
@@ -245,13 +245,13 @@ function RenameForm()
 end
 ```
 
-Or give the function to `call()` (next section) and let its `err` and `status` slots show it.
+Or give the function to `call()` (next section) and let its `err`, `error_data` and `code` slots show it.
 
 ## Rule 5: Async Fetches & Upload Progress with `call()`
 
 When you want reactive loading spinners, error messages, automatic request cancellation (`AbortController` latest-wins race protection), or upload progress percentages (`0` to `100`) for HTTP endpoints or server functions, use `call(target, opts)`.
 
-`call()` destructures between **1 and 6** local variables in a fixed slot order (use `_` to skip any slot you do not need):
+`call()` destructures between **1 and 8** local variables in a fixed slot order (use `_` to skip any slot you do not need):
 
 | Slot # | Variable | Initial Value | Updates To |
 | --- | --- | --- | --- |
@@ -261,6 +261,8 @@ When you want reactive loading spinners, error messages, automatic request cance
 | 4 | `loading` | `false` | `true` while request is in flight |
 | 5 | `run` | Runner function | Call `run(...)` from handlers to trigger or re-run |
 | 6 | `progress` | `0` | `0` to `100` upload progress (switches to `XMLHttpRequest` automatically when slot 6 is bound!) |
+| 7 | `error_data` | `nil` | What a failed response said beyond its message: a `422`'s per-field errors as `error_data.errors.<field>[1]` (a URL's `{ "errors": {...} }` body, or a server function's `validate()` errors); `nil` again when the next call starts |
+| 8 | `code` | `0` | The HTTP status of the last response (`200`, `201`, `422`, ...); `0` while loading, before the first response, or after a network error. A function target that returns a value counts as `200` |
 
 ```lua
 function FileUploadCard(taskId)
@@ -309,6 +311,53 @@ function NameCheck()
   )
 end
 ```
+
+To show a validation error next to its field, bind slots 7 and 8. A `422` from a URL that answers
+`{ "errors": { "name": ["..."] } }` and one from a server function's `validate()` fill `error_data` the same way:
+
+```lua
+function SignupForm()
+  local email = ""
+  local _, status, err, loading, signup, _, error_data, code = call(sign_up)
+  return (
+    <form>
+      <input value={email} onInput={function(e) email = e.target.value end} />
+      {error_data and error_data.errors.email and <p class="error">{error_data.errors.email[1]}</p>}
+      <button type="button" disabled={loading} onClick={function() signup(email) end}>Sign up</button>
+      {code == 429 and <p>Too many tries, wait a minute.</p>}
+      {code >= 500 and <p class="error">{err}</p>}
+    </form>
+  )
+end
+```
+
+A response that a newer `run()` replaced, or one cancelled because the island left the page, never changes
+`code`.
+
+## Islands in the Browser: Errors, Focus and Hydration
+
+### When an Island Fails
+
+Each island runs on its own. If one throws while it hydrates, updates or patches a block (a nil field, a browser API
+that isn't there), the error goes to the console and to a `lyn:error` event on `window`
+(`e.detail = { error, component, where }`); that island keeps what it showed, and every other island on the page
+still hydrates and updates. A child component or block that throws leaves its siblings working too.
+
+```js
+window.addEventListener('lyn:error', (e) => myErrorTracker.capture(e.detail.error, { component: e.detail.component }));
+```
+
+### Focus in Keyed Lists
+
+When a keyed row (`key={item.id}`) moves because the list was sorted or an item was added before it, the element
+that had focus inside it keeps focus, and a text field keeps its caret and selection.
+
+### Numbers the Server Wrote
+
+Hydration doesn't rewrite text the server rendered when the browser would write the same number another way (`3.0`
+for `3`, say), in text bindings and in list rows alike. LuaJIT's `tostring()` and the browser's write numbers the same
+way (`%.14g`: `2^53 + 1` is `9.007199254741e+15` on both sides), so a page doesn't change on load. Text that holds a
+different value (a page cached before a change) is brought up to date.
 
 ## HTML5 Drag-and-Drop
 

@@ -638,7 +638,8 @@ function M.analyze_component(fn_info, jsx_nodes, src, path)
       for part in tr:gmatch("[^\n]+") do
         local p = str.trim(part)
         if not p:match("^local%s+") then
-          local lhs = p:match("^([A-Za-z_][A-Za-z0-9_]*)%s*=%s*[^=]")
+          -- (a right side that is all brackets, `x = { 5 }` on a line of its own, was masked and trimmed away)
+          local lhs = p:match("^([A-Za-z_][A-Za-z0-9_]*)%s*=%s*[^=]") or p:match("^([A-Za-z_][A-Za-z0-9_]*)%s*=$")
           if lhs then
             mutated_vars[lhs] = true
           end
@@ -837,15 +838,15 @@ function M.analyze_component(fn_info, jsx_nodes, src, path)
             end
             i = decl_end + 1
           else
-            -- 4. local d, st, err, ld, run, prog = call(target, opts)
+            -- 4. local d, st, err, ld, run, prog, error_data, code = call(target, opts)
             local lhs_vars, call_args = trimmed:match("^local%s+([A-Za-z0-9_,%s]+)%s*=%s*call%s*%((.*)%)$")
             if lhs_vars then
               local slots = {}
               for v in lhs_vars:gmatch("[^,]+") do
                 slots[#slots + 1] = str.trim(v)
               end
-              if #slots < 1 or #slots > 6 then
-                CompileError.raise("call() destructures between 1 and 6 variables", src, fn_info.start_offset, path)
+              if #slots < 1 or #slots > 8 then
+                CompileError.raise("call() destructures between 1 and 8 variables", src, fn_info.start_offset, path)
               end
               -- Split call_args into target_expr and optional opts table
               local target_expr, opts_expr
@@ -869,7 +870,7 @@ function M.analyze_component(fn_info, jsx_nodes, src, path)
 
               local call_idx = #analysis.calls -- 0-based for JS runtime call.js!
               local slot_names = {}
-              for s_idx = 1, 6 do
+              for s_idx = 1, 8 do
                 local vn = slots[s_idx]
                 if vn and vn ~= "" and vn ~= "_" then
                   slot_names[s_idx] = vn
@@ -890,7 +891,7 @@ function M.analyze_component(fn_info, jsx_nodes, src, path)
               }
               -- Emit Lua declaration
               local vars_tbl = {}
-              for s_idx = 1, 6 do
+              for s_idx = 1, 8 do
                 vars_tbl[s_idx] = slot_names[s_idx] and string.format("%q", slot_names[s_idx]) or "false"
               end
               local lhs_decl = {}

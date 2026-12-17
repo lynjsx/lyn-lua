@@ -244,3 +244,52 @@ end
   T.contains(grid_js, "__cp1")
   T.contains(grid_js, "__cp2")
 end)
+
+T.test("call() binds error_data (7th) and code (8th) to call.js's errorData and code; a 9th is refused", function()
+  local src = [[
+function Save()
+  local data, status, err, loading, save, _, error_data, code = call("/api/save", { method = "POST" })
+  return (
+    <form>
+      <p>{status} {code} {error_data and error_data.errors.name[1]}</p>
+      <button type="button" onClick={function() save({ name = "" }) end}>Save</button>
+    </form>
+  )
+end
+]]
+  local comp = FileCompiler.compile(src, { path = "save.lynl", module_prefix = "ui.save" })
+  T.ok(loadstring(comp.lua_code) ~= nil, "Compiled Lua must parse cleanly")
+  local js = comp.components[1].js
+  T.contains(js, 'errorData:"error_data"')
+  T.contains(js, 'code:"code"')
+  T.ok(not js:find("progress:", 1, true), "an unbound slot (_) is left out")
+  T.contains(comp.lua_code, '"error_data", "code"}')
+  local nine = src:gsub("error_data, code =", "error_data, code, extra =")
+  local ok, err = pcall(FileCompiler.compile, nine, { path = "save.lynl", module_prefix = "ui.save" })
+  T.ok(not ok)
+  T.contains(tostring(err.message or err), "between 1 and 8 variables")
+end)
+
+T.test("A local given a table on a line of its own in a multi-line handler becomes reactive state", function()
+  local src = [[
+function Rows()
+  local rows = { 1, 2 }
+  local box = nil
+  return (
+    <main>
+      <ul>{table_map(rows, function(r) return <li>{r}</li> end)}</ul>
+      <button type="button" onClick={function()
+        rows = { 5 }
+        box = (rows)
+      end}>+</button>
+      <p>{box and box[1]}</p>
+    </main>
+  )
+end
+]]
+  local comp = FileCompiler.compile(src, { path = "rows.lynl", module_prefix = "ui.rows" })
+  local js = comp.components[1].js
+  T.contains(js, "s.rows=[5]")
+  T.contains(js, "s.box=")
+  T.ok(not js:find("p.rows=", 1, true), "rows must not be a prop")
+end)

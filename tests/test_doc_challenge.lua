@@ -545,6 +545,9 @@ T.test("DC docs: the new examples compile and render as documented", function()
       .. "\n-- @route('/rename')\nfunction RenamePage()\n  return <main><RenameForm /></main>\nend\n",
     ["ui/pages/namecheck.lynl"] = doc_block("components.md", "function NameCheck()")
       .. "\n-- @route('/namecheck')\nfunction NameCheckPage()\n  return <main><NameCheck /></main>\nend\n",
+    ["ui/pages/signup.lynl"] = doc_block("components.md", "function SignupForm()")
+      .. "\nfunction sign_up(email)\n  validate({ email = email }, { email = \"required|email\" })\n  return true\nend\n"
+      .. "\n-- @route('/signup')\nfunction SignupPage()\n  return <main><SignupForm /></main>\nend\n",
     ["ui/pages/orders.lynl"] = doc_block("pages.md", "function OrdersPage("),
     ["ui/api/search.lynl"] = doc_block("endpoints.md", "function api_search(req)"),
     ["ui/api/files.lynl"] = doc_block("endpoints.md", "function api_file(path)"),
@@ -555,9 +558,11 @@ T.test("DC docs: the new examples compile and render as documented", function()
       .. "  return <button onClick={addAll}>{#items} {first}</button>\nend\n",
   })
   T.eq(#app.project:check(), 0, "doc examples don't compile")
-  for _, path in ipairs({ "/notes", "/noteform", "/rename", "/namecheck", "/addall" }) do
+  for _, path in ipairs({ "/notes", "/noteform", "/rename", "/namecheck", "/addall", "/signup" }) do
     T.eq(quiet(req, app, "GET", path).status, 200, path)
   end
+  -- call()'s 7th and 8th slots start as nil and 0
+  T.contains(quiet(req, app, "GET", "/signup").body, '"code":0')
   T.contains(quiet(req, app, "GET", "/strings").body, "6 5 h 4-5 42")
   local orders = quiet(req, app, "GET", "/orders/42?page=3&archived=1").body
   T.contains(orders, "42")

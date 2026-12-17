@@ -207,6 +207,8 @@ On the server side, calling `navigate(url)` falls back to `Page.redirect(url)`, 
 
 In SPA mode, the browser runtime swaps in only real pages of your app. A link to a download, an uploaded file or any response that isn't a Lyn page loads normally, and scripts in a swapped-in page run only when they carry that page's CSP nonce.
 
+A `<script src>` in the new page's `<body>` that the current page doesn't have (a library a page includes) is loaded once, in order and with the page's CSP nonce, before the new page's islands hydrate; a later visit doesn't load it again. Island state the server wrote outside the page slot (at the end of the `<body>`) comes in with the page too, so a new island never starts from the state of the island it replaced.
+
 ### Browser Lifecycle Custom Events
 
 You can listen to SPA navigation events from browser scripts if needed:

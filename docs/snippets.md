@@ -218,7 +218,7 @@ end
 
 ## 7. Async HTTP Fetch & File Upload Progress with `call()`
 
-`call()` destructures up to 6 reactive slots: `data, status, err, loading, run, progress`:
+`call()` destructures up to 8 reactive slots: `data, status, err, loading, run, progress, error_data, code` (`error_data` holds a `422`'s per-field errors, `code` the last response's HTTP status; see [call()](components.md#rule-5-async-fetches--upload-progress-with-call)):
 
 ```lua
 function AvatarUploader(taskId)
