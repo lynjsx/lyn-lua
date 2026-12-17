@@ -1,0 +1,144 @@
+-- Multi-step wizard with server state in the session.
+local Session = require("lyn.auth.session")
+
+local function wiz()
+  return Session.get("wizard") or {}
+end
+
+function wizard_step1(name, email)
+  local v = validate({ name = trim(tostring(name or "")), email = trim(tostring(email or "")) },
+    { name = "required|string|min:2|max:60", email = "required|email" })
+  local w = wiz()
+  w.name = v.name
+  w.email = v.email
+  w.step = 1
+  Session.put("wizard", w)
+  return { ok = true, step = 1 }
+end
+
+local function parse_lines(text)
+  local items = {}
+  local i = 0
+  for line in (tostring(text or "") .. "\n"):gmatch("(.-)\r?\n") do
+    line = line:gsub("^%s+", ""):gsub("%s+$", "")
+    if line ~= "" then
+      i = i + 1
+      local qty, sku = line:match("^(%-?%d+)%s*[xX]%s*(.+)$")
+      items[i] = { qty = qty and tonumber(qty) or line, sku = sku or "" }
+    end
+  end
+  return items
+end
+
+-- @param text string
+function wizard_preview(text)
+  local items = parse_lines(text)
+  local total = 0
+  for _, it in ipairs(items) do total = total + (tonumber(it.qty) or 0) end
+  return { items = items, count = #items, total = total }
+end
+
+-- @param text string
+function wizard_step2(text)
+  local w = wiz()
+  if not w.step or w.step < 1 then RpcError.raise("Finish step 1 first", 409) end
+  local items = parse_lines(text)
+  local v = validate({ items = items }, {
+    items = "required|array|min:1|max:20",
+    ["items.*.sku"] = "required|alpha_num|min:3",
+    ["items.*.qty"] = "required|integer|between:1,99",
+  })
+  w.items = v.items
+  w.step = 2
+  Session.put("wizard", w)
+  return { ok = true, step = 2, count = #v.items }
+end
+
+function wizard_finish()
+  local w = wiz()
+  if (w.step or 0) < 2 then RpcError.raise("Wizard incomplete", 409) end
+  local id = db("messages"):insert_get_id({ author = w.name, body = "order: " .. json_encode(w.items) })
+  Session.put("wizard", nil)
+  return { ok = true, id = id }
+end
+
+-- @route('/wizard/step1')
+function WizardStep1()
+  local w = wiz()
+  local name = w.name or ""
+  local email = w.email or ""
+  local err = ""
+  local function next()
+    local r = wizard_step1(name, email)
+    if r.ok then navigate("/wizard/step2") end
+  end
+  return (
+    <section>
+      <h1>Step 1</h1>
+      <input id="name" value={name} onInput={function(e) name = e.target.value end} />
+      <input id="email" value={email} onInput={function(e) email = e.target.value end} />
+      <button id="next1" type="button" onClick={next}>Next</button>
+    </section>
+  )
+end
+
+-- @route('/wizard/step2')
+function WizardStep2()
+  local w = wiz()
+  if not w.step then Page.redirect("/wizard/step1") end
+  local text = ""
+  local preview = ""
+  local status = ""
+  local function doPreview()
+    local p = wizard_preview(text)
+    preview = p.count .. " lines, total qty " .. p.total
+    if p.count > 0 then
+      local r = wizard_step2(text)
+      status = "saved " .. r.count
+      navigate("/wizard/step3")
+    end
+  end
+  return (
+    <section>
+      <h1>Step 2 for {w.name}</h1>
+      <textarea id="lines" value={text} onInput={function(e) text = e.target.value end}></textarea>
+      <button id="next2" type="button" onClick={doPreview}>Preview and next</button>
+      <p id="preview">{preview}</p>
+      <p id="status">{status}</p>
+    </section>
+  )
+end
+
+-- @route('/wizard/step3')
+function WizardStep3()
+  local w = wiz()
+  if (w.step or 0) < 2 then Page.redirect("/wizard/step2") end
+  local items = w.items or {}
+  local total = 0
+  for _, it in ipairs(items) do total = total + tonumber(it.qty) end
+  local done = ""
+  return (
+    <section>
+      <h1>Review</h1>
+      <p id="who">{w.name} &lt;{w.email}&gt;</p>
+      <ul id="items">
+        {table_map(items, function(it, i) return <li key={i}>{it.qty} x {it.sku}</li> end)}
+      </ul>
+      <p id="total">total {total}</p>
+      <button id="finish" type="button" onClick={function()
+        local r = wizard_finish()
+        done = "order " .. r.id
+        navigate("/wizard/done/" .. r.id)
+      end}>Finish</button>
+      <p id="done">{done}</p>
+    </section>
+  )
+end
+
+-- @route('/wizard/done/{id}')
+-- @param id int
+function WizardDone(id)
+  local row = db("messages"):find(id)
+  if not row then Page.not_found() end
+  return <section><h1 id="done-h">Order {id} by {row.author}</h1><pre id="done-body">{row.body}</pre></section>
+end

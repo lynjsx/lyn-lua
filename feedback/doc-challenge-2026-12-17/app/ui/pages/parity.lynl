@@ -1,0 +1,147 @@
+-- Parity: the same derived computations run during SSR (LuaJIT) and in the browser (compiled JS).
+-- Click "bump" then "reset" to force the browser to recompute with the same inputs as SSR.
+
+function server_echo(v)
+  return v
+end
+
+function server_check(big, third, float)
+  return { big_ok = big == 2^53, third_ok = third == 1 / 3, float_ok = float == 0.1 + 0.2, big_minus = big - 2^53 }
+end
+
+function server_samples()
+  return {
+    big = 2^53 + 1,
+    negzero = -0.0,
+    third = 1 / 3,
+    float = 0.1 + 0.2,
+    list = { 1, 2, 3 },
+    numkeys = { [1] = "a", [2] = "b", [10] = "j" },
+    strkeys = { ["10"] = 2, ["2"] = 3, b = 1 },
+    empty = {},
+    nested = { { id = 1, tags = { "x", "y" } }, { id = 2, tags = {} } },
+    uni = "👩‍👩‍👧 é ﷽",
+  }
+end
+
+-- @route('/parity')
+function ParityPage()
+  Page.title("Parity")
+  local x = 0
+  local s = "Héllo, Wörld! 👩‍👩‍👧 a,b,,c  "
+  local fetched = ""
+  local bonly = ""
+
+  local nums = table.concat({
+    "A1=" .. (0.1 + 0.2 + x),
+    "A2=" .. (2^53 + 1 + x),
+    "A3=" .. (1e15 + x),
+    "A4=" .. (1 / 3 + x),
+    "A5=" .. tostring(-0.0 + x),
+    "A6=" .. tostring(1 / (0 + x)),
+    "A7=" .. tostring(-7 % 3 + x) .. "," .. tostring(7 % -3 + x) .. "," .. tostring(-7.5 % 2 + x),
+    "A8=" .. tostring(math.floor(-3.5 + x)) .. "," .. tostring(math.ceil(-3.5 + x)),
+    "A9=" .. number_format(1234567.891 + x, 2) .. "|" .. number_format(-0.5 + x, 0) .. "|" .. number_format(0.125 + x, 2) .. "|" .. number_format(1e21 + x, 0),
+    "A10=" .. string.format("%5.2f|%d|%x|%X|%o|%05d|%-4s|%s", 3.14159 + x, 42 + x, 255 + x, 255 + x, 8 + x, 42 + x, "ab", 0.1 + x),
+    "A11=" .. string.format("%q", "a\"b\n" .. x),
+    "A12=" .. tostring(tonumber("0x10") + x) .. "," .. tostring(tonumber("  12  ")) .. "," .. tostring(tonumber("1e2")) .. "," .. tostring(tonumber("z", 36)) .. "," .. tostring(tonumber("12abc")),
+    "A13=" .. tostring(123456789012345 + x) .. "," .. tostring(100000000000000 + x) .. "," .. tostring(2^63 + x),
+    "A14=" .. tostring(math.max(3, 7 + x, -1)) .. "," .. tostring(math.min(3, 7 + x, -1)) .. "," .. tostring(math.sqrt(2 + x)),
+    "A15=" .. tostring(math.fmod(-7 + x, 3)) .. "," .. tostring(math.abs(-0.0 + x)),
+    "A16=" .. tostring(10 / 4 + x) .. "," .. tostring(2^0.5 + x) .. "," .. tostring(1e-7 + x) .. "," .. tostring(123e-20 + x),
+  }, "\n")
+
+  local strs = table.concat({
+    "B1=" .. #s .. "," .. string.len(s) .. "," .. len(s),
+    "B2=" .. string.upper(s) .. "|" .. string.lower(s),
+    "B3=" .. string.sub(s, 2, 5) .. "|" .. string.sub(s, -4) .. "|" .. string.sub(s, 8, 8),
+    "B4=" .. tostring(string.find(s, "Wö")) .. "," .. tostring(string.find(s, "zzz")) .. "," .. tostring(string.find(s, ",", 9)),
+    "B5=" .. string.gsub(s, "l", "L"),
+    "B6=" .. string.rep("ab", 3, "-") .. "|" .. string.reverse("abc") .. "|" .. string.reverse("é"),
+    "B7=" .. string.byte(s, 2) .. "," .. string.byte(s, -1) .. "|" .. string.char(72, 105),
+    "B8=" .. trim(s) .. "|",
+    "B9=" .. table.concat(split(s, ","), "/") .. "|" .. #split(s, ",") .. "|" .. #split("", ","),
+    "B11=" .. str_replace("o", "0", s) .. "|" .. tostring(str_contains(s, "👩")) .. "|" .. tostring(str_starts_with(s, "Hé")),
+    "B12=" .. urlencode(s) .. "|" .. rawurlencode("a b+c/é"),
+    "B13=" .. escape_html("<a href='x'>&\"</a>"),
+    "B15=" .. s:upper() .. "|" .. s:sub(1, 3) .. "|" .. s:len() .. "|" .. ("x"):rep(3),
+  }, "\n")
+
+  local tabs = table.concat({
+    "C1=" .. json_encode({ b = 1, a = { 3, 2, 1 }, c = { x = true, y = false }, d = "é\n\"", e = 0.1 + 0.2 + x }),
+    "C2=" .. json_encode({ [1] = "a", [2] = "b", [4] = "d" }) .. "|" .. json_encode({}) .. "|" .. json_encode({ 1, nil, 3 }),
+    "C3=" .. json_encode(json_decode('{"10":1,"2":2,"b":3,"a":null,"n":9007199254740993}')),
+    "C4=" .. tostring(json_decode('{"1":"a"}')[1]) .. "," .. tostring(json_decode("[1,2")),
+    "C5=" .. table.concat(table_map({ 3, 1, 2 }, function(v, i) return v * i + x end), ","),
+    "C6=" .. table.concat(table_filter({ 1, 2, 3, 4, 5, 6 }, function(v) return v % 2 == 0 end), ","),
+    "C7=" .. tostring(table_reduce({ 1, 2, 3, 4 }, function(acc, v) return acc + v end, x)),
+    "C8=" .. table.concat(table_slice({ 1, 2, 3, 4, 5 }, 2, 4), ",") .. "|" .. table.concat(table_reverse({ 1, 2, 3 }), ","),
+    "C9=" .. tostring(table_sum({ 0.1, 0.2, x })) .. "|" .. #table_keys({ a = 1, b = 2 }),
+    "C10=" .. #{ 1, 2, nil, 4 } .. "|" .. #{ n = 1 } .. "|" .. len({ 1, 2, n = 3 }),
+    "C11=" .. table.concat(table_merge({ 1, 2 }, { 3 }), ",") .. "|" .. json_encode(table_merge({ a = 1, b = 2 }, { b = 3, c = 4 })),
+    "C12=" .. tostring(table_find({ 5, 6, 7 }, function(v) return v > 5 end)) .. "|" .. tostring(table_contains({ 1, 2 }, 2)),
+    "C13=" .. type(nil) .. type(1) .. type("") .. type({}) .. type(print),
+    "C14=" .. tostring(1 == 1.0) .. tostring("1" == 1) .. tostring(nil == false) .. tostring(0 and true),
+    "C15=" .. tostring("10" + 1 + x) .. "|" .. tostring("0x10" + 0 + x) .. "|" .. tostring("1e1" * 2 + x),
+  }, "\n")
+
+  local sortout = table.concat((function()
+    local t = { 5, 3, 10, 1, 2, 2, 8, -1, 0.5 }
+    table.sort(t)
+    local w = { "banana", "Apple", "cherry", "apple", "Banana", "éclair", "zebra" }
+    table.sort(w)
+    local r = { 5, 3, 10, 1 }
+    table.sort(r, function(a, b) return a > b end)
+    return { table.concat(t, ","), table.concat(w, ","), table.concat(r, ","), tostring(x) }
+  end)(), "|")
+
+  return (
+    <main>
+      <h1>Parity</h1>
+      <button id="bump" type="button" onClick={function() x = x + 1 end}>bump</button>
+      <button id="reset" type="button" onClick={function() x = 0 end}>reset</button>
+      <button id="fetch" type="button" onClick={function()
+        local r = server_samples()
+        local e = server_echo({ a = 1, list = { 1, 2 }, big = 2^53 + 1, neg = -0.0 })
+        fetched = json_encode(r) .. "\n" .. json_encode(e) .. "\n" .. tostring(r.big) .. "," .. tostring(r.negzero) .. "," .. tostring(r.third) .. "," .. #r.list .. "," .. #r.empty .. "," .. tostring(r.numkeys[10]) .. "," .. tostring(r.strkeys["10"]) .. "," .. tostring(r.strkeys[10]) .. "," .. #r.nested[1].tags .. "," .. r.nested[1].tags[2] .. "," .. #r.uni .. "\nP1=" .. tostring(r.big - 9007199254740992) .. "," .. tostring(r.third == 1 / 3) .. "," .. tostring(r.float == 0.1 + 0.2) .. "," .. tostring(e.big == 2^53)
+      end}>fetch</button>
+      <button id="bonly-btn" type="button" onClick={function()
+        bonly = table.concat({
+          "D1=" .. strlen(s) .. "," .. strtoupper("ab") .. "," .. strtolower("AB"),
+          "D2=" .. ltrim("  x ") .. "|" .. rtrim("  x ") .. "|",
+          "D3=" .. slugify(s) .. "|" .. humanize("due_date") .. "|" .. humanize("dueDate"),
+          "D4=" .. substr("abcdef", 1, 3) .. "|" .. substr("abcdef", -2),
+          "D5=" .. table.concat(table_unique({ 1, 2, 1, "1", 3 }), ",") .. "|" .. table_count({ a = 1, b = 2, 3 }) .. "|" .. tostring(in_array("2", { 1, 2 })),
+          "D6=" .. implode("-", explode(",", "a,b,c")) .. "|" .. array_sum({ 1, 2.5 }) .. "|" .. nl2br("a\nb") .. "|" .. htmlspecialchars("<&>"),
+          "D7=" .. tostring(round(2.5)) .. "," .. tostring(round(-2.5)) .. "," .. tostring(math.round(0.5)) .. "," .. tostring(math.clamp(15, 0, 10)) .. "," .. tostring(abs(-3)) .. "," .. tostring(floor(1.7)) .. "," .. tostring(ceil(1.2)),
+          "D8=" .. http_build_query({ a = 1, b = "x y", c = "é&" }),
+          "D9=" .. type(time()),
+        }, "\n")
+      end}>browser only</button>
+      <pre id="bonly">{bonly}</pre>
+      <p>x=<span id="x">{x}</span></p>
+      <pre id="nums">{nums}</pre>
+      <pre id="strs">{strs}</pre>
+      <pre id="tabs">{tabs}</pre>
+      <pre id="sort">{sortout}</pre>
+      <pre id="fetched">{fetched}</pre>
+      <button id="sendnums" type="button" onClick={function()
+        local c = server_check(2^53, 1 / 3, 0.1 + 0.2)
+        fetched = "S1=" .. tostring(c.big_ok) .. "," .. tostring(c.third_ok) .. "," .. tostring(c.float_ok) .. "," .. tostring(c.big_minus)
+      end}>send nums</button>
+      <button id="cutemoji" type="button" onClick={function()
+        local cut = string.sub("😀x", 1, 1)
+        local r = server_echo(cut)
+        fetched = "CUT=" .. #cut .. ":" .. tostring(r)
+      end}>cut emoji</button>
+      <button id="burst" type="button" onClick={function()
+        local t0 = Date.now()
+        local sum = 0
+        for i = 1, 200 do
+          sum = sum + server_echo(i)
+        end
+        fetched = "BURST sum=" .. sum .. " ms=" .. (Date.now() - t0)
+      end}>burst</button>
+    </main>
+  )
+end

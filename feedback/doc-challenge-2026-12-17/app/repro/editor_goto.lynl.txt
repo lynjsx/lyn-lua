@@ -1,0 +1,191 @@
+-- Heavy client logic: nested state (records with nested lists), add/remove/reorder/edit, keyed lists,
+-- client-side validation, string parsing in handlers, derived state, hydration of awkward values.
+
+function save_board(groups)
+  local v = validate({ groups = groups }, { groups = "required|array", ["groups.*.name"] = "required|string|min:2|max:40" })
+  local total = 0
+  for _, g in ipairs(v.groups) do total = total + #(g.items or {}) end
+  return { ok = true, groups = #v.groups, items = total }
+end
+
+-- @route('/editor')
+function EditorPage()
+  Page.title("Editor")
+  local groups = {
+    { id = 1, name = "Inbox", items = { { id = 11, text = "alpha", qty = 2 }, { id = 12, text = "beta <b>", qty = 0 } } },
+    { id = 2, name = "Later", items = {} },
+  }
+  local nextId = 100
+  local draft = ""
+  local errors = {}
+  local log = ""
+  local third = 1 / 3
+  local big = 2^53
+  local negz = -0.0
+  local hole = { 1, 2, 3 }
+  local mixed = { [1] = "one", ["1"] = "string-one", [3] = "three" }
+  local saved = ""
+
+  local totalItems = table_reduce(groups, function(acc, g) return acc + #g.items end, 0)
+  local totalQty = table_reduce(groups, function(acc, g)
+    return acc + table_reduce(g.items, function(a, it) return a + (tonumber(it.qty) or 0) end, 0)
+  end, 0)
+  local summary = table.concat(table_map(groups, function(g) return g.name .. ":" .. #g.items end), " | ")
+  local hydr = tostring(third * 3 == 1) .. "," .. tostring(big == 2^53) .. "," .. tostring(1 / negz) .. "," .. tostring(#hole) .. "," .. tostring(mixed[1]) .. "," .. tostring(mixed["1"])
+
+  -- Parse "group: text x qty" commands, e.g. "Inbox: buy milk x3; Later: call bob"
+  local function addFromDraft()
+    errors = {}
+    local cmds = split(draft, ";")
+    local added = 0
+    for i, raw in ipairs(cmds) do
+      local cmd = trim(raw)
+      if cmd == "" then goto continue end
+      local colon = string.find(cmd, ":")
+      if not colon then
+        errors = table_merge(errors, { "Command " .. i .. " has no group: '" .. cmd .. "'" })
+        goto continue
+      end
+      local gname = trim(string.sub(cmd, 1, colon - 1))
+      local rest = trim(string.sub(cmd, colon + 1))
+      local qty = 1
+      local xpos = string.find(rest, " x")
+      if xpos then
+        local q = tonumber(string.sub(rest, xpos + 2))
+        if q == nil or q < 0 or q ~= math.floor(q) then
+          errors = table_merge(errors, { "Command " .. i .. ": bad quantity" })
+          goto continue
+        end
+        qty = q
+        rest = trim(string.sub(rest, 1, xpos - 1))
+      end
+      if #rest < 2 then
+        errors = table_merge(errors, { "Command " .. i .. ": text too short" })
+        goto continue
+      end
+      local found = false
+      local newGroups = {}
+      for gi, g in ipairs(groups) do
+        if string.lower(g.name) == string.lower(gname) then
+          found = true
+          nextId = nextId + 1
+          newGroups[gi] = { id = g.id, name = g.name, items = table_merge(g.items, { { id = nextId, text = rest, qty = qty } }) }
+          added = added + 1
+        else
+          newGroups[gi] = g
+        end
+      end
+      if not found then
+        errors = table_merge(errors, { "Command " .. i .. ": unknown group '" .. gname .. "'" })
+      else
+        groups = newGroups
+      end
+      ::continue::
+    end
+    log = "added " .. added .. ", errors " .. #errors
+    if #errors == 0 then draft = "" end
+  end
+
+  local function removeItem(gid, iid)
+    groups = table_map(groups, function(g)
+      if g.id ~= gid then return g end
+      return { id = g.id, name = g.name, items = table_filter(g.items, function(it) return it.id ~= iid end) }
+    end)
+  end
+
+  local function moveItem(gid, idx, delta)
+    groups = table_map(groups, function(g)
+      if g.id ~= gid then return g end
+      local items = table_slice(g.items, 1, #g.items)
+      local j = idx + delta
+      if j < 1 or j > #items then return g end
+      local tmp = items[idx]
+      items[idx] = items[j]
+      items[j] = tmp
+      return { id = g.id, name = g.name, items = items }
+    end)
+  end
+
+  local function bumpQty(gid, iid, d)
+    groups = table_map(groups, function(g)
+      if g.id ~= gid then return g end
+      return { id = g.id, name = g.name, items = table_map(g.items, function(it)
+        if it.id == iid then return { id = it.id, text = it.text, qty = math.max(0, it.qty + d) } end
+        return it
+      end) }
+    end)
+  end
+
+  local function renameGroup(gid, name)
+    groups = table_map(groups, function(g)
+      if g.id == gid then return { id = g.id, name = name, items = g.items } end
+      return g
+    end)
+  end
+
+  local function addGroup()
+    nextId = nextId + 1
+    groups = table_merge(groups, { { id = nextId, name = "Group " .. nextId, items = {} } })
+  end
+
+  local function sortGroup(gid)
+    groups = table_map(groups, function(g)
+      if g.id ~= gid then return g end
+      local items = table_slice(g.items, 1, #g.items)
+      table.sort(items, function(a, b)
+        if a.qty ~= b.qty then return a.qty > b.qty end
+        return a.text < b.text
+      end)
+      return { id = g.id, name = g.name, items = items }
+    end)
+  end
+
+  local function save()
+    local r = save_board(groups)
+    saved = "saved " .. r.groups .. " groups, " .. r.items .. " items"
+  end
+
+  return (
+    <main>
+      <h1>Editor (<span id="ti">{totalItems}</span> items, qty <span id="tq">{totalQty}</span>)</h1>
+      <p id="summary">{summary}</p>
+      <p id="hydr">{hydr}</p>
+      <textarea id="draft" value={draft} onInput={function(e) draft = e.target.value end}></textarea>
+      <button id="add" type="button" onClick={addFromDraft}>Add</button>
+      <button id="addgroup" type="button" onClick={addGroup}>Add group</button>
+      <button id="save" type="button" onClick={save}>Save</button>
+      <p id="log">{log}</p>
+      <p id="saved">{saved}</p>
+      {#errors > 0 and (
+        <ul id="errors">
+          {table_map(errors, function(e, i) return <li key={i}>{e}</li> end)}
+        </ul>
+      ) or nil}
+      <div id="groups">
+        {table_map(groups, function(g)
+          return (
+            <section key={g.id} class="group" data-gid={g.id}>
+              <input class="gname" value={g.name} onInput={function(e) renameGroup(g.id, e.target.value) end} />
+              <button class="sort" type="button" onClick={function() sortGroup(g.id) end}>sort</button>
+              {#g.items == 0 and <p class="empty">empty</p> or (
+                <ol>
+                  {table_map(g.items, function(it, idx)
+                    return (
+                      <li key={it.id} data-iid={it.id} class={it.qty == 0 and "zero" or "nz"}>
+                        <span class="text">{it.text}</span> x<span class="qty">{it.qty}</span>
+                        <button class="up" type="button" disabled={idx == 1} onClick={function() moveItem(g.id, idx, -1) end}>up</button>
+                        <button class="down" type="button" disabled={idx == #g.items} onClick={function() moveItem(g.id, idx, 1) end}>down</button>
+                        <button class="inc" type="button" onClick={function() bumpQty(g.id, it.id, 1) end}>+</button>
+                        <button class="del" type="button" onClick={function() removeItem(g.id, it.id) end}>del</button>
+                      </li>
+                    )
+                  end)}
+                </ol>
+              )}
+            </section>
+          )
+        end)}
+      </div>
+    </main>
+  )
+end

@@ -1,0 +1,30 @@
+function check_name(name)
+  local v = validate({ name = name }, { name = "required|string|min:3" })
+  return { ok = true, name = v.name }
+end
+
+-- @route('/callfn')
+function CallFnPage()
+  local data, status, err, loading, run = call(check_name, { lazy = true })
+  local edata, estatus, eerr, eloading, erun = call("/api/expr", { method = "POST", lazy = true })
+  local cdata, cstatus, cerr, cloading, crun = call("/api/expr", { method = "POST", lazy = true, credentials = "same-origin" })
+  local pdata, pstatus, perr, ploading, prun, pprog = call("/api/expr", { method = "POST", lazy = true })
+  local gdata, gstatus, gerr = call("/api/query?a=1&n=5")
+  local name = ""
+  local expr = "1+2*3"
+  return (
+    <main>
+      <input id="n" value={name} onInput={function(e) name = e.target.value end} />
+      <button id="go" type="button" onClick={function() run(name) end}>go</button>
+      <p id="st">{status}|{err}|{loading and "loading" or "idle"}|{data and data.name or "-"}</p>
+      <input id="ex" value={expr} onInput={function(e) expr = e.target.value end} />
+      <button id="ego" type="button" onClick={function() erun({ src = expr }) end}>eval</button>
+      <button id="cgo" type="button" onClick={function() crun({ src = expr }) end}>eval-cred</button>
+      <p id="cst">{cstatus}|{cerr}|{cdata and cdata.text or "-"}</p>
+      <button id="pgo" type="button" onClick={function() prun({ src = expr }) end}>eval-6slot</button>
+      <p id="pst">{pstatus}|{perr}|{pdata and pdata.text or "-"}|{pprog}</p>
+      <p id="gst">{gstatus}|{gerr}|{gdata and gdata.n or "-"}</p>
+      <p id="est">{estatus}|{eerr}|{edata and edata.text or "-"}</p>
+    </main>
+  )
+end

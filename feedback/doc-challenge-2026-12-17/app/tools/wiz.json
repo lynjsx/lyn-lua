@@ -1,0 +1,21 @@
+{"captureRequests": ["/_lyn/rpc", "/wizard"], "steps": [
+ {"goto": "http://127.0.0.1:9280/wizard/step2", "wait": 800},
+ {"eval": "location.pathname + ' | ' + document.querySelector('h1').textContent", "label": "step2 without step1 -> redirect"},
+ {"type": ["#name", "Zoë <script>x</script>"]},
+ {"type": ["#email", "zoe@example.com"]},
+ {"click": "#next1", "wait": 1200},
+ {"eval": "location.pathname + ' | ' + document.querySelector('h1').textContent", "label": "after step1"},
+ {"type": ["#lines", "3 x ABC1\n  10X widget9 \n0 x zero0\nfoo"]},
+ {"click": "#next2", "wait": 1200},
+ {"eval": "location.pathname + ' | ' + document.getElementById('preview').textContent + ' | ' + document.getElementById('status').textContent", "label": "step2 invalid lines"},
+ {"type": ["#lines", "3 x ABC1\n  10X widget9 \n2x éèü1"]},
+ {"click": "#next2", "wait": 1200},
+ {"eval": "location.pathname + ' | ' + document.getElementById('preview').textContent", "label": "step2 unicode sku"},
+ {"type": ["#lines", "3 x ABC1\n  10X widget9 "]},
+ {"click": "#next2", "wait": 1500},
+ {"eval": "location.pathname + ' | ' + (document.getElementById('items')||{}).textContent + ' | ' + (document.getElementById('total')||{}).textContent + ' | ' + (document.getElementById('who')||{}).innerHTML", "label": "step3"},
+ {"click": "#finish", "wait": 1500},
+ {"eval": "location.pathname + ' | ' + document.body.innerText.slice(0,300)", "label": "done"},
+ {"goto": "http://127.0.0.1:9280/wizard/step3", "wait": 800},
+ {"eval": "location.pathname", "label": "step3 after finish -> redirect"}
+]}

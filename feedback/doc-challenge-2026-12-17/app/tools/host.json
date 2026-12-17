@@ -1,0 +1,11 @@
+{"captureRequests": ["/_lyn/rpc"], "steps": [
+ {"goto": "http://127.0.0.1:9280/hostile?q=start", "wait": 800},
+ {"type": ["#liveinp", "\" onmouseover=\"alert(1)\" x=\"<img src=x onerror=alert(2)>"]},
+ {"eval": "JSON.stringify({title: document.getElementById('live').getAttribute('title'), attrs: document.getElementById('live').getAttributeNames(), html: document.getElementById('live').innerHTML, imgs: document.querySelectorAll('#live img').length})", "label": "client-updated attr/text"},
+ {"type": ["#liveinp", "a\u0000b\u0007c‮evil"]},
+ {"click": "#len", "wait": 800},
+ {"eval": "document.getElementById('result').textContent", "label": "ctrl chars RPC"},
+ {"eval": "(()=>{const t0=performance.now(); const el=document.getElementById('liveinp'); el.value='y'.repeat(1000000); el.dispatchEvent(new Event('input',{bubbles:true})); return Math.round(performance.now()-t0)})()", "label": "1MB input render ms"},
+ {"eval": "(async()=>{const t0=performance.now(); document.getElementById('len').click(); for(let i=0;i<100;i++){await new Promise(r=>setTimeout(r,50)); if(document.getElementById('result').textContent.startsWith('1000000')) break;} return Math.round(performance.now()-t0)+'ms '+document.getElementById('result').textContent.slice(0,30)})()", "label": "1MB RPC roundtrip"},
+ {"eval": "document.getElementById('live').textContent.length", "label": "live text length"}
+]}

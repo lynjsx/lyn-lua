@@ -1,0 +1,59 @@
+-- ui/pages/notes.lynl
+
+-- Lowercase function: runs ONLY on the LuaJIT server.
+-- Because NotesPage calls it inside an event handler, Lyn exposes it as a CSRF-protected RPC.
+function save_note(text)
+  local clean = validate(
+    { text = trim(tostring(text or "")) },
+    { text = "required|string|min:2|max:120" }
+  )
+  return {
+    saved = string.upper(clean.text),
+    timestamp = os.date("%H:%M:%S"),
+  }
+end
+
+-- Capitalized function: UI Component.
+-- @route('/notes')
+function NotesPage()
+  Page.title("Quick Notes — My App")
+
+  -- Mutated inside handlers below -> automatically becomes reactive browser state!
+  local draft = ""
+  local status = ""
+  local history = {}
+
+  -- Helper computed from reactive state -> automatically updates in the browser!
+  local remaining = 120 - #draft
+
+  local function submitNote()
+    if trim(draft) == "" then return end
+    -- Looks like a normal synchronous Lua call!
+    -- The compiler rewrites this to `await __lyn.callServer(...)` in the browser.
+    local res = save_note(draft)
+    history = table_merge({ res.saved .. " (" .. res.timestamp .. ")" }, history)
+    status = "Saved at " .. res.timestamp
+    draft = ""
+  end
+
+  return (
+    <main>
+      <h1>Quick Notes</h1>
+      <p>Characters remaining: <strong>{remaining}</strong></p>
+      <div>
+        <input
+          value={draft}
+          placeholder="Type a note..."
+          onInput={function(e) draft = e.target.value end}
+        />
+        <button type="button" onClick={submitNote}>Save on Server</button>
+      </div>
+      {status ~= "" and <p>{status}</p> or nil}
+      <ul>
+        {table_map(history, function(item, i)
+          return <li key={i}>{item}</li>
+        end)}
+      </ul>
+    </main>
+  )
+end

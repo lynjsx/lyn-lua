@@ -1,0 +1,20 @@
+function OneLine(title) return <div class="oneline">{title}</div> end
+
+function MultiLine(title)
+  return <div class="multiline">{title}</div>
+end
+
+function Wrap(title, children)
+  return <div class="wrap" title={title}>{children}</div>
+end
+
+-- @route('/kids3')
+function Kids3Page()
+  return (
+    <main>
+      <OneLine title="one" />
+      <MultiLine title="multi" />
+      <Wrap title="w"><b>child</b><i>second</i></Wrap>
+    </main>
+  )
+end

@@ -1,0 +1,23 @@
+function FileUploadCard(taskId)
+  local data, status, err, loading, upload, progress = call("/api/tasks/" .. tostring(taskId) .. "/attachments", {
+    method = "POST",
+    lazy = true,
+  })
+
+  local function handleFileChange(e)
+    local file = e.target.files and e.target.files[1]
+    if file then
+      upload(file)
+    end
+  end
+
+  return (
+    <div class="upload-box">
+      <input type="file" onChange={handleFileChange} />
+      {loading and <p>Uploading: <strong>{progress}%</strong></p> or nil}
+      {err and <p class="error">{err}</p> or nil}
+      {status == "success" and data and <p>Saved: {data.attachment.filename}</p> or nil}
+    </div>
+  )
+end
+

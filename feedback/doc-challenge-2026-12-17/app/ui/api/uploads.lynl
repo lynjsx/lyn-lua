@@ -1,0 +1,41 @@
+local Storage = require("lyn.storage.storage")
+
+-- @route('POST', '/api/tasks/{id}/attachments')
+-- @param id int
+-- @param file UploadedFile
+function api_upload_attachment(id, file)
+  file:validate({
+    field = "file",
+    max_bytes = 5 * 1024 * 1024,
+    min_bytes = 1,
+    allowed_extensions = { "png", "jpg", "jpeg", "webp", "pdf", "csv", "txt" },
+    allowed_mimes = { "image/png", "image/jpeg", "image/webp", "application/pdf", "text/csv", "text/plain" },
+  })
+  local stored_path = file:store("attachments/task_" .. tostring(id))
+  local aid = db("attachments"):insert_get_id({
+    filename = file.name, storage_path = stored_path, mime_type = file.mime_type, size_bytes = file.size,
+  })
+  return {
+    ok = true,
+    attachment = db("attachments"):find(aid),
+    safe_type = file:safe_content_type(),
+    download_url = Storage.temporary_url(stored_path, 600),
+  }
+end
+
+-- @route('GET', '/storage/{path}')
+-- @param path string
+-- @param req Request
+function download_signed_file(path, req)
+  local Response = require("lyn.http.response")
+  local disk = Storage.disk("local")
+  if not disk:verify_temporary_url(path, req.query.expires, req.query.sig) then
+    RpcError.raise("Link expired or invalid signature", 403)
+  end
+  local bytes = disk:get(path)
+  if not bytes then RpcError.raise("File not found", 404) end
+  return Response.new(200, {
+    ["Content-Type"] = "application/octet-stream",
+    ["Content-Disposition"] = 'attachment; filename="' .. path:gsub(".*/", "") .. '"',
+  }, bytes)
+end

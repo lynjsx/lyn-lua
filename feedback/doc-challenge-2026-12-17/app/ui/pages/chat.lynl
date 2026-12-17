@@ -1,0 +1,53 @@
+-- Realtime chat with live(), plus a rapid-click counter backed by the server.
+local Session = require("lyn.auth.session")
+
+function get_messages()
+  return db("messages"):order_by("id", "desc"):limit(20):get()
+end
+
+-- @param author string
+-- @param body string
+function post_message(author, body)
+  local v = validate({ author = trim(author), body = body }, { author = "required|string|min:1|max:40", body = "required|string|min:1|max:2000" })
+  local id = db("messages"):insert_get_id({ author = v.author, body = v.body })
+  return { id = id }
+end
+
+function bump_counter()
+  local n = (Session.get("clicks") or 0) + 1
+  Session.put("clicks", n)
+  return n
+end
+
+-- @route('/chat')
+function ChatPage()
+  Page.title("Chat")
+  local msgs = live(get_messages())
+  local author = "anon"
+  local body = ""
+  local clicks = 0
+  local serverClicks = 0
+  local function send()
+    if trim(body) == "" then return end
+    post_message(author, body)
+    body = ""
+  end
+  return (
+    <section>
+      <h1>Chat (<span id="mcount">{#msgs}</span>)</h1>
+      <input id="author" value={author} onInput={function(e) author = e.target.value end} />
+      <input id="body" value={body} onInput={function(e) body = e.target.value end} />
+      <button id="send" type="button" onClick={send}>Send</button>
+      <button id="click" type="button" onClick={function()
+        clicks = clicks + 1
+        serverClicks = bump_counter()
+      end}>click</button>
+      <p id="clicks">{clicks}/{serverClicks}</p>
+      <ul id="msgs">
+        {table_map(msgs, function(m)
+          return <li key={m.id} data-id={m.id}><b>{m.author}</b>: {m.body}</li>
+        end)}
+      </ul>
+    </section>
+  )
+end

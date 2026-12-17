@@ -1,0 +1,107 @@
+-- Heavy server rendering: deep nesting, recursion, conditionals, nested loops, edge values.
+
+local function build_tree(spine_depth, fan)
+  local next_id = 0
+  local function mk(name)
+    next_id = next_id + 1
+    return { id = next_id, name = name, children = {} }
+  end
+  local root = mk("root")
+  local cur = root
+  for d = 1, spine_depth do
+    for f = 1, fan do
+      table.insert(cur.children, mk("leaf-" .. d .. "-" .. f))
+    end
+    local nxt = mk("spine-" .. d)
+    table.insert(cur.children, nxt)
+    cur = nxt
+  end
+  return root, next_id
+end
+
+local function grade(n)
+  if n == nil then return "none"
+  elseif n ~= n then return "nan"
+  elseif n == math.huge then return "inf"
+  elseif n < -100 then return "very-negative"
+  elseif n < 0 then return "negative"
+  elseif n == 0 then return (1 / n < 0) and "negative-zero" or "zero"
+  elseif n < 1 then return "fraction"
+  elseif n < 10 then return "small"
+  elseif n < 100 then return "medium"
+  elseif n < 1000 then return "large"
+  elseif n < 2^53 then return "huge"
+  else return "beyond-2^53" end
+end
+
+-- @route('/render')
+function RenderPage()
+  Page.title("Heavy render")
+  local spine = 60
+  local fan = 32
+  local tree, total = build_tree(spine, fan)
+  local samples = { -1000, -5, -0.0, 0, 0.25, 3, 42, 512, 5000, 2^53 + 1, 0.1 + 0.2, 1/0, 0/0 }
+  local empty = {}
+  local grid = {}
+  for i = 1, 4 do
+    local row = {}
+    for j = 1, 4 do
+      local cell = {}
+      for k = 1, 4 do cell[k] = i * 100 + j * 10 + k end
+      row[j] = cell
+    end
+    grid[i] = row
+  end
+  local maybe = nil
+  local zero = 0
+
+  return (
+    <main>
+      <h1>Heavy render ({total} tree nodes)</h1>
+      <DeepStack label="alpha &lt;b&gt;" />
+      <h2>Edge values</h2>
+      <ul id="edges">
+        <li id="e-nil">nil:[{maybe}]</li>
+        <li id="e-zero">zero:[{zero}] truthy:[{zero and "yes" or "no"}]</li>
+        <li id="e-negzero">negzero:[{-0.0}]</li>
+        <li id="e-big">big:[{2^53 + 1}] fmt:[{string.format("%d", 2^53 + 1)}] tostring:[{tostring(2^53 + 1)}]</li>
+        <li id="e-float">float:[{0.1 + 0.2}] eq:[{(0.1 + 0.2 == 0.3) and "eq" or "neq"}] fmt17:[{string.format("%.17g", 0.1 + 0.2)}]</li>
+        <li id="e-inf">inf:[{1/0}] ninf:[{-1/0}] nan:[{tostring(0/0)}]</li>
+        <li id="e-bool">true:[{true}] false:[{false}]</li>
+        <li id="e-empty">empty:[{#empty}] {#empty == 0 and <em>empty list</em> or <em>non-empty</em>}</li>
+        <li id="e-empty-map">[{table_map(empty, function(x) return <b>{x}</b> end)}]</li>
+      </ul>
+      <h2>If/elseif chain</h2>
+      <ol id="grades">
+        {table_map(samples, function(n, i)
+          return <li key={i} class={grade(n)}>{tostring(n)} => {grade(n)}</li>
+        end)}
+      </ol>
+      <h2>Nested loops with skip and early exit</h2>
+      <div id="grid">
+        {table_map(grid, function(row, i)
+          if i == 3 then return nil end
+          return (
+            <section key={"r" .. i}>
+              {table_map(row, function(cell, j)
+                if j > 3 then return nil end
+                local parts = {}
+                for _, v in ipairs(cell) do
+                  if v % 2 == 0 then goto continue end
+                  if v % 10 == 3 then break end
+                  parts[#parts + 1] = v
+                  ::continue::
+                end
+                return <span key={"c" .. i .. j} data-v={table.concat(parts, ",")}>{table.concat(parts, ",")};</span>
+              end)}
+            </section>
+          )
+        end)}
+      </div>
+      <h2>Short-circuit in markup</h2>
+      <p id="sc">{maybe and maybe.field or "fallback"} | {(zero == 0 and nil) or "nil-or"} | {false or nil or "chain"} | {#samples > 3 and #samples < 100 and "mid" or "out"}</p>
+      <h2>Tree</h2>
+      <ul id="tree"><TreeNode node={tree} depth={0} /></ul>
+    </main>
+  )
+end

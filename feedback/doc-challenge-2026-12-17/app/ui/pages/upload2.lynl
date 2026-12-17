@@ -1,0 +1,17 @@
+-- @route('/upload2')
+function Upload2Page()
+  local data, status, err, loading, upload, progress = call("/api/tasks/7/attachments", { method = "POST", lazy = true, credentials = "same-origin" })
+  local picked = ""
+  local function handleFileChange(e)
+    local file = e.target.files and e.target.files.item(0)
+    picked = "picked:" .. tostring(file and file.name) .. ":" .. type(e.target.files)
+    if file then upload(file) end
+  end
+  return (
+    <div class="upload-box">
+      <input type="file" onChange={handleFileChange} />
+      <p id="picked">{picked}</p><p id="st">{status}|{err}|{loading and "loading" or "idle"}|{progress}</p>
+      {status == "success" and data and <p>Saved: {data.attachment.filename}</p> or nil}
+    </div>
+  )
+end

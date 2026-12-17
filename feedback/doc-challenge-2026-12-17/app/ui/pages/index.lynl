@@ -1,0 +1,11 @@
+-- @route('/')
+function HomePage()
+  local count = 0
+  return (
+    <main>
+      <h1>Welcome to lyn-lua-app</h1>
+      <p>Powered by Lyn Lua (LuaJIT + JSX).</p>
+      <button type="button" onClick={function() count = count + 1 end}>Clicked {count} times</button>
+    </main>
+  )
+end

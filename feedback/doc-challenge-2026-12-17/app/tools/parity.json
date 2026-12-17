@@ -1,0 +1,12 @@
+{"captureRequests": ["/_lyn/rpc"], "steps": [
+ {"goto": "http://127.0.0.1:9280/parity", "wait": 800},
+ {"eval": "JSON.stringify({nums:document.getElementById('nums').textContent, strs:document.getElementById('strs').textContent, tabs:document.getElementById('tabs').textContent, sort:document.getElementById('sort').textContent})", "label": "ssr-dom"},
+ {"click": "#bump", "wait": 300},
+ {"eval": "document.getElementById('x').textContent + ' | ' + document.getElementById('nums').textContent.split('\\n')[0]", "label": "after bump"},
+ {"click": "#reset", "wait": 300},
+ {"eval": "JSON.stringify({nums:document.getElementById('nums').textContent, strs:document.getElementById('strs').textContent, tabs:document.getElementById('tabs').textContent, sort:document.getElementById('sort').textContent})", "label": "browser-dom"},
+ {"click": "#bonly-btn", "wait": 300},
+ {"eval": "document.getElementById('bonly').textContent", "label": "bonly"},
+ {"click": "#fetch", "wait": 800},
+ {"eval": "document.getElementById('fetched').textContent", "label": "fetched"}
+]}

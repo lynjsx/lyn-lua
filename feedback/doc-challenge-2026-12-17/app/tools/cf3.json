@@ -1,0 +1,16 @@
+{"captureRequests": ["/api/"], "steps": [
+ {"goto": "http://127.0.0.1:9280/callfn", "wait": 1200},
+ {"eval": "document.getElementById('gst').textContent", "label": "auto GET call"},
+ {"click": "#cgo", "wait": 800},
+ {"eval": "document.getElementById('cst').textContent", "label": "cred ok"},
+ {"click": "#pgo", "wait": 800},
+ {"eval": "document.getElementById('pst').textContent", "label": "6slot ok"},
+ {"type": ["#ex", "2^"]},
+ {"click": "#cgo", "wait": 800},
+ {"eval": "document.getElementById('cst').textContent", "label": "cred bad expr"},
+ {"click": "#pgo", "wait": 800},
+ {"eval": "document.getElementById('pst').textContent", "label": "6slot bad expr"},
+ {"type": ["#ex", "1/0"]},
+ {"click": "#cgo", "wait": 800},
+ {"eval": "document.getElementById('cst').textContent", "label": "cred 500"}
+]}

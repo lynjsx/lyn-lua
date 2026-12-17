@@ -1,0 +1,17 @@
+-- Recursive component rendering a tree.
+function TreeNode(node, depth)
+  depth = depth or 0
+  local kids = node.children or {}
+  return (
+    <li key={node.id} data-depth={depth} class={depth % 2 == 0 and "even" or "odd"}>
+      <span>{node.name}</span>
+      {#kids > 0 and (
+        <ul>
+          {table_map(kids, function(c)
+            return <TreeNode node={c} depth={depth + 1} />
+          end)}
+        </ul>
+      ) or nil}
+    </li>
+  )
+end
