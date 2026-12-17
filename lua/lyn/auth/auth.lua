@@ -98,9 +98,46 @@ local function load_user_by_id(id)
   return ok and row or nil
 end
 
+-- A keyed hash of the account's id and stored password hash. The session keeps it from sign-in on; when the password
+-- changes (or is reset) it no longer matches and every session signed in before is out (H-53).
+local function fingerprint(row)
+  if type(row) ~= "table" then return nil end
+  local stored = row[config.password_column]
+  if type(stored) ~= "string" or stored == "" then return nil end
+  return Signing.mac("auth-session", tostring(row[config.id_column]) .. "\n" .. stored)
+end
+
+local function put_fingerprint(key, row)
+  local fp = fingerprint(row)
+  if fp then Session.put(key, fp) else Session.forget(key) end
+end
+
+-- Columns that are secrets, whatever the table calls them.
+local function is_secret_column(name)
+  if name == config.password_column then return true end
+  local low = tostring(name):lower()
+  for _, word in ipairs({ "password", "passwd", "secret", "token", "api_key", "apikey", "private_key", "recovery_code" }) do
+    if low:find(word, 1, true) then return true end
+  end
+  return false
+end
+
+-- A user row (or model) without its password hash and other secret columns, to show or to send to another service.
+function M.public_row(user)
+  if type(user) ~= "table" then return user end
+  local src = type(user.to_table) == "function" and user:to_table() or user
+  local out = {}
+  for k, v in pairs(src) do
+    if not is_secret_column(k) then out[k] = v end
+  end
+  return out
+end
+
 function M.attempt(identity, password)
   local Db = require("lyn.db.db")
   if not Db.has(config.connection) then return nil end
+  -- From JSON these can be anything: only a name and a password are tried.
+  if type(identity) ~= "string" and type(identity) ~= "number" then return nil end
   local row = Db.table(config.table, config.connection)
     :where(config.identity_column, identity)
     :first()
@@ -110,6 +147,10 @@ function M.attempt(identity, password)
     return nil
   end
   local stored = row[config.password_column]
+  if type(stored) ~= "string" or stored == "" then -- an account without a password (social login): same time, no login
+    M.verify(tostring(password or ""), get_dummy_hash())
+    return nil
+  end
   if not M.verify(tostring(password or ""), stored) then
     return nil
   end
@@ -131,7 +172,9 @@ function M.login(user_or_id)
   if id == nil then error("Auth.login requires a user id or row with '" .. config.id_column .. "'") end
   Session.regenerate()
   Session.put("_auth_id", id)
+  put_fingerprint("_auth_fp", load_user_by_id(id))
   Session.forget("_auth_impersonator")
+  Session.forget("_auth_impersonator_fp")
   stateless_user = nil
   propagated_user = nil
   if type(user_or_id) == "table" then
@@ -145,7 +188,9 @@ end
 
 function M.logout()
   Session.forget("_auth_id")
+  Session.forget("_auth_fp")
   Session.forget("_auth_impersonator")
+  Session.forget("_auth_impersonator_fp")
   Session.invalidate()
   cached_user = nil
   cache_loaded = false
@@ -165,13 +210,19 @@ function M.user()
   if propagated_user ~= nil then return propagated_user end
   if stateless_user ~= nil then return stateless_user end
   if cache_loaded then return cached_user end
-  local id = Session.get("_auth_id")
   cache_loaded = true
-  if id == nil then
-    cached_user = nil
-    return nil
+  cached_user = nil
+  -- An impersonated session (a dev tool) is worth nothing in production.
+  if Session.get("_auth_impersonator") ~= nil and Env.is_production() then return nil end
+  local id = Session.get("_auth_id")
+  if id == nil then return nil end
+  local row = load_user_by_id(id)
+  local fp = Session.get("_auth_fp")
+  if row ~= nil and fp ~= nil then
+    local now = fingerprint(row)
+    if not now or not crypto.timing_safe_equal(tostring(fp), now) then return nil end
   end
-  cached_user = load_user_by_id(id)
+  cached_user = row
   return cached_user
 end
 
@@ -182,7 +233,15 @@ function M.id()
   if stateless_user ~= nil then
     return type(stateless_user) == "table" and stateless_user[config.id_column] or stateless_user
   end
-  return Session.get("_auth_id")
+  local id = Session.get("_auth_id")
+  if id == nil then return nil end
+  -- The id of a deleted account, or of a session signed in before a password change, is nobody's. Without a way to
+  -- look accounts up (no loader, no database) the session's id is all there is.
+  if type(config.loader) == "function" or require("lyn.db.db").has(config.connection) then
+    return M.user() ~= nil and id or nil
+  end
+  if Session.get("_auth_impersonator") ~= nil and Env.is_production() then return nil end
+  return id
 end
 
 function M.check()
@@ -285,12 +344,17 @@ function M.authorize(ability, ...)
   return M.user()
 end
 
--- Studio dev impersonation
+-- Studio dev impersonation: becomes another account in this session only. Refused in production.
 function M.impersonate(user_or_id)
+  if Env.is_production() then error("Auth.impersonate is a development tool: not available in production", 2) end
   local target_id = type(user_or_id) == "table" and user_or_id[config.id_column] or user_or_id
   local orig_id = Session.get("_auth_impersonator") or Session.get("_auth_id") or "__guest__"
+  if Session.get("_auth_impersonator") == nil and Session.get("_auth_fp") ~= nil then
+    Session.put("_auth_impersonator_fp", Session.get("_auth_fp"))
+  end
   Session.put("_auth_impersonator", orig_id)
   Session.put("_auth_id", target_id)
+  put_fingerprint("_auth_fp", load_user_by_id(target_id))
   cached_user = type(user_or_id) == "table" and user_or_id or nil
   cache_loaded = cached_user ~= nil
   return M.user()
@@ -299,11 +363,15 @@ end
 function M.stop_impersonating()
   local orig = Session.get("_auth_impersonator")
   if orig == nil then return false end
+  local orig_fp = Session.get("_auth_impersonator_fp")
   Session.forget("_auth_impersonator")
+  Session.forget("_auth_impersonator_fp")
+  Session.forget("_auth_fp")
   if orig == "__guest__" then
     Session.forget("_auth_id")
   else
     Session.put("_auth_id", orig)
+    if orig_fp ~= nil then Session.put("_auth_fp", orig_fp) end
   end
   cached_user = nil
   cache_loaded = false
@@ -329,13 +397,7 @@ function M.impersonatable_accounts(limit)
   if not ok or type(rows) ~= "table" then return {} end
   local safe = {}
   for _, r in ipairs(rows) do
-    local item = {}
-    for k, v in pairs(r) do
-      if k ~= config.password_column and not k:lower():find("password", 1, true) and not k:lower():find("secret", 1, true) then
-        item[k] = v
-      end
-    end
-    safe[#safe + 1] = item
+    safe[#safe + 1] = M.public_row(r)
   end
   return safe
 end

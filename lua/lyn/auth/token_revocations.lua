@@ -46,8 +46,8 @@ function M:is_revoked(jti)
 end
 
 function M:revoke_user(user_id, before_ts)
-  local ts = tonumber(before_ts) or os.time()
   local k = tostring(user_id)
+  local ts = math.max(tonumber(before_ts) or os.time(), self:user_revoked_before(k) or 0) -- never moves back
   self.users[k] = ts
   if self.dir then
     fs.write_private(fs.join(self.dir, "usr_" .. crypto.sha256(k)), tostring(ts))
@@ -57,17 +57,16 @@ end
 function M:user_revoked_before(user_id)
   local k = tostring(user_id)
   local ts = self.users[k]
-  if ts then return ts end
   if self.dir then
-    local p = fs.join(self.dir, "usr_" .. crypto.sha256(k))
-    local raw = fs.read_file(p)
-    if raw then
-      ts = tonumber(raw)
-      if ts then self.users[k] = ts end
-      return ts
+    -- Always read: another process may have revoked the user's tokens again since this one last looked.
+    local raw = fs.read_file(fs.join(self.dir, "usr_" .. crypto.sha256(k)))
+    local file_ts = raw and tonumber(raw) or nil
+    if file_ts and (not ts or file_ts > ts) then
+      ts = file_ts
+      self.users[k] = ts
     end
   end
-  return nil
+  return ts
 end
 
 function M:prune(now)

@@ -18,7 +18,8 @@ M.SWEEP_INTERVAL = 60
 -- H-14: expired buckets are evicted. Memory: whenever there are more than MAX_MEMORY_BUCKETS keys, or once a
 -- minute. Files: the bucket file and its lock are removed once a minute when the window has passed.
 local function sweep(now, force)
-  if not force and now - last_sweep < M.SWEEP_INTERVAL and mem_count <= M.MAX_MEMORY_BUCKETS then return end
+  -- (over the cap: at most once a second, or with many live buckets every hit would walk them all)
+  if not force and now - last_sweep < M.SWEEP_INTERVAL and (mem_count <= M.MAX_MEMORY_BUCKETS or now == last_sweep) then return end
   last_sweep = now
   local n = 0
   for k, rec in pairs(mem_buckets) do
