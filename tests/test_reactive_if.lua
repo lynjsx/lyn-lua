@@ -264,6 +264,29 @@ function SBinding(admin)
   return <main><p id="out">{out}</p>{panel}{admin == "2" and <i onClick={function() out = other end}>x</i>}</main>
 end
 
+-- @route('GET', '/later')
+function Later()
+  local n = state(0)
+  local low, high = "LO" .. "W", "HI" .. "GH"
+  local label = low
+  if n > 0 then label = high end
+  if n > 0 then
+    return <main><p id="out">{label}</p><button id="back" onClick={function() n = 0; document.title = label end}>back</button></main>
+  end
+  return <main><p id="out">{label}</p><button id="go" onClick={function() n = 1 end}>go</button></main>
+end
+
+-- @route('GET', '/many')
+function Many(admin)
+  local is_admin = admin == "1"
+  local a = state(false)
+  local b = state(false)
+  local secret = load_secret()
+  local v = "closed"
+  if a and not is_admin then v = "a" elseif b and not is_admin then v = "b" elseif a and b then v = secret end
+  return <main><p id="out">{v}</p><button id="a" onClick={function() a = true end}>a</button><button id="b" onClick={function() b = true end}>b</button></main>
+end
+
 -- @route('GET', '/s/expr')
 function SExpr(admin)
   local is_admin = admin == "1"
@@ -333,6 +356,21 @@ local HELD = {
   { "pastelseif", "local v = secret if not open then v = 'closed' elseif not is_admin then return <main>" .. CLOSED .. "</main> end", "", V },
   { "pastflag", "local show = false if open then if not is_admin then return <main>" .. CLOSED .. "</main> end show = true end", "if show then " .. OUT .. " end" },
 }
+-- (the same condition on state written twice: what the first one ruled out stays ruled out in the second)
+local DENIED = "return <main>" .. CLOSED .. GO .. "</main>"
+for i, h in ipairs({
+  { "", "if open and not is_admin then " .. DENIED .. " end if open then " .. OUT .. " end" },
+  { "local v = 'closed'", "if open then if not is_admin then " .. DENIED .. " end end if open then v = secret end", V },
+  { "local v = 'closed' if open and not is_admin then v = 'closed' elseif open then v = secret end", "", V },
+  { "local up = open == true local v = 'closed' if up and not is_admin then v = 'closed' elseif up then v = secret end", "", V },
+  { "local up = open local v = 'closed' if up and not is_admin then v = 'closed' elseif open then v = secret end", "", V },
+  { "local v = 'closed' if not open then v = 'closed' elseif not is_admin then v = 'closed' else if open then v = secret end end", "", V },
+  { "local v = 'closed' if (open) ~= true then v = 'closed' end if open == true and not is_admin then v = 'closed' elseif not (open ~= true) then v = secret end", "", V },
+  { "local s = open and 'up' or 'down'", "if s == 'up' and not is_admin then " .. DENIED .. " end if not (s ~= 'up') then " .. OUT .. " end" },
+  { "", "", [[<p id="out">{open and not is_admin and "closed" or open and secret or "closed"}</p>]] },
+  { "", "", [[<p id="out">{(not open or not is_admin) and "closed" or <b title={secret}>{secret}</b>}</p>]] },
+  { "local show = open if open and not is_admin then show = false end local v = 'closed' if show and open then v = secret end", "", V },
+}) do HELD[#HELD + 1] = { "twice" .. i, h[1], h[2], h[3] } end
 -- (a flag compared with true, false or nil: FLAG is never false for an admin only, HIDE the opposite, MAYBE is nil)
 local FLAG = "local show = open if not is_admin then show = false end "
 local HIDE = "local hide = not open if not is_admin then hide = true end "
@@ -522,6 +560,27 @@ end]], { path = "c.lynl" }).js_code
   T.eq(res.code, 0, res.output)
 end)
 
+T.test("a handler waits for a server function in a value that a loop reads", function()
+  local js = FileCompiler.compile([[
+function load(x) return "r" .. x end
+function Card()
+  local n = state(0)
+  local out = ""
+  local word = n > 1 and load(n) or "few"
+  local all = "-"
+  for i = 1, n do all = all .. word end
+  return <p onClick={function() out = all end}>{out}{all}</p>
+end]], { path = "c.lynl" }).js_code
+  local handler = js:match("events:(.-)texts:")
+  T.ok(handler:find("await window.__lyn.callServer(\"load\"", 1, true), handler)
+  T.ok(not handler:find("serverValue", 1, true), handler)
+  local dir = fs.mkdtemp("lyn-if-js")
+  fs.write_atomic(fs.join(dir, "c.js"), js)
+  local res = require("lyn.util.child_process").run({ "node", "--check", fs.join(dir, "c.js") }, { timeout = 60 })
+  fs.rm_rf(dir)
+  T.eq(res.code, 0, res.output)
+end)
+
 T.test("if: the examples in the docs work", function()
   browse("/doc/inbox", [[
     const text = (tag) => document.querySelector(tag).textContent;
@@ -616,6 +675,50 @@ end]], { path = "c.lynl" })
   local card = setfenv(assert(loadstring(compiled.lua_code)), setmetatable({}, { __index = _G }))().Card
   T.ok(tostring(card(false, "SECRET")):find("SECRET", 1, true))
   T.ok(tostring(card(false, "SECRET").html or card(false, "SECRET")):find('"secret":"SECRET"', 1, true))
+end)
+
+-- The props of the first island on a page
+local function props_of(path)
+  return json.decode(html(path):match("data%-pe%-state[^>]*>(.-)</script>")).props
+end
+
+T.test("a handler gets what it reads in any state, not only in the one that shows it", function()
+  browse("/later", [[
+    assert.equal(see('out'), 'LOW');
+    await click('go');
+    assert.equal(see('out'), 'HIGH');
+    await click('back');
+    assert.equal(document.title, 'LOW');
+  ]])
+end)
+
+T.test("too many conditions for a formula send more, never less", function()
+  local Ctx = require("lyn.runtime.component_context")
+  local full = props_of("/many?admin=0")
+  T.eq(full.secret, nil)
+  local nodes, steps = Ctx.max_nodes, Ctx.max_steps
+  for _, limit in ipairs({ { 2, steps }, { nodes, 1 } }) do
+    Ctx.max_nodes, Ctx.max_steps = limit[1], limit[2]
+    local ok, props = pcall(props_of, "/many?admin=0")
+    local ran, why = pcall(browse, "/many?admin=1", "await click('a'); await click('b'); assert.equal(see('out'), 'TOP-SECRET');")
+    Ctx.max_nodes, Ctx.max_steps = nodes, steps
+    T.ok(ok, tostring(props))
+    T.ok(ran, tostring(why))
+    for name in pairs(full) do T.ok(props[name] ~= nil or name:find("^%$c"), name .. " is missing") end
+  end
+end)
+
+T.test("a condition that can change its answer isn't taken for the same one", function()
+  local compiled = FileCompiler.compile([[
+function Card(is_admin, secret)
+  local n = state(0)
+  local v = "no"
+  if math.random() > n and not is_admin then v = "denied" elseif math.random() > n then v = secret end
+  return <p onClick={function() n = n + 1 end}>{v}</p>
+end]], { path = "c.lynl" })
+  local card = setfenv(assert(loadstring(compiled.lua_code)), setmetatable({}, { __index = _G }))().Card
+  local page = card(false, "SECRET")
+  T.ok((page.html or tostring(page)):find('"secret":"SECRET"', 1, true))
 end)
 
 T.test("R6: server functions of a branch the server ruled out don't run, and stay off the RPC endpoint", function()

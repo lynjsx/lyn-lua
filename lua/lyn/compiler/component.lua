@@ -184,7 +184,7 @@ function M.compile(C)
     P = {
       edits = {}, events = {}, texts = {}, attrs = {}, blocks = {}, handlers = {}, mappings = {},
       need = { e = {}, t = {}, b = {}, h = {} }, always = {},
-      keys = {}, versions = {}, free = {}, leaves = {}, leaf_ids = {}, equal_ids = {}, bools = {}, slots = {}, n_slots = 0, conds = 0, parts = {}, marks = 0, marked = {},
+      keys = {}, versions = {}, free = {}, leaves = {}, leaf_ids = {}, equal_ids = {}, bools = {}, atoms = {}, n_atoms = 0, dry = {}, slots = {}, n_slots = 0, conds = 0, parts = {}, marks = 0, marked = {},
       n_el = 0, n_text = 0, n_block = 0, n_handler = 0, nav = false, values = 0, in_progress = {}, kept_fns = {},
     }
     for _, e in ipairs(A.edits) do P.edits[#P.edits + 1] = e end
@@ -324,6 +324,14 @@ function M.compile(C)
     end
   end
 
+  -- The list for what a function reads: it may run later, when the state is another one than what its place in the
+  -- page depends on
+  local function later(env)
+    local need = {}
+    env.need[#env.need + 1] = { l = need }
+    return need
+  end
+
   -- A JS expression for a local function
   local function handler_js(v, env)
     local busy = P.in_progress[v]
@@ -333,7 +341,7 @@ function M.compile(C)
     end
     busy = { name = "__fn" .. v.stmt.s }
     P.in_progress[v] = busy
-    local henv = make_env({ scope = v.scope, vals = env.site.vals, ret = env.site.ret }, env.need, { in_handler = true, strict = true })
+    local henv = make_env({ scope = v.scope, vals = env.site.vals, ret = env.site.ret }, later(env), { in_handler = true, strict = true })
     local js, async = LuaToJs.transpile_expr(v.stmt.prefix .. code_text(v.fn), henv, body_line(v.fn.s))
     P.in_progress[v] = nil
     async = async or js:sub(1, 6) == "async "
@@ -430,7 +438,7 @@ function M.compile(C)
           before = before.expr and before or { expr = before }
           -- (a table the body fills: a new one each time)
           js, a = LuaToJs.transpile_expr(code_text(before.expr.node),
-            make_env(before.expr, env.need, { strict = true, in_handler = false }), body_line(before.expr.node.s))
+            make_env(before.expr, env.need, { strict = true, in_handler = env.in_handler }), body_line(before.expr.node.s))
         else
           js, a = value_js(before, env)
         end
@@ -440,14 +448,30 @@ function M.compile(C)
       names[#names + 1], args[#args + 1] = name, js
       locals[var.name] = name
     end
-    local eenv = make_env({ scope = v.scope, vals = v.before }, env.need, { strict = true, locals = locals, in_handler = false })
-    local code, cenv = split_groups(v.stmt, loop_sink(v), { scope = v.scope, vals = v.before }, eenv, body, nil, true)
+    local sink = loop_sink(v)
+    if env.in_handler then
+      -- (a handler waits for the server before the loop, for the values the loop only reads)
+      for _, r in ipairs(sink.reads) do
+        local val = not locals[r.name] and v.scope[r.name] and v.before[v.scope[r.name]]
+        if val and (val.t == "expr" or val.t == "cond" or val.t == "code") and A.dep(val) then
+          local js, a = value_js(val, env)
+          if a then
+            async = true
+            local name = "_v_" .. r.name
+            names[#names + 1], args[#args + 1] = name, js
+            locals[r.name] = name
+          end
+        end
+      end
+    end
+    local eenv = make_env({ scope = v.scope, vals = v.before }, env.need, { strict = true, locals = locals, in_handler = env.in_handler })
+    local code, cenv = split_groups(v.stmt, sink, { scope = v.scope, vals = v.before }, eenv, body, nil, true)
     local js, a = LuaToJs.transpile_expr("function() " .. code .. " return " .. v.var.name .. " end", cenv, body_line(v.stmt.s))
-    if async or a or js:sub(1, 6) == "async " then
+    if a or js:sub(1, 6) == "async " then
       raise("'" .. v.var.name .. "' is computed with a server function in a loop that depends on state. Let a server "
         .. "function return the finished value", v.stmt.s)
     end
-    return "((" .. table.concat(names, ",") .. ")=>(" .. js .. ")())(" .. table.concat(args, ",") .. ")"
+    return "((" .. table.concat(names, ",") .. ")=>(" .. js .. ")())(" .. table.concat(args, ",") .. ")", async
   end
 
   -- What a table the browser changes was before must be one it made itself, or it would change the server's
@@ -554,7 +578,7 @@ function M.compile(C)
       env.need[#env.need + 1] = tree
       local function reached(list, need)
         local known = #need > 0 and reach_need(list)
-        return known and { { c = known, a = need, b = {} } } or need
+        return known and { { g = known, a = need, b = {} } } or need
       end
       local a_need, b_need = {}, {}
       local ajs, a_async = value_js(v.a, env.with(a_need))
@@ -585,6 +609,14 @@ function M.compile(C)
     if need["not"] then return server_part(need["not"]) end
     if need.ra or need.rb then return true end
     for _, part in ipairs(need["and"] or need["or"] or need.q or {}) do if server_part(part) then return true end end
+    return false
+  end
+
+  -- Whether a condition's need says anything of it: the server's answer, or which atom of the state it is
+  local function informative(need)
+    if need.x or need.n or need.k ~= nil or need.ra or need.rb then return true end
+    if need["not"] then return informative(need["not"]) end
+    for _, part in ipairs(need["and"] or need["or"] or need.q or {}) do if informative(part) then return true end end
     return false
   end
 
@@ -649,25 +681,6 @@ function M.compile(C)
     return sub
   end
 
-  -- A value whose JS the browser has to run: js, its need, async
-  local function opaque_value(v, env)
-    if env.dry then return "", { d = {} } end
-    local need = {}
-    local sub = make_env(env.site or { scope = v.scope or {}, vals = v.vals or {} }, need, { in_handler = env.in_handler, strict = true })
-    sub.reading = env.reading
-    local js, async = value_js(v, sub)
-    return js, { d = need }, async
-  end
-
-  local function opaque_code(node, sink, site, env, text, after)
-    if env.dry then return "", { d = {} } end
-    local need = {}
-    local code, cenv = split_groups(node, sink, site, make_env(site, need, { in_handler = env.in_handler, strict = true }), text)
-    if after then code = "(" .. code .. ")" .. after end
-    local js, async = LuaToJs.transpile_expr(code, cenv, not text and body_line(node.s) or nil)
-    return js, { d = need }, async
-  end
-
   -- Whether an expression reads a local of a function around it, or holds markup: the server can't decide it
   local function foreign(node, sink, locals)
     for _, r in ipairs(sink.reads) do
@@ -675,6 +688,95 @@ function M.compile(C)
     end
     for _, ref in ipairs(sink.jsx) do if ref.s >= node.s and ref.s <= node.e then return true end end
     return false
+  end
+
+  -- Its need names what it asks of the state (x: an atom), so that the server knows when two conditions are the same:
+  -- their JS is, and nothing in it can give another answer the second time. e: whether it equals that literal.
+  local IMPURE = { "random", "os_time", "%.time%(", "serverValue", "callServer", "await", "__call", "Date", "document", "window%." }
+  local function bare(js) -- without the parentheses around all of it
+    while js:sub(1, 1) == "(" do
+      local depth, i = 0, 1
+      while i <= #js do
+        local c = js:sub(i, i)
+        if c == '"' then
+          repeat i = i + (js:sub(i, i) == "\\" and 2 or 1) until i > #js or js:sub(i, i) == '"'
+        elseif c == "(" then depth = depth + 1
+        elseif c == ")" then
+          depth = depth - 1
+          if depth == 0 then break end
+        end
+        i = i + 1
+      end
+      if i ~= #js then return js end
+      js = js:sub(2, -2)
+    end
+    return js
+  end
+  local function atom(js)
+    if not js then return nil end
+    js = bare(js)
+    for _, word in ipairs(IMPURE) do if js:find(word) then return nil end end
+    if not P.atoms[js] then
+      P.n_atoms = P.n_atoms + 1
+      P.atoms[js] = P.n_atoms
+    end
+    return P.atoms[js]
+  end
+
+  -- The JS of something for its atom only. What can't be compiled is reported where its code is needed.
+  local function dry_js(key, vals, compile)
+    local known = P.dry[key]
+    if known and known.vals == vals then return known.js end
+    local busy, calls, values = {}, {}, P.values
+    for k, v in pairs(P.in_progress) do busy[k] = v end
+    for k, v in pairs(C.server_functions) do calls[k] = v end
+    local ok, js = pcall(compile)
+    P.in_progress, P.values = busy, values
+    for k in pairs(C.server_functions) do if calls[k] == nil then C.server_functions[k] = nil end end
+    P.dry[key] = { vals = vals, js = ok and js or nil }
+    return P.dry[key].js
+  end
+
+  -- A value whose JS the browser has to run: js, its need, async
+  local function opaque_value(v, env, equals)
+    if env.dry then
+      local js = dry_js(v, v.vals, function()
+        return value_js(v, make_env({ scope = v.scope or {}, vals = v.vals or {} }, {}, { in_handler = false, strict = true }))
+      end)
+      return "", { d = {}, x = atom(js), e = equals }
+    end
+    local need = {}
+    local sub = make_env(env.site or { scope = v.scope or {}, vals = v.vals or {} }, need, { in_handler = env.in_handler, strict = true })
+    sub.reading = env.reading
+    local js, async = value_js(v, sub)
+    return js, { d = need, x = atom(js), e = equals }, async
+  end
+
+  local function opaque_code(node, sink, site, env, text, equals)
+    local alone = not foreign(node, sink, env.locals)
+    local function compile(part, to)
+      local code, cenv = split_groups(part, sink, site, to, text)
+      return LuaToJs.transpile_expr(code, cenv, not text and body_line(part.s) or nil)
+    end
+    local function dry(part)
+      return alone and dry_js(part, site.vals, function()
+        return compile(part, make_env(site, {}, { in_handler = false, strict = true }))
+      end)
+    end
+    -- a ~= b is "not" of the atom a == b
+    local function ask(need, js)
+      local right = js and node.differs and dry(node.differs)
+      js = js and bare(js)
+      local op, from = nil, right and #js - #right + 1
+      if right and js:sub(from) == right then op = js:sub(1, from - 1):match("!==?$") end
+      if not op then return { d = need, x = atom(js), e = equals } end
+      js = js:sub(1, from - 1 - #op) .. "=" .. op:sub(2) .. js:sub(from)
+      return { ["not"] = { d = need, x = atom(js) } }
+    end
+    if env.dry then return "", ask({}, dry(node)) end
+    local need = {}
+    local js, async = compile(node, make_env(site, need, { in_handler = env.in_handler, strict = true }))
+    return js, ask(need, alone and js), async
   end
 
   -- x == lit for a value or an expression x that the server knows, as a leaf of its own
@@ -723,6 +825,10 @@ function M.compile(C)
     return v ~= nil and v ~= false and value_is_bool(v)
   end
 
+  local function is_literal(lit, js, need, async)
+    return "((" .. js .. ")" .. (lit == "nil" and "==null" or "===" .. lit) .. ")", need, async
+  end
+
   -- x == lit (true, false or nil) as a condition, for an expression and for a value. A flag is followed to the
   -- constants and comparisons it was made from; x == false is "not x" only where x is true or false for sure.
   local value_equals
@@ -768,7 +874,7 @@ function M.compile(C)
       local js, need = choice(env, c, cneed, a, aneed, b, bneed)
       return js, need, async or a_async or b_async
     end
-    return opaque_code(node, sink, site, env, text, " == " .. lit)
+    return is_literal(lit, opaque_code(node, sink, site, env, text, lit))
   end
 
   value_equals = function(v, env, lit)
@@ -790,8 +896,7 @@ function M.compile(C)
       local js, need = choice(env, c, cneed, a, aneed, b, bneed, reach_need(v.reach_a), reach_need(v.reach_b))
       return js, need, async or a_async or b_async
     end
-    local js, need, async = opaque_value(v, env)
-    return "(" .. js .. (lit == "nil" and "==null" or "===" .. lit) .. ")", need, async
+    return is_literal(lit, opaque_value(v, env, lit))
   end
 
   -- A local's value as a condition: what it was computed from counts, as if it were written in the condition
@@ -890,16 +995,27 @@ function M.compile(C)
       local _, c = cond_js(v.cond, v.cond.sink, v, { dry = true, through = true })
       local need = { q = { c, known_value(v.a) or { d = {} }, known_value(v.b) or { d = {} } },
         ra = reach_need(v.reach_a), rb = reach_need(v.reach_b) }
-      return server_part(need) and need or nil
+      return informative(need) and need or nil
     end
     local _, need = value_cond(v, { dry = true, through = true })
-    return server_part(need) and need or nil
+    return informative(need) and need or nil
   end
   -- What it knows of whether a branch of an if got to its end, when it can return before that
   reach_need = function(list) return list and known_value({ t = "all", list = list }) or nil end
   local function known_part(node, sink, site, locals, text)
     local _, need = cond_js(node, sink, site, { dry = true, through = true, locals = locals }, text)
-    return server_part(need) and need or nil
+    return informative(need) and need or nil
+  end
+
+  -- env with another list of needs
+  local function with_need(env, need, child, in_handler)
+    local out = {}
+    for k, v in pairs(env) do out[k] = v end
+    if child == nil then child = env.child == true end
+    if in_handler == nil then in_handler = env.in_handler end
+    for k, v in pairs(env.with(need, child, in_handler)) do out[k] = v end
+    out.locals, out.comp_depth, out.comp_stack, out.on_server_call = env.locals, env.comp_depth, env.comp_stack, env.on_server_call
+    return out
   end
 
   -- An expression as JS. The right side of an and/or runs only when the left side lets it, so what it reads is sent
@@ -925,13 +1041,11 @@ function M.compile(C)
       local right = env
       if known then
         need = {}
-        right = setmetatable({}, { __index = env })
-        for k, v in pairs(env.with(need, env.child == true, env.in_handler)) do right[k] = v end
-        right.locals, right.comp_depth, right.comp_stack = env.locals, env.comp_depth, env.comp_stack
+        right = with_need(env, need)
       end
       local bjs, b_async = expression_js(node.b, sink, right, text, line)
       if known and #need > 0 then
-        env.need[#env.need + 1] = node.op == "and" and { c = known, a = need, b = {} } or { c = known, a = {}, b = need }
+        env.need[#env.need + 1] = node.op == "and" and { g = known, a = need, b = {} } or { g = known, a = {}, b = need }
       end
       local js = LuaToJs.short_circuit(node.op, ajs, bjs, b_async)
       return js, a_async or b_async
@@ -1157,7 +1271,7 @@ function M.compile(C)
               .. "the browser, which can't attach it. Put the condition in the component that has the handler, or keep "
               .. "the element in the page and hide it: hidden={...}", a.offset)
           end
-          js = LuaToJs.transpile_handler(a.expr.code, sub_env(env, { child = false }), attr_line(a))
+          js = LuaToJs.transpile_handler(a.expr.code, env.site and with_need(env, later(env), false, true) or sub_env(env, { child = false }), attr_line(a))
         else
           js = lua_attr_js(a.name, expr_js(a.expr, env, attr_line(a)))
         end

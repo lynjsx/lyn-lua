@@ -210,8 +210,10 @@ It doesn't cover these:
 - A comparison with anything but `true`, `false` or `nil` is one condition (`if level == 2 then`, where `level` holds both
   state and what the server knows).
 - A table is sent whole when browser code reads a part of it. Leave out columns that not everyone may see.
-- The server doesn't relate two conditions on state: in `if open then ... end if open then ... end` it doesn't know
-  that both hold at the same time.
+- The server knows that two conditions on state are the same when their code is and the values they read are: after
+  `if open and not is_admin then return ... end`, a guest gets nothing that a second `if open then` reads. It takes
+  `not (n > 0)` and `n ~= 3` for the opposite of `n > 0` and `n == 3`, but it doesn't compare different conditions:
+  `n > 0` and `n >= 1` are two, and so are two calls of `math.random()` or of a server function.
 
 #### What Can't Be Followed
 
