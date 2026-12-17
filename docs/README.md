@@ -22,7 +22,9 @@ If you are new to Lyn Lua, follow these four stages in order:
 3. **Stage 3 — Build a real backend (60 minutes)**: Read [JSON Endpoints & Validation](endpoints.md), [Database, Migrations & ORM](database.md), [Caching Patterns](cache.md), [File Uploads & Cloud Storage](uploads-and-storage.md), [Mail & Notifications](mail.md), and [Auth, Sessions, OAuth & Middleware](auth-and-middleware.md).
 4. **Stage 4 — Realtime, production & developer tools (60 minutes)**: Read [Realtime `live()`](live.md), [Background Job Queue](queue.md), [Scheduled Tasks](schedule.md), [Microservices & `--split`](microservices.md), [OpenResty & Nginx-Lua](openresty.md), plus the Developer Experience guides below.
 
-## Full Documentation Map (24 Guides)
+**Upgrading an app built on an older Lyn Lua?** Start with [Upgrading an Existing App (Security Hardening)](upgrading.md): it lists every changed default, who it affects and what to do.
+
+## Full Documentation Map (25 Guides)
 
 ### 1. Getting Started
 
@@ -46,12 +48,12 @@ If you are new to Lyn Lua, follow these four stages in order:
 
 | Guide | What You Will Build & Learn |
 | --- | --- |
-| [JSON Endpoints & Validation](endpoints.md) | Building REST APIs with `-- @route`, typed `-- @param` coercion, `RpcError`, and all 27 `validate()` rules including wildcards, custom closures, DB `unique`/`exists`, and HTTP 422 error formatting. |
+| [JSON Endpoints & Validation](endpoints.md) | Building REST APIs with `-- @route`, typed `-- @param` coercion, cross-site (CSRF) protection with `@csrf(false)` and `allowed_origins`, local-only redirects and `redirect_external`, body limits (`413`), `RpcError`, and all 27 `validate()` rules including wildcards, custom closures, DB `unique`/`exists`, and HTTP 422 error formatting. |
 | [Database, Migrations & ORM](database.md) | Zero-dependency LuaJIT FFI `libsqlite3`, WAL mode, fluent immutable `db(table)` Query Builder, joins, `BEGIN IMMEDIATE` transactions, `Schema`, `Migrator`, and ActiveRecord `Model` with N+1-free eager loading. |
 | [Caching Patterns](cache.md) | How Lyn Lua caches compiled `.lynl` chunks (`.lyn/cache`), HTTP `ETag`/`304`, in-process LuaJIT TTL tables, SQLite cache tables, pure-Lua Redis RESP2, OpenResty `ngx.shared`, and internal cache resets. |
 | [File Uploads & Cloud Storage](uploads-and-storage.md) | Parsing `multipart/form-data` with `UploadedFile`, validating magic bytes, tracking `call()` progress (0-100%), path-safe `LocalDisk` signed URLs, and pure-Lua AWS SigV4 `S3Disk` (S3, Cloudflare R2, MinIO). |
 | [Mail & Notifications](mail.md) | RFC 5322 `Message` builder, UTF-8 header safety, rendering `.lynl` components as HTML emails, SMTP/Resend/Postmark/Mailgun/Log/Array transports, deferred `Mailer.queue()`, and `Mailer.fake()`. |
-| [Auth, Sessions, OAuth & Middleware](auth-and-middleware.md) | Pure-Lua PBKDF2 password hashing, HMAC-signed `Session` cookies, Bearer tokens with `TokenRevocations`, OAuth 2.0 PKCE (`S256`), `RateLimiter`, `Cors`, `SecurityHeaders`, and SSRF-safe `Outbound`. |
+| [Auth, Sessions, OAuth & Middleware](auth-and-middleware.md) | PBKDF2 password hashing (600k iterations, fast with OpenSSL's `libcrypto`), HMAC-signed `Session` cookies, per-purpose signing keys, Bearer tokens with `TokenRevocations`, OAuth 2.0 PKCE (`S256`), `trusted_proxies`, `RateLimiter`, `Cors`, `SecurityHeaders`, and SSRF-safe `Outbound`. |
 
 ### 4. Realtime & Scale
 
@@ -71,6 +73,7 @@ If you are new to Lyn Lua, follow these four stages in order:
 | [Lyn Studio (`/_lyn/studio`)](studio.md) | Full tour of the 7-tab dev console: Overview, Routes & RPC Playground, Account Impersonation & Middleware Matrix, SQLite Browser/SQL Runner/Queue Monitor, UI Kit & Generator, Profiler, and Diagnostics. |
 | [Editor Support & LSP Server](editors.md) | Built-in LSP 3.17 language server (`./bin/lynlua lsp`) with diagnostics, completions, hover docs, go-to-definition, and ready-to-paste setups for VS Code, Neovim, Helix, Zed, and Sublime Text. |
 | [Testing & Coverage](testing.md) | Fast HTTP/RPC/auth integration tests with `AppTester` and `TestResponse`, headless DOM hydration tests with `BrowserSession`, LuaJIT bytecode line coverage (`tests/coverage.lua`), and browser JS tests. |
+| [Upgrading an Existing App](upgrading.md) | Every security-hardening change from v0.1.0 and the next release, grouped by who it affects (everyone, proxies, APIs, mail, storage, mesh, tests), with the fix for each new error. |
 | [Admin Console (`/_lyn/admin`) & Granular RBAC](admin.md) | Auto-discovered `-- @admin(...)` tabbed consoles, all 9 typed renderers (including CSV Import/Export), built-in login + Localhost Quick Sign-In, fail-closed prod guards, Permission Objects, Roles, and User Groups. |
 
 ## Explore the Included Demo Applications
@@ -99,6 +102,7 @@ Then open `http://127.0.0.1:8000/`, `http://127.0.0.1:8000/_lyn/studio`, and `ht
 
 - **Using `.lynlua` instead of `.lynl`**: Lyn Lua discovers component and API files ending in `.lynl` (configured in `lyn.project`). Pure backend modules (models, engines, migrations, `bootstrap.lua`) use standard `.lua`.
 - **Running `lua` instead of `luajit`**: Standard PUC-Rio Lua does not include LuaJIT's `ffi` and `bit` libraries, which Lyn Lua uses for zero-dependency SQLite (`libsqlite3`), POSIX sockets, and `flock`. Always use `luajit` (which `./bin/lynlua` invokes via `#!/usr/bin/env luajit`).
+- **Deploying without `APP_KEY`**: in production (`LYN_ENV=production`) the app refuses to start without an `APP_KEY` of at least 32 bytes in its environment. Generate one with `openssl rand -hex 32`; see [Environment Variables Lyn Reads](getting-started.md#environment-variables-lyn-reads).
 - **Writing `!=` or `!flag` like JavaScript**: Inside `.lynl` files you are writing real Lua. Inequality is `~=` and boolean negation is `not`.
 
 ## Next Steps

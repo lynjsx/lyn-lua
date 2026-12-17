@@ -88,6 +88,7 @@ Inspect the current HMR source and CSS fingerprint JSON directly from the CLI:
 - **Refused in production**: Calling `app:hot()` when `APP_ENV=production` or `LYN_ENV=production` immediately throws `"Hot reloading (app:hot()) cannot be enabled when APP_ENV/LYN_ENV is production"`.
 - **Disabled with `--no-hot`**: Run `./bin/lynlua serve my-app --no-hot` to serve without HMR, Studio, or the dev error overlay (`GET /_lyn/hmr` returns `404`).
 - **DNS-rebinding & cross-site protection**: `/_lyn/hmr` enforces the Studio host allow-list (`localhost`, `*.localhost`, literal IP addresses, or `LYN_STUDIO_HOSTS`) and rejects `Sec-Fetch-Site: cross-site` or cross-origin requests with HTTP `403`.
+- **This machine only**: like Studio, `/_lyn/hmr` answers only connections from loopback with nothing forwarded behind them, so `serve --host=0.0.0.0` doesn't expose your file fingerprints to the network. To use HMR on a remote dev box, tunnel the port (`ssh -L 8000:127.0.0.1:8000 devbox`) and open `http://localhost:8000`.
 
 ## Common Mistakes & Troubleshooting
 

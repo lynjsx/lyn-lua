@@ -50,7 +50,32 @@ return function(project)
 end
 ```
 
-AUTH over an unencrypted connection to another host is refused (`allow_insecure_auth = true` for a relay you trust). STARTTLS is used when the server offers it and the stream has `starttls()`.
+### Encrypting SMTP (TLS and STARTTLS)
+
+**Why it matters:** SMTP `AUTH PLAIN` sends your username and password as base64, which anyone on the network path can read. So Lyn Lua refuses to send credentials over an unencrypted connection to any host other than `localhost` / `127.0.0.1` / `::1`.
+
+Lyn Lua has no TLS library of its own (zero dependencies), so **your `stream_factory` provides the connection**. It returns a table with these fields:
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `read_line()` | yes | The next reply line from the server (`nil` when the connection closed) |
+| `write(data)` | yes | Send bytes |
+| `close()` | no | Close the connection |
+| `tls = true` | no | The connection is already encrypted (SMTPS on port 465, or an OpenResty cosocket after `sslhandshake` with `verify = true`) |
+| `starttls()` | no | Upgrade a plain connection in place: do the TLS handshake **and verify the certificate**, return `true` on success |
+
+What `SmtpTransport` does with it:
+
+1. If the stream isn't encrypted, the server offers `STARTTLS` and the stream has `starttls()`, it upgrades automatically (and fails if `starttls()` doesn't return `true`).
+2. If the connection is still unencrypted and `require_tls = true`, it stops: `SMTP: the connection to ... is not encrypted (require_tls)`.
+3. If it would send `AUTH` unencrypted to a non-loopback host, it stops: `SMTP: refusing to send AUTH credentials over an unencrypted connection to ...`, unless you set `allow_insecure_auth = true` (only for a relay on a network you trust).
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `require_tls` | `false` | Refuse to send anything over an unencrypted connection |
+| `allow_insecure_auth` | `false` | Allow `AUTH` without encryption to a non-loopback host |
+
+If you have no TLS stream, the simplest secure choices are an HTTP provider (`Mailer.use_resend`, `use_postmark`, `use_mailgun` talk HTTPS through `curl`) or a local relay (Postfix on `127.0.0.1`) that does TLS for you. The HTTP providers send `to`, `subject` and the bodies; they ignore `cc`, `bcc` and attachments.
 
 ### Transport Reference
 
@@ -164,6 +189,8 @@ Mailer.reset()
 
 - **`No job handler registered for 'lyn.mail.send'` in `queue:work`**: Call `Mailer.ensure_queue_handler()` inside `bootstrap.lua` so worker CLI processes register the mail job handler even if they did not call `Mailer.queue()` themselves.
 - **No emails showing up in local dev**: Remember the default transport is `LogTransport`! Configure `Mailer.use_log({ path = "storage/logs/mail.log" })` so you can inspect the full MIME output in your editor.
+- **`SMTP: refusing to send AUTH credentials over an unencrypted connection to ...`**: your stream is plain TCP and the server didn't offer STARTTLS, or your stream has no `starttls()`. See [Encrypting SMTP](#encrypting-smtp-tls-and-starttls): use a TLS stream, an HTTP provider, or a local relay.
+- **`Invalid email address ...`**: each address must be one mailbox. Pass several recipients as a list (`:to({ "a@x.com", "b@x.com" })`), not one string with commas.
 - **External CSS `<link>` tags disappearing in Gmail**: Email clients strip external stylesheets. Use inline `style="..."` attributes inside `.lynl` email components as shown in `WelcomeEmail` above.
 
 ## Try It Yourself

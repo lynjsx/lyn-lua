@@ -55,6 +55,7 @@ Lyn Lua automatically sends smart HTTP caching headers for built-in assets:
 
 - **Versioned browser runtime** (`/_lyn/lyn.js?v=<sha256>`): `Cache-Control: public, max-age=31536000, immutable` (cached for 1 year because `?v=` changes automatically when runtime code changes).
 - **Static files in `public/`**: `Cache-Control: no-cache` in dev HMR mode so stylesheet edits appear instantly, and `Cache-Control: public, max-age=3600` in production.
+- **Pages and JSON for signed-in visitors**: a response to a request with a cookie or `Authorization` header, or one that sets a cookie, gets `Cache-Control: private, no-cache` unless your handler sets its own, so a CDN or shared proxy never hands one visitor's page to another. A `public` value on a response that sets a cookie is turned into `private, no-cache` too. Static files never set cookies.
 - **Realtime `GET /_lyn/live`**: Emits weak `ETag: W/"live-<cursor>"` and responds with `304 Not Modified` (0-byte body) when `If-None-Match` matches and no new events have arrived.
 
 You can use the exact same `ETag` + `304` pattern in your own JSON endpoints with `lyn.util.crypto` and `lyn.http.response`:

@@ -26,7 +26,7 @@ luajit tests/run.lua
 luajit tests/coverage.lua --min=0
 
 # Run a single test suite by name
-luajit tests/coverage.lua test_db_and_orm
+luajit tests/run.lua test_db_and_orm
 
 # Run browser JS runtime tests (Node.js)
 node tests/test_browser_js_runtime.mjs
@@ -172,7 +172,27 @@ local ok, result = browser:visit_and_run("/products", [[
 assert(ok, "Browser E2E failed: " .. tostring(result))
 ```
 
+## Resetting Lyn Between Tests
+
+Lyn's modules keep process-wide state: the database connection, the session, the signed-in user, signing keys, permissions, queue and live handlers, scheduled tasks, storage disks, mail transport, mesh, OAuth providers, security settings (trusted proxies, allowed origins, redirect hosts), body limits, config and `.env` values. A test that changes one of them leaks into the next test. `Lyn.reset_all()` puts all of them back to their defaults in one call:
+
+```lua
+local Lyn = require("lyn")
+
+local function fresh_app()
+  Lyn.reset_all()                -- forget everything the previous test set up
+  local project = Lyn.Project.from_config("my-app/lyn.json")
+  return Lyn.App.new(project)    -- boots bootstrap.lua again
+end
+```
+
+After `reset_all()`, whatever `bootstrap.lua` registered is gone too, so build the app again (as above) rather than reusing the old one. Long-running workers that switch databases or tenants can use it the same way. `Db.connect`, `Db.reset` and friends also clear the "tables ready" flags of Queue, Live and Permissions, so a fresh database gets its framework tables again.
+
+The test suites copy `examples/` to a temporary folder before running the demo apps, so running them never changes your checkout.
+
 ## How `tests/coverage.lua` Measures Exact Line Coverage
+
+Coverage is a report, not a gate: line coverage is about 84%, below the script's default `--min` of 98%, so CI runs `luajit tests/coverage.lua --min=0` and uploads the report, and passes or fails on `luajit tests/run.lua`.
 
 Unlike rough regex tools, `tests/coverage.lua` disables JIT (`jit.off()`), attaches `debug.sethook(line_hook, "l")` **before** loading any `lyn.*` module, and walks LuaJIT's compiled bytecode prototypes via `jit.util.funcinfo()` to enumerate every executable line in `lua/lyn/**/*.lua`. That means comments, blank lines, and dead syntax are excluded automatically, giving you an exact, honest line-coverage percentage!
 
@@ -180,11 +200,12 @@ Unlike rough regex tools, `tests/coverage.lua` disables JIT (`jit.off()`), attac
 
 - **State leaks between two test cases**: Because Lua modules (`Auth`, `Session`, `Db`, `Permissions`, `Live`, `Queue`, `Context`, `Admin`) hold module-level state, call `Lyn.reset_all()` (or each module's `.reset()`) in your test teardown or setup block.
 - **Forgetting `Auth.clear_cache()` after changing a user row in SQLite during a test**: `App:handle` calls `Auth.clear_cache()` automatically on every HTTP request, but if you call `Auth.user()` directly in a unit test after mutating the DB, call `Auth.clear_cache()` first.
-- **`BrowserSession` fails with `node: command not found`**: `BrowserSession` and `tests/test_browser_js_runtime.mjs` are the only parts of Lyn Lua that require Node.js (pure Lua tests via `AppTester` and `luajit tests/coverage.lua` require only LuaJIT).
+- **`BrowserSession` fails with `node: command not found`**: `BrowserSession` and `tests/test_browser_js_runtime.mjs` are the only parts of Lyn Lua that require Node.js (pure Lua tests via `AppTester` and `luajit tests/run.lua` require only LuaJIT).
+- **`luajit tests/coverage.lua` exits with an error although every test passed**: it compares line coverage with `--min` (98% by default) and coverage is about 84%. Pass `--min=0` for a report only; `tests/run.lua` is the pass/fail check.
 
 ## Try It Yourself
 
-Run `luajit tests/coverage.lua test_demo_apps` to watch `AppTester` boot and verify all 7 showcase applications (`kanban`, `roster`, `coop`, `forum`, `site`, `board`, `app.lynl`), then write a small test file verifying your own starter app's `/notes` RPC!
+Run `luajit tests/run.lua test_demo_apps` to watch `AppTester` boot and verify all 7 showcase applications (`kanban`, `roster`, `coop`, `forum`, `site`, `board`, `app.lynl`), then write a small test file verifying your own starter app's `/notes` RPC!
 
 ## Next Steps
 

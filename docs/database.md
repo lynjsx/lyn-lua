@@ -150,6 +150,7 @@ db("tasks"):where("status", "archived"):delete()
 1. **Strict identifier allow-list**: `Db.quote_identifier` validates every table and column name against `^[A-Za-z_][A-Za-z0-9_]*$` (rejecting spaces, semicolons, quotes, or SQL keywords injected into column names) and quotes them cleanly.
 2. **Strict operator & join allow-lists**: Only safe operators (`=`, `!=`, `<>`, `<`, `<=`, `>`, `>=`, `LIKE`, `NOT LIKE`, `ILIKE`, `NOT ILIKE`), join types (`INNER`, `LEFT`, `RIGHT`, `CROSS`), and directions (`ASC`, `DESC`) are accepted.
 3. **100% bound parameters**: Every value is bound via `sqlite3_bind_*` prepared statement parameters — never concatenated into SQL strings. Passing a Lua table directly to `where()` raises an error (forcing explicit `where_in()`).
+4. **No surprises from values**: `where(column, value)` treats `value` as a value even when it is `"!="` or `">"`, a string containing a NUL byte (`"\0"`) raises `NUL byte in SQL parameter #1 is not allowed` (SQLite would cut it off silently), and the optional `boolean` argument of `where*` accepts only `"AND"` or `"OR"`.
 
 ---
 
@@ -179,6 +180,19 @@ Key guarantees built into `lyn.db.db`:
 - Uses **`BEGIN IMMEDIATE`** on SQLite by default (`immediate = true`) so write transactions acquire the write lock upfront instead of failing mid-transaction with `SQLITE_BUSY`.
 - Automatically retries transient `database is locked` / deadlock errors up to `attempts` (default `3`) with exponential backoff.
 - Nested `Db.transaction(...)` calls automatically use SQL `SAVEPOINT lyn_sp_N` / `RELEASE SAVEPOINT` / `ROLLBACK TO SAVEPOINT` and promote `after_commit` hooks cleanly to the parent transaction!
+- Live notifications wait too: `Live.publish(...)` and the table events of `Live.watch`ed tables are delivered after the outermost `COMMIT` and dropped on rollback (see [Publishing Inside a Transaction](live.md#publishing-inside-a-transaction)).
+- A transaction that a request leaves open (an early `return` between a raw `BEGIN` and `COMMIT`) is rolled back when the request ends and reported, so its writes never leak into the next visitor's request.
+
+### Transactions Started with Raw BEGIN
+
+Lyn Lua asks SQLite itself whether a transaction is open, so `Db.execute("BEGIN")` counts the same as `Db.transaction`: `after_commit` hooks and `Live.publish` wait for your `COMMIT` (or `END`) and are dropped after `ROLLBACK`, and a `Db.transaction(...)` inside your raw transaction becomes a savepoint:
+
+```lua
+Db.execute("BEGIN")
+db("wallets"):where("user_id", 1):decrement("cents", 500)
+local r = Live.publish("wallet:1", { cents = 500 }) -- r.pending == true: nothing is sent yet
+Db.execute("COMMIT")                                -- now subscribers get the event
+```
 
 ---
 
@@ -325,6 +339,16 @@ end
 ada:get_relation_def("roles"):attach({ 1, 2 })
 ada:get_relation_def("roles"):sync({ 2, 3 })
 ada:get_relation_def("roles"):detach(3)
+```
+
+### How Mass Assignment Is Checked
+
+`User.create(input)` and `user:fill(input)` copy only keys that `fillable` allows (and `guarded` doesn't block). The comparison ignores upper/lower case, surrounding spaces and SQL quotes, because SQLite does: `IS_ADMIN` or `"is_admin"` is the same column as `is_admin`. Keys that aren't plain identifiers are never filled:
+
+```lua
+local User = Model.define({ table = "users", guarded = { "is_admin" } })
+
+local u = User.create({ name = "Eve", IS_ADMIN = 1 }) -- IS_ADMIN is dropped: is_admin stays 0
 ```
 
 ## Common Mistakes & Troubleshooting

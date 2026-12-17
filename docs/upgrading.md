@@ -1,0 +1,257 @@
+# Upgrading an Existing App (Security Hardening)
+
+Lyn Lua went through two rounds of security hardening. Both tightened defaults: things that used to be allowed quietly
+are now refused, raise an error, or need one line of configuration. Most apps need only the four steps in Step 1;
+everything else applies only if you use that feature. This page lists every change, grouped by who it affects, and
+links each one to the guide that explains it.
+
+## What You Will Learn
+
+- Which changes affect every app, and the four things to do before you deploy.
+- Which changes affect apps behind a proxy, JSON APIs, mail, storage, the mesh, tests and so on.
+- What each new error means and how to fix it (see [Troubleshooting](#common-mistakes--troubleshooting) at the end).
+
+## Mental Model: Secure by Default, Open on Purpose
+
+Before the hardening, many protections were opt-in: a redirect could go anywhere, any site could post to your
+endpoints, a misspelled guard was skipped. Now the safe choice is the default, and the unsafe one needs a word from you
+that says "I mean it": `redirect_external(...)` instead of `redirect(...)`, `-- @csrf(false)` on a public webhook,
+`allow_private = true` for an internal service, `allow_insecure_auth = true` for a trusted mail relay. When something
+stops working after the upgrade, the fix is usually one of those words, not a workaround.
+
+The **Since** column says when a change arrived:
+
+- **v0.1.0**: the first hardening round (`H-01` to `H-35`), released in v0.1.0.
+- **next**: the second round (`H-36` to `H-53`), merged after v0.2.0 and part of the next release.
+
+---
+
+## Step 1: Before You Deploy (Every App)
+
+1. **Set `APP_KEY`** to at least 32 random bytes in production, or the app refuses to start. Generate it once, store
+   it with your other secrets, and give the same value to every server:
+
+   ```bash
+   openssl rand -hex 32          # or: ./bin/lynlua service:keygen
+   # then, in the environment that starts the server (systemd, Docker, your shell):
+   export APP_KEY=<the 64 hex characters>
+   ```
+
+   `App.new` checks it **before** `bootstrap.lua` runs, so a key that only lives in a `.env` file loaded by
+   `bootstrap.lua` is too late. The same goes for `LYN_TRUSTED_PROXIES`, `LYN_ALLOWED_ORIGINS`, `LYN_REDIRECT_HOSTS`
+   and the `LYN_MAX_*` limits (see [Environment variables](getting-started.md#environment-variables-lyn-reads)).
+
+2. **Run `./bin/lynlua check`** on your app. A guard annotation that could not do anything (misspelled, detached from
+   its function, on a layout, ...) is now a compile error that names the line. Each one it reports was **not**
+   protecting anything before: fix it before you deploy.
+3. **Tell your users they will sign in again** once. Session cookies, API tokens, Live tokens, OAuth state cookies and
+   temporary storage URLs signed by older builds no longer verify.
+4. **If a reverse proxy or load balancer sits in front of the app**, set `LYN_TRUSTED_PROXIES` (see below). Without it
+   every visitor has the proxy's address, so they share one rate-limit budget, and HTTPS isn't detected.
+
+Also install OpenSSL's `libcrypto` on the server if it isn't there (it almost always is on Linux; on macOS:
+`brew install openssl@3`), or every password check takes about 5 seconds.
+
+---
+
+## Step 2: Find the Changes That Affect Your App
+
+### Everyone
+
+| Change | Since | What you do |
+| --- | --- | --- |
+| **`APP_KEY` is required in production** (`LYN_ENV`/`APP_ENV` = `production` or `prod`): `App.new` and every signer raise without an `APP_KEY` (or `LYN_APP_KEY`) of at least 32 bytes. In development a missing key (or one under 16 bytes) still works: Lyn uses one random key per process, so sessions don't survive a restart. | v0.1.0 | Set it as in Step 1. ([Environment variables](getting-started.md#environment-variables-lyn-reads)) |
+| **Everything signed before is invalid once.** Each purpose (`session`, `api`, `live`, `oauth-state`, `storage-url`) has its own key derived from `APP_KEY`, and tokens carry their purpose. | v0.1.0 | Users sign in again; re-issue API tokens; regenerate temporary URLs. An OAuth flow in progress during the deploy restarts. ([Token purposes](auth-and-middleware.md#token-purposes)) |
+| **Guard annotations that had no effect are compile errors**: misspelled (`-- @atuh`), separated from the function by a blank line or code, above a `local function`, with unknown options, constants (`@auth(ADMIN)`) or text after them. | next | Run `./bin/lynlua check` and fix what it names. ([Where the guard annotations work](auth-and-middleware.md#where-the-guard-annotations-work)) |
+| **Unexpected errors are logged** to stderr when no `error_reporter` is configured (they were dropped). In production, error responses, job errors and the admin console show a general message instead of the error text and file paths. | v0.1.0, next | Watch stderr, or configure an `error_reporter`. |
+| **Personal responses aren't cached by others.** A response to a request with a cookie or `Authorization` header, or one that sets a cookie, gets `Cache-Control: private, no-cache` unless the handler sets its own. Static files never set cookies. | next | Nothing, unless you relied on a CDN caching pages for signed-in users. ([Security headers](auth-and-middleware.md#default-security-headers-lynhttpsecurity_headers)) |
+
+### Production Deployment and Apps Behind a Proxy
+
+| Change | Since | What you do |
+| --- | --- | --- |
+| **Proxy headers count only from trusted proxies.** The client IP is the rightmost `X-Forwarded-For` address that isn't a trusted proxy (it was the leftmost, which the client controls). `X-Forwarded-Proto` is ignored from anyone else, which affects `Secure` cookies and HSTS. | v0.1.0 | Set `trusted_proxies` / `LYN_TRUSTED_PROXIES` to your proxy's IPs or CIDR ranges. An entry that isn't an IP or CIDR raises. ([Running behind a proxy](auth-and-middleware.md#running-behind-a-proxy-trusted_proxies)) |
+| **HSTS is opt-in** and is sent only on HTTPS requests (it was sent whenever any client said `X-Forwarded-Proto: https`). | v0.1.0 | `Lyn.App.new(project, { hsts = true })` or `LYN_HSTS=1` once your whole domain is on HTTPS. |
+| **New default header `Cross-Origin-Opener-Policy: same-origin`.** | v0.1.0 | If an OAuth or payment popup needs `window.opener`, change it (see [Changing a default header](auth-and-middleware.md#changing-a-default-header)). |
+| **The session cookie is `Secure`** in production, with an `https` `APP_URL`, or on an HTTPS request. | v0.1.0 | Serve production over HTTPS. |
+| **Request bodies are limited**: 10 MiB for forms and uploads, 1 MiB for JSON (and RPC calls), 1,000 multipart parts. Above that: `413`, and the body isn't parsed. | v0.1.0 | Raise `max_body_bytes` / `max_json_bytes` (or `LYN_MAX_BODY_BYTES` / `LYN_MAX_JSON_BYTES`). Raising the RPC limit (`ServerRegistry.configure({ max_body_bytes = ... })`) above 1 MiB needs `max_json_bytes` raised too. ([Body size limits](endpoints.md#body-size-limits-413)) |
+| **The development HTTP server is stricter**: bare LF line endings, duplicate single headers (`Host`, `Content-Length`, ...) and `Transfer-Encoding` are refused; connections (200), live/HMR streams (100, 50 per address) and unsent stream data are capped; slow clients time out. | next | Put a real proxy (nginx, Caddy) or [OpenResty](openresty.md) in front for production traffic. |
+| **OpenResty runs one request at a time per worker**, and others wait (`503` after 10 s). | next | Set `worker_processes` for the parallelism you need; don't call `ngx.exit()` in handlers. ([OpenResty](openresty.md#one-request-at-a-time-per-worker)) |
+| **Dev tools only answer this machine.** `/_lyn/hmr`, Studio and the admin quick sign-in need a loopback connection with nothing forwarded behind it, and a local host name. | v0.1.0, next | Use an SSH tunnel (`ssh -L 8000:127.0.0.1:8000 devbox`) instead of a LAN IP or public tunnel. ([Studio](studio.md#security-architecture-strictly-development-only)) |
+
+### Pages, Redirects and Static Files
+
+| Change | Since | What you do |
+| --- | --- | --- |
+| **Redirects stay on your site.** `Response.redirect(url)` and `Page.redirect(url)` send anything that isn't a local path (`https://...`, `//host`, `/\host`, backslashes, control characters) to `/` and log it. This includes `-- @auth(redirect='https://...')`. | v0.1.0 | Use `Response.redirect_external(url)` / `Page.redirect_external(url)` to leave on purpose, or list the host in `redirect_hosts` / `LYN_REDIRECT_HOSTS`. ([Redirecting from a page](pages.md#redirecting-from-a-page), [endpoints](endpoints.md#redirects)) |
+| **Dotfiles in `public/` return `404`** (`/.env`, `/.git/config`), except `/.well-known/`. So do paths with `//` and files reached through a symlink that points outside `public/`. | v0.1.0, next | Move files that must be public out of dot-directories. ([What `public/` serves](getting-started.md#what-public-serves)) |
+| **`req.path` has no trailing slash** (`/admin/` is `/admin`), the same as for the router; `req.uri` is unchanged. | next | Middleware that compares `req.path` with a trailing slash must drop it. |
+| **With `"navigation": "spa"`, only pages are swapped in**: a link to a download or an uploaded HTML file loads normally, and scripts in the new page need its CSP nonce. | next | Nothing. |
+
+### Endpoints, JSON APIs, CORS and RPC
+
+| Change | Since | What you do |
+| --- | --- | --- |
+| **CSRF on endpoints.** `POST`, `PUT`, `PATCH` and `DELETE` endpoints refuse a browser request from another site with `403` (`Sec-Fetch-Site`, `Origin` or `Referer` says so), before the function runs. Same-origin pages, the browser runtime, clients without browser headers and Bearer-only requests without cookies aren't affected. | v0.1.0 | For a cross-origin API: list callers in `allowed_origins` / `LYN_ALLOWED_ORIGINS`, send `X-CSRF-Token`, or put `-- @csrf(false)` on a function that checks its own credentials (a webhook signature). ([Cross-site requests](endpoints.md#cross-site-requests)) |
+| **CORS mistakes are errors**: unknown options, and `*` (any origin) together with `credentials = true`. `null` never matches, and responses carry `Vary: Origin`. | next | List the exact origins. ([Auth & Middleware](auth-and-middleware.md#global--named-middleware-appuse-attributesregister_middleware)) |
+| **RPC arguments are checked.** They are coerced to their `-- @param` types (`422` when they don't fit); extra positional or unknown named arguments are a `400` (variadic functions excepted). | v0.1.0 | Send what the function declares. ([How RPC arguments are checked](components.md#how-rpc-arguments-are-checked)) |
+| **Each `@rate_limit` RPC has its own counter** (they shared one), and `@rate_limit` on routes counts per route and address: `/api/x/` and `/api/x` share one budget, an IPv6 `/64` is one address. | v0.1.0, next | Nothing. ([Rate limiting](auth-and-middleware.md#ratelimiter)) |
+| **Cookies are checked.** `Response:with_cookie` raises on a name that isn't a token, a value with `;`, `,`, spaces, quotes or control characters, or an invalid `path`, `same_site` or `max_age`. | v0.1.0, next | Encode values first (for example `crypto.base64url_encode`). |
+
+### Guards, Middleware and Permissions
+
+| Change | Since | What you do |
+| --- | --- | --- |
+| **An unregistered `-- @middleware('name')` is a `500`** (it was skipped, so the route ran unprotected). | v0.1.0 | Register it with `Attributes.register_middleware` in `bootstrap.lua`. |
+| **Guarded components can't be used in reactive markup** (`{open and <Salaries /> or nil}`): their content would be part of the page's JavaScript. | next | Render them outside that expression, or load the data from a guarded server function. |
+| **`@auth`, `@middleware` and `@rate_limit` on a layout or the 404 page are compile errors**, and so are guards on a function nobody outside can call. | next | Put them on the pages. ([Where the guard annotations work](auth-and-middleware.md#where-the-guard-annotations-work)) |
+| **`Permissions.grant` and `resolve_using` called while handling a request last only for that request** (they gave the permission to every later visitor). | next | Call them in `bootstrap.lua`. ([Admin & RBAC](admin.md#programmatic-rbac-api-bootstraplua-seeding)) |
+| **Annotation arguments are plain values** (strings, numbers, booleans), finite numbers only. | next | Replace expressions with literal values. |
+
+### Sign-In, Sessions, Passwords and OAuth
+
+| Change | Since | What you do |
+| --- | --- | --- |
+| **Passwords use PBKDF2 with 600,000 iterations** (was 20,000), through OpenSSL's `libcrypto` when it loads (about 45 ms), else pure Lua (about 5 s, with a warning). Old hashes still verify and are re-hashed at the next successful `Auth.attempt`. Stored hashes claiming more than 5,000,000 iterations are refused. | v0.1.0 | Install `libcrypto` (or point `LYN_LIBCRYPTO` at it). `LYN_PBKDF2_ITERATIONS` still overrides. ([Password hashing speed](auth-and-middleware.md#password-hashing-speed-libcrypto)) |
+| **A password change ends the account's other sessions**; a deleted account's session is a guest (`Auth.id()` is `nil`). Open live streams are re-checked every 15 seconds. | next | Call `Auth.login(user)` after changing the password to keep the current session. |
+| **A memory session hands each request a copy**: a table you changed must be stored again. | next | `Session.put("cart", cart)` after changing it. |
+| **`Auth.impersonate` raises in production**, and an impersonated session is a guest there. | next | Impersonate in development only. ([Studio](studio.md)) |
+| **OAuth state is also kept in the session**: the callback must run in the browser session that started the flow, once. The provider must return an account id. | v0.1.0, next | Call `OAuth.forget_state(res)` on the callback's response. ([Finishing the OAuth callback](auth-and-middleware.md#finishing-the-oauth-callback)) |
+
+### Admin Console
+
+| Change | Since | What you do |
+| --- | --- | --- |
+| **Access Control needs an administrator**: an admin role, the `admin` ability, `*`, or `admin.rbac` (which can grant only what it holds). | next | Give console operators who manage roles an admin role or `admin.rbac`. ([Admin](admin.md#additional-security-controls-built-into-adminpanel)) |
+| **Sign-in is limited per account** (30 in 5 minutes) as well as per address. Quick sign-in needs a local host name and no proxy. | next | Nothing. |
+| **The guard set with `ServerRegistry.configure({ guard = ... })` also decides about console calls.** | next | Check that your guard allows the console's functions. |
+
+### Database and Models
+
+| Change | Since | What you do |
+| --- | --- | --- |
+| **`where(column, value)` always compares for equality**, whatever `value` is (the input `"!="` became an operator). | next | Use three arguments for comparisons (`where("points", ">=", 5)`) and `or_where` for OR. ([Database](database.md#reading-filtering-joining--paginating)) |
+| **`fillable` / `guarded` match case-insensitively**: `guarded = { "is_admin" }` also guards `IS_ADMIN`; keys that aren't identifiers are never filled. | v0.1.0 | Nothing. ([How mass assignment is checked](database.md#how-mass-assignment-is-checked)) |
+| **A string parameter containing a NUL byte raises**; `where(..., boolean)` accepts only `AND` / `OR`. | v0.1.0 | Strip NUL bytes from input you store. |
+| **Transactions started with raw `BEGIN` count**: `after_commit` hooks and `Live.publish` wait for their `COMMIT`. | v0.1.0 | Nothing. ([Transactions started with raw BEGIN](database.md#transactions-started-with-raw-begin)) |
+| **A transaction a request leaves open is rolled back** at the end of the request, and reported. | next | Commit what you mean to keep. |
+| **`Db.connect` / `Db.reset` clear the "tables ready" flags** of Queue, Live and Permissions, so a fresh database gets its framework tables again. | v0.1.0 | Nothing. |
+
+### Validation and JSON
+
+| Change | Since | What you do |
+| --- | --- | --- |
+| **A misspelt rule raises** (`Unknown validation rule 'requird' ...`), and so does a `min` / `max` / `between` argument that isn't a number. These are programming errors (`500`), not `422`s. | v0.1.0 | Fix the rule string; a test that runs the rule once catches it. ([When validate() raises](endpoints.md#when-validate-raises-instead-of-returning-422)) |
+| **Numbers must be finite and decimal**: `inf`, `nan` and hex (`0x10`) are not numbers for validation rules (`numeric`, `int`, `min`, `max`, ...) or `@param` coercion. Dates, URLs and emails are checked more strictly. | next | Nothing, unless clients sent those forms. |
+| **The `regex` rule doesn't match values over 4,096 bytes.** | next | Add a `max` rule that says so to the user. |
+| **JSON can't pose as trusted HTML.** A value like `{"is_raw_html": true, "html": "<script>"}` is plain data; only `RawHtml.new(...)` / `html={...}` in your code produce raw HTML. | next | Nothing, unless you built "raw" values by hand: use `RawHtml.new`. |
+
+### Live and Queue
+
+| Change | Since | What you do |
+| --- | --- | --- |
+| **`job:{id}` channels of jobs without an owner are private** (job ids are easy to guess). | v0.1.0 | Open them with `Queue.job_guard(fn)`. ([Queue](queue.md#security-owner_id--queuejob_guard)) |
+| **Table events carry `ctx.columns`** (the filtered column names) instead of `ctx.where` (their values). | v0.1.0 | Read `ctx.columns`. ([What table events contain](live.md#what-table-events-contain)) |
+| **`Live.publish` inside a transaction is delivered after `COMMIT`** (dropped on rollback) and returns `{ pending = true, ... }`. | v0.1.0 | Don't read an event id from that return value. ([Publishing inside a transaction](live.md#publishing-inside-a-transaction)) |
+| **A channel guard that raises denies**, and open streams are checked again every 15 seconds. | next | Nothing. |
+| **Job owners see "Job failed" in production** (unless the handler raised an `RpcError`); the full error is in `_lyn_failed_jobs`. New status `superseded`; a job that kills its worker ends after `max_attempts`. | next | Raise `RpcError` for messages owners should see. ([Queue retries](queue.md#retries-backoff--dead-letter-behavior)) |
+| **Mercure updates are private** and both Mercure secrets must be 32 bytes in production. | next | Pass `private = false` for a public topic. ([Live](live.md)) |
+
+### Scheduler
+
+| Change | Since | What you do |
+| --- | --- | --- |
+| **Due times follow daylight-saving rules** in `Schedule.timezone()` / `:timezone()` / `LYN_SCHEDULE_TZ` (default: the process zone): a fixed-time task doesn't run twice in a repeated hour and runs right after a skipped one. | v0.1.0 | Set the zone your times are written in. ([Time zone, daylight saving and the day rule](schedule.md#time-zone-daylight-saving-and-the-day-rule)) |
+| **When day-of-month and day-of-week are both restricted, a task runs when either matches** (Vixie cron), not when both do. | v0.1.0 | Check expressions like `0 9 1 * 1`. |
+| **`without_overlapping()` locks** live in the project cache (`schedule-locks/`) under the CLI, else in a private temp directory (not `/tmp/lyn_schedule_locks`). | v0.1.0 | Nothing. |
+
+### Mail
+
+| Change | Since | What you do |
+| --- | --- | --- |
+| **SMTP AUTH over an unencrypted connection to another host is refused.** STARTTLS is used when the server offers it and your stream has `starttls()`; `require_tls` refuses any unencrypted send. | v0.1.0 | Give the transport a TLS stream (`tls = true`) or one with a verifying `starttls()`, use an HTTP provider, or set `allow_insecure_auth` for a trusted relay. ([Encrypting SMTP](mail.md#encrypting-smtp-tls-and-starttls)) |
+| **Each address is one mailbox** (`a@b.c` or `Name <a@b.c>`): an address with a comma, spaces, quotes or a second `@` is refused, and SMTP refuses `MAIL FROM` / `RCPT TO` addresses with `<`, `>`, spaces or control characters. | v0.1.0, next | Pass several recipients as a list. |
+
+### Uploads and Storage
+
+| Change | Since | What you do |
+| --- | --- | --- |
+| **`store()` picks the extension and type from the content**: an HTML file named `photo.png` is stored as `.bin` (`application/octet-stream`); `custom_name` is reduced to a safe base name. | v0.1.0, next | Use `file:safe_extension()` when you build a name yourself. ([How store() names files](uploads-and-storage.md#how-store-names-files)) |
+| **Multipart `a[]` fields form a list**, and a plain `a` sent before them is its first value. | next | Nothing. |
+| **Private files**: sessions, rate-limit buckets, token revocations and `LocalDisk` files are created `0600` in `0700` directories (existing directories keep their mode). | v0.1.0 | If a web server reads a `LocalDisk` folder directly, pass `file_mode` / `dir_mode`. ([File permissions](uploads-and-storage.md#file-permissions-on-localdisk)) |
+| **S3 keys with empty, `.` or `..` segments, backslashes or control characters raise.** | v0.1.0 | Build keys from clean parts. |
+| **CSV**: exported cells that look like formulas start with `'`; imports have row (100,000) and column (1,000) limits. | next | Nothing. |
+
+### Outbound HTTP and the Service Mesh
+
+| Change | Since | What you do |
+| --- | --- | --- |
+| **`Outbound` refuses** URLs with credentials, numeric host forms (`2130706433`, `127.1`), and hosts resolving to any private, loopback or link-local address; it never follows redirects and refuses answers over 32 MiB. It needs `curl` on `PATH`. | v0.1.0, next | Pass `allow_private = true` for an internal service you trust; call the final URL instead of one that redirects. ([Outbound](auth-and-middleware.md#ssrf-safe-outbound-http-lynhttpoutbound)) |
+| **Service tokens carry a hash of the request** (`bh`) and the service secret must be 32 bytes in production. | v0.1.0 | Upgrade every node together. ([Upgrading a mesh](microservices.md#upgrading-a-mesh)) |
+| **A forwarded call runs the function's guards on the calling node too**, so `@middleware` and `@rate_limit` run twice; services receive the user without password hash and other secret columns. | next | Make middleware safe to run twice. |
+
+### Tests, CI and Tooling
+
+| Change | Since | What you do |
+| --- | --- | --- |
+| **`Lyn.reset_all()` resets every module** (database, session, auth, signing keys, permissions, queue, live, schedule, storage, mail, mesh, OAuth, outbound, security settings, limits, config, env). | v0.1.0 | Call it between tests that set Lyn up differently. ([Resetting Lyn between tests](testing.md#resetting-lyn-between-tests)) |
+| **`luajit tests/run.lua` is the test command**; line coverage (`tests/coverage.lua`) is reported, not gated (about 84% against its 98% default). | v0.1.0 | Use `tests/run.lua` in your CI. ([Testing](testing.md)) |
+| **`load` / `loadfile` accept text only**: bytecode files are refused. | next | Ship `.lua` sources. |
+| **The default component repository is `lynjsx/lua-component`**; `make:crud` leaves out password and token columns. | next | Nothing. ([UI Kit](ui-components.md)) |
+
+---
+
+## Common Mistakes & Troubleshooting
+
+- **Everyone was signed out after upgrading**: expected, once. Keys are now derived per purpose and tokens carry
+  their purpose, so cookies and tokens signed by older builds don't verify. Users sign in again; re-issue API tokens
+  with `Auth.issue_token(...)`; regenerate temporary storage URLs. It happens again only if `APP_KEY` changes, so keep
+  it stable across deploys and servers.
+- **The app won't start: `APP_KEY is not set: production needs APP_KEY (at least 32 random bytes)`** or
+  **`APP_KEY must be at least 32 bytes in production`**: you are in production mode (`LYN_ENV` or `APP_ENV` is
+  `production`). Set `APP_KEY` to the output of `openssl rand -hex 32` (64 characters) in the environment of the server
+  process: a `.env` file that `bootstrap.lua` loads is read after this check. Under OpenResty, also declare
+  `env APP_KEY;` in `nginx.conf`.
+- **`403 {"error":"Cross-site request refused"}` on a POST**: a browser on another site (or another port) sent it. If
+  that caller is yours, add its origin to `allowed_origins` / `LYN_ALLOWED_ORIGINS` (scheme, host and port must match
+  exactly). If it is a webhook or a token-only API, use `-- @csrf(false)` and check its signature or token yourself.
+  A same-site page can send `X-CSRF-Token` with the value of `<meta name="csrf-token">`.
+- **`413 {"error":"Payload Too Large"}`**: the body is over 10 MiB (forms, uploads) or 1 MiB (JSON, RPC), or has more
+  than 1,000 multipart parts. Raise `max_body_bytes` / `max_json_bytes`, and under OpenResty keep
+  `client_max_body_size` close to them.
+- **Signing in takes seconds and stderr says `libcrypto not found: PBKDF2 runs in pure Lua`**: install OpenSSL
+  (`apt install libssl3`, `dnf install openssl-libs`, `brew install openssl@3`) or set `LYN_LIBCRYPTO` to the library's
+  path. On macOS the system `/usr/lib/libcrypto.dylib` is never loaded (it aborts the process), so Homebrew or MacPorts
+  OpenSSL is needed.
+- **`SMTP: refusing to send AUTH credentials over an unencrypted connection to ...`**: your `stream_factory` returns a
+  plain TCP stream and the server didn't offer STARTTLS (or the stream has no `starttls()`). Use port 465 with a TLS
+  stream (`tls = true`), a stream with a verifying `starttls()`, an HTTP provider (Resend, Postmark, Mailgun), or a
+  local relay on `127.0.0.1`. `allow_insecure_auth = true` is only for a relay on a network you trust.
+- **`Outbound request to private/loopback address is blocked: ...`**: the host resolves to an internal address. For
+  your own internal service, pass `allow_private = true` on that call; never for URLs a user typed.
+- **Users are sent to `/` instead of the payment page**: `redirect()` only goes to local paths. Use
+  `redirect_external(url)` or add the host to `redirect_hosts`.
+- **`Unknown middleware 'audit_log'` in the log and a `500`**: register the middleware before serving requests.
+- **`Unknown validation rule '...'`**: a typo in a rule string; fix it (it used to pass silently).
+- **Every visitor shares one rate limit, or cookies aren't `Secure` behind HTTPS**: the app sees the proxy's address and
+  plain HTTP. Set `LYN_TRUSTED_PROXIES` in the server's environment (not only in `.env`).
+- **A popup login (`window.opener`) stopped working**: `Cross-Origin-Opener-Policy: same-origin` cuts the link. Set the
+  header to `same-origin-allow-popups` (see [Changing a default header](auth-and-middleware.md#changing-a-default-header)).
+
+## Try It Yourself
+
+1. Run `LYN_ENV=production ./bin/lynlua serve examples/board --no-hot --port=8090` without `APP_KEY` and read the error.
+   Run it again with `APP_KEY="$(openssl rand -hex 32)"` and stop it with `Ctrl+C`.
+2. With the server running in development, send a cross-site POST to one of your endpoints and watch the `403`:
+
+   ```bash
+   curl -i -X POST http://127.0.0.1:8000/api/tasks -H 'Origin: https://evil.example' \
+     -H 'Sec-Fetch-Site: cross-site' -H 'Cookie: x=1' -H 'Content-Type: application/json' -d '{}'
+   ```
+
+## Next Steps
+
+- Every setting in one place: [Environment variables Lyn reads](getting-started.md#environment-variables-lyn-reads)
+  and [App security options](auth-and-middleware.md#app-security-options).
+- Deploy behind nginx in [OpenResty & Nginx-Lua](openresty.md).
+- Back to the [Documentation Index](README.md).

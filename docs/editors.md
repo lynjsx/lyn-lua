@@ -156,5 +156,5 @@ Configure your preferred editor from the snippets above, open `examples/kanban/u
 
 ## Next Steps
 
-- Write automated tests with 98%+ bytecode coverage in [Testing & Coverage](testing.md).
+- Write automated tests and measure bytecode line coverage in [Testing & Coverage](testing.md).
 - Configure production admin dashboards and Granular RBAC in [Admin Console (`/_lyn/admin`) & Granular RBAC](admin.md).

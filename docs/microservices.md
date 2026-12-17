@@ -104,6 +104,15 @@ Your `.lynl` UI pages do **not** change a single line! When a browser triggers `
 | **Same Rules as Local Calls** | A forwarded call reaches only functions that are exposed as RPCs, and runs their `@auth`, `@permission` and guards. When the calling node has the function's source too, its annotations run there first, so nothing is sent for a visitor they refuse; `@middleware` and `@rate_limit` then run on both. The token is bound to the method, path and body. |
 | **Loop Protection (`X-Lyn-Hop`)** | Each hop increments `X-Lyn-Hop`. If `current_hop >= Mesh.MAX_HOPS` (`4`), Lyn Lua aborts with HTTP `508 Loop Detected` instead of letting A -> B -> A spiral endlessly. |
 
+### Upgrading a Mesh
+
+Service tokens carry a hash of the request they were made for (`bh` = SHA-256 of the method, path and body), and the receiving node checks it, so a token can't be lifted onto a different call. Nodes from before v0.1.0 neither send nor accept that hash, so **upgrade every node of a mesh together**: a new node refuses calls from an old one. Also:
+
+- In production, `LYN_SERVICE_SECRET` must be at least 32 bytes (`./bin/lynlua service:keygen` prints 64 hex characters).
+- The mesh calls internal addresses, so its outbound calls use `allow_private = true` (see [Outbound](auth-and-middleware.md#ssrf-safe-outbound-http-lynhttpoutbound)); your own `Outbound` calls don't.
+- A forwarded call runs the function's guards on the calling node too (when it has the function's source), so `-- @middleware` and `-- @rate_limit` run on both nodes: make middleware safe to run twice. The service sees the user without password hash and other secret columns.
+- The replay cache (`jti`) is per process: replicas behind a load balancer each keep their own.
+
 ## Testing Microservice Mesh Calls Offline
 
 Inject a mock transport into `Mesh.use_transport(fn)` to test round-robin failover, JWT verification, and hop limits without spawning multiple sockets:

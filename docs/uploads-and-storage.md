@@ -46,6 +46,22 @@ return function(project)
 end
 ```
 
+### File Permissions on `LocalDisk`
+
+`LocalDisk` creates files readable by your app's user only (`0600`) in folders only it can open (`0700`), because uploads often hold private documents. Existing folders keep their mode. If another program must read the files directly, for example nginx serving `storage/public` without going through Lyn, pass the modes you need (Lua has no octal literals, so use `tonumber("644", 8)`):
+
+```lua
+["public"] = {
+  driver = "local",
+  root = fs.join(project.root, "storage", "public"),
+  url_prefix = "/files",
+  file_mode = tonumber("644", 8), -- rw-r--r--
+  dir_mode = tonumber("755", 8),  -- rwxr-xr-x
+},
+```
+
+Sessions, rate-limit buckets and token revocations follow the same `0600`/`0700` rule.
+
 ### Cloudflare R2 & MinIO Configuration
 
 Because `S3Disk` implements pure-Lua AWS SigV4 (`AWS4-HMAC-SHA256`), switching from AWS S3 to Cloudflare R2 or local MinIO only changes `endpoint` and `region`:
@@ -107,7 +123,7 @@ end
 | Member | Description |
 | --- | --- |
 | `file.name` | Sanitized client filename (directory separators, NULs, and newlines stripped) |
-| `file.mime_type` | Declared MIME type from the multipart header |
+| `file.mime_type` | MIME type **the client declared** in the multipart header (it can say anything; use `safe_content_type()` to decide how to serve the file) |
 | `file.size` | Exact byte length of uploaded content |
 | `file:contents()` / `file:bytes()` | Returns raw binary string |
 | `file:extension()` | Lowercase file extension without leading dot (e.g. `"png"`) |
@@ -116,6 +132,28 @@ end
 | `file:safe_extension()` / `file:safe_content_type()` | Extension and type from the **content** (images, PDF, zip documents, plain text), else `bin` / `application/octet-stream` |
 | `file:store(dir, disk_name, custom_name)` | Stores on `Storage.disk(disk_name)` as `<random hex>.<safe_extension>` (or a cleaned `custom_name`) with the safe content type, and returns relative path |
 | `file:move_to(dest_path)` | Atomically writes file directly to `dest_path` |
+
+### How `store()` Names Files
+
+A file name and a MIME type are just text the browser sends, so an attacker can upload an HTML page with a `<script>` called `photo.png`. If your server later serves it as `text/html` from your domain, the script runs with your visitors' cookies. That is why `store()` never trusts the name or the declared type:
+
+- The **name** is random hex (`9f2c...e1.png`), so uploads can't collide or overwrite each other.
+- The **extension and type come from the bytes** (`safe_extension()` / `safe_content_type()`): PNG, JPEG, GIF and WebP images and PDF are recognised by their magic bytes; zip-based documents (`.docx`, `.xlsx`, ...) keep their extension; `.txt`, `.csv`, `.tsv`, `.md`, `.log` and `.json` keep theirs only when the content isn't markup. Everything else (HTML, SVG, XML, scripts, unknown) becomes `.bin` with `application/octet-stream`, which browsers download instead of running.
+
+```lua
+local UploadedFile = require("lyn.http.uploaded_file")
+local png_bytes = "\137PNG\r\n\26\n" .. string.rep("\0", 20)
+
+UploadedFile.new({ name = "avatar.html", data = png_bytes }):safe_extension()       -- "png"
+UploadedFile.new({ name = "photo.png", data = "<html><script>" }):safe_extension()  -- "bin"
+UploadedFile.new({ name = "people.csv", data = "a,b\n1,2\n" }):safe_content_type()  -- "text/csv"
+```
+
+`custom_name` (the third argument of `store`) is reduced to a safe base name: folders, control characters and leading dots are removed, so `"../../.bashrc"` becomes `"bashrc"`. It keeps the extension you give it, so build it from the content: `file:store("avatars", nil, "user_" .. id .. "." .. file:safe_extension())`.
+
+`allowed_mimes` in `validate()` compares the type the client declared. To really restrict what is stored, combine it with `image = true` or check `file:safe_extension()`.
+
+In a multipart form, repeated `tags[]` fields arrive as one list (`tags`), and a plain `tags` field sent before them becomes the list's first value.
 
 ## Step 3: Reactive 0-100% Upload Progress with `call()`
 
@@ -222,7 +260,7 @@ end
 local Storage = require("lyn.storage.storage")
 local UploadedFile = require("lyn.http.uploaded_file")
 
-Storage.fake("local") -- isolated /tmp/lyn_storage_fake_* directory cleaned up by Storage.reset()
+Storage.fake("local") -- a fresh private (0700) temp directory, removed by Storage.reset()
 local fake_png = UploadedFile.fake("avatar.png", "\137PNG\r\n\26\nfakebody", "image/png")
 fake_png:validate({ image = true, max_bytes = 1024 })
 local rel = fake_png:store("avatars")
@@ -236,6 +274,9 @@ For `S3Disk`, pass a custom `sender = function(method, url, headers, body) retur
 
 - **`Storage disk 'local' is not configured`**: Make sure `Storage.configure(...)` is called inside `bootstrap.lua`.
 - **Uploading files using `e.target.files[0]` instead of `e.target.files[1]`**: Remember Lua is 1-indexed! `e.target.files[1]` compiles to JS index `0` cleanly.
+- **An uploaded file was stored as `.bin`**: its content isn't one of the recognised types (or a text file contains markup). That is the protection working: serve it as a download. If you accept a type Lyn doesn't sniff, validate it yourself and pass a `custom_name`.
+- **`Invalid storage key (empty, '.' or '..' segment)`** from `S3Disk`: keys can't contain `..`, `.` or empty segments (`a//b`), backslashes or control characters. Build keys from clean parts, for example `"avatars/" .. user.id .. ".png"`.
+- **nginx returns `403` for files written by `LocalDisk`**: they are `0600`. Pass `file_mode` / `dir_mode` (see [File Permissions](#file-permissions-on-localdisk)).
 - **Using raw `file.name` as the storage path**: Client filenames can collide or contain weird characters. Use `file:store("folder")` to generate a safe random hex filename automatically.
 
 ## Try It Yourself

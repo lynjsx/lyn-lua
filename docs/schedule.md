@@ -19,7 +19,11 @@ local Queue = require("lyn.queue.queue")
 local fs = require("lyn.util.fs")
 
 return function(project)
-  -- Store overlap lock files inside your project cache or /tmp
+  -- Times below are Berlin wall-clock times, whatever zone the server runs in
+  Schedule.timezone("Europe/Berlin")
+
+  -- Optional: where without_overlapping() keeps its lock files. The CLI already uses
+  -- <cacheDir>/schedule-locks; never a shared, predictable /tmp path
   Schedule.use_lock_directory(fs.join(project.root, ".lyn-cache", "locks"))
 
   -- 1. Run a Lua function directly every hour, skipping if previous run is still active
@@ -92,7 +96,38 @@ local next_ts = expr:next_run_date(os.time()) -- scans up to 1 year ahead
 
 ### Time Zone, Daylight Saving and the Day Rule
 
-Times are in the process's zone unless you set one: `Schedule.timezone("Europe/Berlin")`, `:timezone(...)` on a task, or `LYN_SCHEDULE_TZ`. As in Vixie cron, a fixed-time task doesn't run twice in a repeated hour and runs right after a skipped one, and when day-of-month and day-of-week are both restricted, it runs when **either** matches.
+**Which clock?** `:daily("02:30")` means 02:30 on a wall clock, so Lyn Lua needs to know which one. It uses, in order: `:timezone("...")` on the task, `Schedule.timezone("...")`, the `LYN_SCHEDULE_TZ` variable, and finally the zone of the server process. Servers often run in UTC, so set the zone your times are written in:
+
+```lua
+Schedule.timezone("Europe/Berlin")                 -- every task
+Schedule.job("payroll", {}):daily("06:00"):timezone("Asia/Manila") -- just this task
+```
+
+**Daylight saving.** Twice a year the wall clock jumps. Lyn Lua follows Vixie cron's rules, so a task neither runs twice nor gets lost:
+
+| Day (Europe/Berlin, 2026) | What the clock does | `:daily("02:30")` | `:cron("*/30 * * * *")` |
+| --- | --- | --- | --- |
+| March 29 | 02:00 jumps to 03:00; 02:30 never happens | Runs at 03:00, right after the skipped hour | Follows the real clock (03:00, 03:30, ...) |
+| October 25 | 03:00 goes back to 02:00; 02:30 happens twice | Runs at the first 02:30 only | Runs in both 02:30s (it runs every 30 minutes of real time) |
+
+The rule: tasks with a fixed minute and hour run once per day, and tasks with `*` in the minute or hour follow real time.
+
+```lua
+local CronExpression = require("lyn.schedule.cron_expression")
+local daily = CronExpression.parse("30 2 * * *")
+-- 2026-03-29 01:00 UTC is 03:00 in Berlin, the first minute after the skipped hour
+print(daily:is_due(1774746000, "Europe/Berlin"))   -- true
+-- 2026-10-25 01:30 UTC is the second 02:30 in Berlin
+print(daily:is_due(1792891800, "Europe/Berlin"))   -- false
+```
+
+**The day rule.** When you restrict **both** the day of the month and the day of the week, the task runs when **either** matches, as in every Vixie-style cron (builds before v0.1.0 required both). `0 9 1 * 1` runs at 09:00 on the 1st of each month **and** on every Monday. To run on "the first Monday", restrict one field and check the other in Lua:
+
+```lua
+Schedule.call("first-monday-report", function()
+  if tonumber(os.date("%d")) <= 7 then dispatch("monthly_report", {}) end
+end):cron("0 9 * * 1")
+```
 
 ## Step 2: Inspect & Run Scheduled Tasks via CLI
 
@@ -136,6 +171,8 @@ When you chain `:without_overlapping()`, `Schedule.run_due()` hashes the task na
 
 - **Heavy slow work directly inside `Schedule.call(...)`**: Because `Schedule.run_due()` runs tasks sequentially in one invocation, prefer `Schedule.job("heavy_task", payload)` so the scheduler finishes in milliseconds and your `queue:work` workers process heavy tasks with retries and progress tracking!
 - **Invalid cron expression error at startup**: `Task:cron(expr)` validates the 5 fields immediately during boot. Double-check field counts (5 fields, not 6 — seconds are not part of standard Vixie cron).
+- **A task runs an hour early or late**: the server's zone isn't the one your times are written in (cloud servers usually run in UTC). Set `Schedule.timezone(...)` or `LYN_SCHEDULE_TZ`.
+- **A task with both day fields runs more often than expected**: day-of-month and day-of-week are ORed (see [the day rule](#time-zone-daylight-saving-and-the-day-rule)).
 - **Tasks appear in `schedule:list` but never run**: Verify your system cron is invoking `./bin/lynlua schedule:run --dir=/abs/path/to/app` every minute and that `bootstrap.lua` is referenced in `lyn.json`.
 
 ## Try It Yourself

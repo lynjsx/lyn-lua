@@ -133,6 +133,16 @@ Let's examine each generated file so nothing feels magical.
 | `navigation` | `"spa"` for partial in-place navigation swaps, or `"mpa"` for full page loads | `"spa"` |
 | `bootstrap` | Lua script executed once on boot to configure DB, Auth, Storage, Queue, and Admin | `"bootstrap.lua"` |
 
+### What `public/` Serves
+
+Every file under `publicDir` is served at the same path (`public/img/logo.svg` is `/img/logo.svg`), with three exceptions that answer `404`, because those files are almost never meant for visitors:
+
+- **Dotfiles and dot-folders** (`/.env`, `/.git/config`, `/.htpasswd`), except `/.well-known/` (used by Let's Encrypt and `security.txt`).
+- **Paths with `//` or a backslash.**
+- **Symlinks that point outside `public/`.**
+
+Keep secrets out of `public/` anyway, and remember `public/` is copied as-is: anything you put there is public.
+
 ### `bootstrap.lua`
 
 ```lua
@@ -336,7 +346,8 @@ Create a `.env` file in your project root (and add `.env` to `.gitignore` so sec
 APP_NAME="My Lyn Lua App"
 APP_ENV=development
 APP_URL=http://127.0.0.1:8000
-APP_KEY=replace-this-with-at-least-32-random-bytes-in-prod
+# Signs sessions, tokens and links. Required in production: generate with `openssl rand -hex 32`
+APP_KEY=
 
 # Interpolation with fallback default:
 DB_PATH=${APP_DATA_DIR:-storage}/app.sqlite
@@ -365,6 +376,29 @@ local key = Env.require("APP_KEY")          -- raises an error if missing or emp
 Env.check_secret(key, "APP_KEY")            -- enforces >= 32 bytes when APP_ENV/LYN_ENV=production
 ```
 
+### Environment Variables Lyn Reads
+
+Most settings can come from the environment. The **When** column matters: `Lyn.App.new` reads the first group **before** `bootstrap.lua` runs, so a `.env` file loaded by `bootstrap.lua` is too late for them. Put those in the real environment of the server process (`export`, systemd `Environment=`, `docker run -e`, `env` lines in `nginx.conf` for OpenResty), or load the file in your shell first: `set -a; . ./.env; set +a; ./bin/lynlua serve my-app`. The second group is read when it is used, so `.env` works for them.
+
+| Variable | Default | Meaning | When |
+| --- | --- | --- | --- |
+| `LYN_ENV` / `APP_ENV` | (development) | `production` (or `prod`) turns on the production rules: `APP_KEY` required, Studio/HMR refused, general error messages, `Secure` cookies | at start |
+| `APP_KEY` / `LYN_APP_KEY` | random per process (dev) | Base secret for sessions, API tokens, Live tokens, OAuth state and storage URLs. Production: at least 32 bytes, or the app won't start | at start |
+| `LYN_TRUSTED_PROXIES` | none | Comma-separated IPs/CIDR ranges of your reverse proxies ([details](auth-and-middleware.md#running-behind-a-proxy-trusted_proxies)) | at start |
+| `LYN_ALLOWED_ORIGINS` | none | Other origins that may send `POST`/`PUT`/`PATCH`/`DELETE` to endpoints ([details](endpoints.md#cross-site-requests)) | at start |
+| `LYN_REDIRECT_HOSTS` | none | Hosts `redirect()` may send visitors to ([details](endpoints.md#redirects)) | at start |
+| `LYN_MAX_BODY_BYTES` | `10485760` (10 MiB) | Largest form or upload body ([details](endpoints.md#body-size-limits-413)) | at start |
+| `LYN_MAX_JSON_BYTES` | `1048576` (1 MiB) | Largest JSON / RPC body | at start |
+| `LYN_PBKDF2_ITERATIONS` | `600000` | Password hashing work factor ([details](auth-and-middleware.md#password-hashing-speed-libcrypto)) | at start |
+| `APP_URL` | none | Your site's URL; `https://...` makes the session cookie `Secure` | when used |
+| `LYN_HSTS` | off | `1` sends `Strict-Transport-Security` on HTTPS requests | when used |
+| `LYN_LIBCRYPTO` | search | Path to OpenSSL's libcrypto, or `none` for pure Lua | when used |
+| `LYN_SQLITE_LIB` | search | Path to `libsqlite3` | when used |
+| `LYN_SCHEDULE_TZ` | process zone | Time zone for [scheduled tasks](schedule.md#time-zone-daylight-saving-and-the-day-rule) | when used |
+| `LYN_SERVICE_SECRET`, `LYN_SERVICE_MAP`, `LYN_SERVICE_NAME` | none | [Service mesh](microservices.md) secret (32 bytes in production) and topology | when used |
+| `LYN_ADMIN_PASSWORD_HASH`, `LYN_ADMIN_PASSWORD`, `LYN_ADMIN_EMAIL`, `LYN_ADMIN_HOSTS` | none | [Admin console](admin.md) sign-in and host allow-list | when used |
+| `LYN_STUDIO_HOSTS` | none | Extra host names [Studio](studio.md) answers (dev only) | when used |
+
 ### Security & Secret Masking
 
 `Env.is_secret_key(key)` automatically treats any variable name containing `SECRET`, `KEY`, `PASSWORD`, `PASS`, `TOKEN`, `AUTH`, `PRIVATE`, `CREDENTIAL`, `DSN`, or `WEBHOOK` as sensitive. When Lyn Studio displays environment variables via `Env.masked()`, those values are replaced with `••••••••`. Never pass secrets read via `env(...)` into JSX text or reactive client variables, because anything rendered into HTML or reactive island state is visible to the browser.
@@ -390,7 +424,8 @@ local per_page = config("app.pagination.per_page", 15)
 - **HTML does not render or throws a syntax error near `<`**: Wrap multi-line JSX inside parentheses: `return (<main>...</main>)`. Also check that every opened tag is closed (self-closing tags need `/>`, such as `<input ... />`).
 - **Clicking a button does nothing**: Event handler props in JSX are camelCase (`onClick`, `onInput`, `onChange`, `onSubmit`), not lowercase (`onclick`). Also check that `<button type="button">` is used when the button is not meant to submit an HTML `<form>`.
 - **Variable does not update the page when changed**: Reactive state must be declared at the top level of the component function with `local`, not inside an `if` block or `for` loop, and not as a Lua global.
-- **`APP_KEY must be at least 32 bytes in production`**: When `APP_ENV=production` or `LYN_ENV=production`, generate a strong key using `./bin/lynlua service:keygen` (which prints a 64-character random hex string) and place it in `.env`.
+- **`APP_KEY must be at least 32 bytes in production`** or **`APP_KEY is not set: production needs APP_KEY`**: When `APP_ENV=production` or `LYN_ENV=production`, generate a strong key with `openssl rand -hex 32` (or `./bin/lynlua service:keygen`; both print 64 random hex characters) and set it in the environment of the server process. A key that only lives in a `.env` file loaded by `bootstrap.lua` arrives too late (see [Environment Variables Lyn Reads](#environment-variables-lyn-reads)).
+- **Upgrading an app built on an older Lyn Lua**: read [Upgrading an Existing App](upgrading.md) first.
 
 ## Try It Yourself
 

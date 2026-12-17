@@ -98,8 +98,8 @@ Supported `-- @param` types:
 
 | Type Hint | Coercion Behavior |
 | --- | --- |
-| `int` / `integer` | `tonumber` + `math.floor`; raises HTTP `422` if not numeric |
-| `float` / `number` | `tonumber`; raises HTTP `422` if not numeric |
+| `int` / `integer` | Decimal number, then `math.floor`; HTTP `422` otherwise (`inf`, `nan` and hex like `0x10` are refused) |
+| `float` / `number` | Finite decimal number; HTTP `422` otherwise |
 | `bool` / `boolean` | `"1"`, `"true"`, `"yes"`, `"on"` -> `true`; `"0"`, `"false"`, `"no"`, `"off"`, `""` -> `false` |
 | `string` | `tostring(raw)` |
 | `table` / `array` | Passes Lua tables through or decodes JSON string |
@@ -110,17 +110,98 @@ If a client hits a valid path with the wrong HTTP verb (for example `DELETE /api
 
 ### Cross-Site Requests
 
-State-changing requests a browser sends from another site get `403` before the function runs (`Sec-Fetch-Site`, `Origin` or `Referer` says so). Same-origin pages, clients without browser headers, and Bearer-only requests without cookies aren't affected. For an API that other sites call, list them in `Lyn.App.new(project, { allowed_origins = { "https://partner.example" } })` / `LYN_ALLOWED_ORIGINS`, or turn the check off for one function that has its own (Bearer tokens, a webhook signature):
+**The danger (CSRF):** your visitor is signed in to your app, then opens a page on another site. That page can submit a hidden form to `POST /api/tasks/5/delete`, and the browser attaches your visitor's session cookie. Without a check, your endpoint can't tell the difference.
+
+**What Lyn Lua does:** `POST`, `PUT`, `PATCH` and `DELETE` endpoints refuse a browser request that comes from another site with `403` **before your function runs**, whatever the `Content-Type`. Browsers say where a request comes from in `Sec-Fetch-Site`, `Origin` or (without `Origin`) `Referer`; an `Origin: null` is refused too.
+
+```json
+{ "ok": false, "error": "Cross-site request refused" }
+```
+
+These requests pass:
+
+| Request | Why it passes |
+| --- | --- |
+| From your own pages and the browser runtime | Same origin (`Sec-Fetch-Site: same-origin`, or `Origin` matches `Host`) |
+| `curl`, server-to-server calls, mobile apps | No browser headers |
+| `Authorization: Bearer ...` without cookies | No cookie for another site to abuse |
+| From an origin in `allowed_origins` / `LYN_ALLOWED_ORIGINS` | You listed it |
+| With a valid `X-CSRF-Token` header | Only your pages can read the token |
+| Endpoints marked `-- @csrf(false)` | You turned the check off |
+
+For a frontend on another origin that you own, list it (scheme, host and port must match exactly). With `./bin/lynlua serve`, set the variable in the environment that starts the server (`LYN_ALLOWED_ORIGINS=https://app.example.com`); in your own server script, pass the option:
+
+```lua
+local app = Lyn.App.new(project, { allowed_origins = { "https://app.example.com" } })
+```
+
+For a public webhook or a token-only API, turn the check off on that function and check its own credentials (a signature, a Bearer token) inside:
 
 ```lua
 -- @csrf(false)
 -- @route('POST', '/api/webhooks/stripe')
-function stripe_webhook(req) ... end
+-- @param req Request
+function stripe_webhook(req)
+  -- verify req:header("stripe-signature") against the raw req.body here
+  return { ok = true }
+end
 ```
+
+Hand-written JavaScript on your own pages can send the session's token from the `<meta name="csrf-token">` tag (it is there once the visitor has a session):
+
+```js
+fetch("/api/tasks", {
+  method: "POST",
+  headers: {
+    "Content-Type": "application/json",
+    "X-CSRF-Token": document.querySelector('meta[name="csrf-token"]').content,
+  },
+  body: JSON.stringify({ title: "Write docs" }),
+});
+```
+
+RPCs (`POST /_lyn/rpc`) have their own same-origin check and need none of this.
 
 ### Redirects
 
-`Response.redirect(url)` goes to paths on this site only; anything else goes to `/` and is logged. Use `Response.redirect_external(url)` to leave the site on purpose, or allow a host with `redirect_hosts`.
+`Response.redirect(url)` goes to paths on this site only. Anything else (`https://other.site`, `//other.site`, `/\other.site`, a backslash or control character) is replaced by `/` and logged, so a `?next=` parameter can't turn your site into a link to a phishing page:
+
+```lua
+local Response = require("lyn.http.response")
+
+-- @route('GET', '/go/docs')
+function go_docs()
+  return Response.redirect("https://docs.example.com/start") -- not local: sends the visitor to "/"
+end
+
+-- @route('GET', '/pay/{id}')
+-- @param id int
+function pay(id)
+  -- Leaving the site on purpose: absolute http(s) URLs without credentials
+  return Response.redirect_external("https://pay.example.com/checkout/" .. id)
+end
+```
+
+`Response.redirect_external(url)` raises an error for anything that isn't an absolute `http`/`https` URL (or a local path): `javascript:`, `user:pw@host` and control characters never reach the `Location` header. To let `redirect()` go to a few fixed hosts, list them: `Lyn.App.new(project, { redirect_hosts = { "docs.example.com" } })` or `LYN_REDIRECT_HOSTS=docs.example.com`. Pages have the same pair: see [Redirecting from a Page](pages.md#redirecting-from-a-page).
+
+### Body Size Limits (`413`)
+
+Lyn Lua refuses request bodies over **10 MiB** (forms and uploads) or **1 MiB** (JSON, including RPC calls), and multipart bodies with more than **1,000** parts. Such a body is never parsed; the answer is:
+
+```json
+{ "ok": false, "error": "Payload Too Large" }
+```
+
+with status `413`. Raise the limits when you accept larger uploads:
+
+```lua
+local app = Lyn.App.new(project, {
+  max_body_bytes = 50 * 1024 * 1024, -- or LYN_MAX_BODY_BYTES=52428800
+  max_json_bytes = 2 * 1024 * 1024,  -- or LYN_MAX_JSON_BYTES=2097152
+})
+```
+
+A JSON body must fit under both limits. The development server also answers `413` from `Content-Length` before it reads the body, `431` for request headers over 64 KiB or more than 100 headers, and `400` for an invalid `Content-Length`.
 
 ## Raising Structured Errors (`RpcError`)
 
@@ -223,6 +304,22 @@ When `validate(...)` fails inside an endpoint or RPC, Lyn Lua responds with HTTP
 
 On the server, you can also inspect `ValidationError.is_validation_error(err)` and call `err:first_by_field()` to get a flat `{ field = first_message }` map.
 
+### When `validate()` Raises Instead of Returning 422
+
+A `422` means "the **user** sent something wrong". A mistake in **your** rules is different: it would make the check pass silently, so Lyn Lua raises an ordinary error (a `500`, logged) the first time the rule runs:
+
+```lua
+validate({ email = "a@b.c" }, { email = "requird|email" })
+-- error: Unknown validation rule 'requird' for field 'email'
+
+validate({ name = "Ada" }, { name = "min:abc" })
+-- error: Validation rule 'min' for field 'name' needs a number, got 'abc'
+```
+
+`between` needs two numbers (`between:1,99`). A test that calls each endpoint once catches these before your users do.
+
+Numbers follow one rule everywhere: `numeric`, `int`, `min`/`max` on numbers and `-- @param` coercion accept finite decimal numbers only (`"19.99"`, `"-3"`), never `inf`, `nan` or hex. `date`, `url` and `email` are strict too, and `regex:` doesn't match values longer than 4,096 bytes (Lua patterns can take seconds on long input), so pair it with `max:`.
+
 ## Testing Endpoints with `curl`
 
 ```bash
@@ -239,6 +336,9 @@ curl -s -X POST http://127.0.0.1:8000/api/tasks \
 - **Returning `db("users"):find(id)` directly without stripping `password_hash`**: Always use `:select("id", "name", "email", "role")` or a `Model` with `hidden = { "password_hash" }` so password hashes are never returned in JSON!
 - **Forgetting `-- @param id int` on `/api/tasks/{id}`**: Path parameters arrive as strings by default unless you add `-- @param id int`. Adding the type hint both coerces the value and automatically rejects non-integer URLs with `422`.
 - **Expecting extra non-validated fields in the return value of `validate()`**: By design (mass-assignment protection), `validate()` strips keys not listed in `rules`. Add a rule such as `notes = "nullable|string|max:500"` for every optional field you want preserved.
+- **`403 Cross-site request refused` from a frontend on another port or domain**: that is another origin. Add it to `allowed_origins`, or use Bearer tokens without cookies. See [Cross-Site Requests](#cross-site-requests).
+- **`413 Payload Too Large`**: raise `max_body_bytes` / `max_json_bytes` (see [Body Size Limits](#body-size-limits-413)).
+- **A redirect to another site lands on `/`**: use `Response.redirect_external(url)` (see [Redirects](#redirects)).
 
 ## Try It Yourself
 

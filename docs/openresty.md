@@ -30,7 +30,13 @@ if #problems > 0 then
   error("Lyn Lua build failed: " .. tostring(problems[1]))
 end
 
-local app = Lyn.App.new(project)
+-- App.new checks APP_KEY and reads the LYN_* security options before bootstrap.lua runs,
+-- so load .env here if you keep them there (or declare them with `env` in nginx.conf)
+Lyn.Env.load("/srv/my-app/.env")
+local app = Lyn.App.new(project, {
+  hsts = true,                               -- once the whole domain is on HTTPS
+  -- trusted_proxies = { "10.0.0.0/8" },     -- only if a load balancer sits in front of nginx
+})
 
 -- Optional global middleware
 app:use(Cors.new({ allowed_origins = { "https://app.example.com" }, credentials = true }))
@@ -129,7 +135,7 @@ Then output `widget_html` unescaped inside your host template (`<%- widget_html 
 
 ## Production Security Checklist for OpenResty
 
-1. **Set `APP_ENV=production` and a 32+ byte `APP_KEY`** in your environment (`env APP_ENV; env APP_KEY;` in `nginx.conf` main context so OpenResty exposes them to LuaJIT!).
+1. **Set `APP_ENV=production` and a 32+ byte `APP_KEY`** in your environment (`env APP_ENV; env APP_KEY;` in `nginx.conf` main context so OpenResty exposes them to LuaJIT!), or load them with `Lyn.Env.load(...)` **before** `Lyn.App.new` as above: `App.new` refuses to start in production without the key. See [Upgrading](upgrading.md) for the other production defaults.
 2. **Never call `app:hot()` or `app:studio()` in production** — Lyn Lua explicitly refuses both when `APP_ENV=production` or `LYN_ENV=production`.
 3. **Configure persistent sessions**: Set `Session.configure({ directory = ... })` in `bootstrap.lua` (otherwise in-memory sessions will not be shared across multiple Nginx worker processes!).
 4. **Enable SQLite WAL mode**: `Db.connect("sqlite:...", { wal = true })` allows multiple Nginx workers to read concurrently while writes serialize cleanly via `BEGIN IMMEDIATE` + `busy_timeout = 5000`.
@@ -138,7 +144,7 @@ Then output `widget_html` unescaped inside your host template (`<%- widget_html 
 
 ## Common Mistakes & Troubleshooting
 
-- **`env("APP_KEY")` returns `nil` inside OpenResty**: Nginx strips OS environment variables from worker processes by default! Declare `env APP_ENV; env APP_KEY; env LYN_ADMIN_PASSWORD_HASH;` at the top level of `nginx.conf`, or load a `.env` file in `bootstrap.lua`.
+- **`env("APP_KEY")` returns `nil` inside OpenResty**: Nginx strips OS environment variables from worker processes by default! Declare `env APP_ENV; env APP_KEY; env LYN_ADMIN_PASSWORD_HASH;` at the top level of `nginx.conf`, or call `Lyn.Env.load(...)` in `openresty_app.lua` before `Lyn.App.new` (a `.env` loaded in `bootstrap.lua` comes after the `APP_KEY` check).
 - **Users randomly appear logged out on multi-worker OpenResty**: Each Nginx worker has its own Lua memory. If `Session.configure({ directory = ... })` is not set, Worker 1 creates a session in memory and Worker 2 cannot see it! Configure a shared `directory` path on disk.
 - **Forgetting `project:freeze()`**: Without `project:freeze()`, every worker re-checks `.lynl` mtimes on every request. Freezing compiles once and cuts request latency dramatically.
 
