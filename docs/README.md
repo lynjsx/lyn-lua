@@ -1,6 +1,6 @@
 # Lyn Lua Documentation
 
-Welcome to the official documentation for **Lyn Lua** (`v0.2.0`), a full-stack reactive web framework for **LuaJIT 2.1+** that lets you write server-rendered HTML, interactive browser UI, JSON APIs, and database queries inside `.lynl` files with **zero LuaRocks dependencies** and **no Node.js bundler required at runtime**.
+Welcome to the official documentation for **Lyn Lua** (`v0.3.0`), a full-stack reactive web framework for **LuaJIT 2.1+** that lets you write server-rendered HTML, interactive browser UI, JSON APIs, and database queries inside `.lynl` files with **zero LuaRocks dependencies** and **no Node.js bundler required at runtime**.
 
 If you are a computer science student or junior developer coming from plain Lua, Python, JavaScript, or PHP, this documentation is designed as a step-by-step curriculum. Every guide explains the mental model before the syntax, shows complete runnable `.lynl` and `.lua` files, calls out Lua-specific pitfalls, and ends with a small exercise you can try right away.
 
@@ -73,7 +73,7 @@ If you are new to Lyn Lua, follow these four stages in order:
 | [Lyn Studio (`/_lyn/studio`)](studio.md) | Full tour of the 7-tab dev console: Overview, Routes & RPC Playground, Account Impersonation & Middleware Matrix, SQLite Browser/SQL Runner/Queue Monitor, UI Kit & Generator, Profiler, and Diagnostics. |
 | [Editor Support & LSP Server](editors.md) | Built-in LSP 3.17 language server (`./bin/lynlua lsp`) with diagnostics, completions, hover docs, go-to-definition, and ready-to-paste setups for VS Code, Neovim, Helix, Zed, and Sublime Text. |
 | [Testing & Coverage](testing.md) | Fast HTTP/RPC/auth integration tests with `AppTester` and `TestResponse`, headless DOM hydration tests with `BrowserSession`, LuaJIT bytecode line coverage (`tests/coverage.lua`), and browser JS tests. |
-| [Upgrading an Existing App](upgrading.md) | Every security-hardening change from v0.1.0 and the next release, grouped by who it affects (everyone, proxies, APIs, mail, storage, mesh, tests), with the fix for each new error. |
+| [Upgrading an Existing App](upgrading.md) | Every security-hardening change from v0.1.0 and v0.3.0, grouped by who it affects (everyone, proxies, APIs, mail, storage, mesh, tests), with the fix for each new error. |
 | [Admin Console (`/_lyn/admin`) & Granular RBAC](admin.md) | Auto-discovered `-- @admin(...)` tabbed consoles, all 9 typed renderers (including CSV Import/Export), built-in login + Localhost Quick Sign-In, fail-closed prod guards, Permission Objects, Roles, and User Groups. |
 
 ## Explore the Included Demo Applications
