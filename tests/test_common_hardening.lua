@@ -92,6 +92,12 @@ end
 function limited_b()
   return "b"
 end
+
+-- @route('/actions')
+function ActionsPage()
+  local v = state("")
+  return (<button onClick={function() v = limited_a() .. limited_b() end}>{v}</button>)
+end
 ]],
   ["ui/pages/index.lynl"] = [[
 -- @route('/')

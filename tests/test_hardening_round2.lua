@@ -879,3 +879,458 @@ end
   T.eq(json.decode(out_a.body).id, 1, "visitor 1")
   T.eq(json.decode(out_b.body).id, 2, "visitor 2")
 end)
+
+-- ---------------------------------------------------------------------------------------------------------------
+-- Guards that would be skipped
+-- ---------------------------------------------------------------------------------------------------------------
+
+local GUARDED_PAGE = [[
+
+function Secret()
+  return (<b>TOPSECRET</b>)
+end
+
+function Board()
+  local open = state(false)
+  return (<div><button onClick={function() open = true end}>x</button>%s</div>)
+end
+]]
+
+T.test("H-48 a guarded component isn't compiled into browser JavaScript", function()
+  local FileCompiler = require("lyn.compiler.file_compiler")
+  for _, guard in ipairs({ "@permission('pay.view')", "@auth", "@auth('admin')", "@middleware('audit')" }) do
+    local head = "-- " .. guard
+    T.err(function()
+      FileCompiler.compile(head .. GUARDED_PAGE:format("{open and <Secret /> or <i>no</i>}"), { path = "a.lynl" })
+    end, "can't be used in markup that changes")
+    -- rendered by the server it's fine, and nothing of it is in the script
+    local ok = FileCompiler.compile(head .. GUARDED_PAGE:format("<Secret />"), { path = "a.lynl" })
+    T.ok(not tostring(ok.js_code):find("TOPSECRET", 1, true))
+  end
+  -- without a guard it's still inlined
+  T.contains(FileCompiler.compile(GUARDED_PAGE:format("{open and <Secret /> or <i>no</i>}"), { path = "a.lynl" }).js_code, "TOPSECRET")
+end)
+
+T.test("H-48 guard annotations that would do nothing are compile errors", function()
+  local FileCompiler = require("lyn.compiler.file_compiler")
+  local fn = "function P()\n  return (<div>x</div>)\nend\n"
+  local function compile(src) return FileCompiler.compile(src, { path = "a.lynl" }) end
+  for _, case in ipairs({
+    { "-- @atuh\n" .. fn, "did you mean @auth" },
+    { "-- @permision('x')\n" .. fn, "did you mean @permission" },
+    { "-- @rate-limit(5, 60)\n" .. fn, "did you mean @rate_limit" },
+    { "-- @authorize('admin')\n" .. fn, "did you mean @auth" },
+    { "--- @auth\n" .. fn, "three dashes" },
+    { "--[[ @auth ]]\n" .. fn, "block comment" },
+    { "-- @auth('admin') -- staff only\n" .. fn, "Can't read @auth" },
+    { "-- @auth 'admin'\n" .. fn, "Can't read @auth" },
+    { "-- @permission('x',\n--   { label = 'X' })\n" .. fn, "Can't read @permission" },
+    { "-- @permission\n" .. fn, "needs a key" },
+    { "-- @middleware\n" .. fn, "needs a name" },
+    { "-- @auth({ abilty = 'admin' })\n" .. fn, "unknown option 'abilty'" },
+    { "-- @rate_limit('five')\n" .. fn, "takes numbers" },
+    { "-- @auth\n\n-- The page.\n" .. fn, "no effect here" },
+    { "-- @param n int = 31e999\nfunction P(n)\n  return (<div>x</div>)\nend\n", "out of range" },
+    { "-- @auth(ADMIN)\n" .. fn, "plain values" },
+    { "-- @auth(Roles.ADMIN)\n" .. fn, "plain values" },
+    { "-- @auth('admin', 'editor')\n" .. fn, "where to send guests" },
+    { "-- @auth('admin', '/in', 'x')\n" .. fn, "too many arguments" },
+    { "-- @permission('a', 'b')\n" .. fn, "one key per annotation" },
+    { "-- @permission('a', { enforced = true })\n" .. fn, "unknown option 'enforced'" },
+    { "-- @rate_limit(5, 60, 'login')\n" .. fn, "too many arguments" },
+    { "-- @rate_limit({ limit = 5 })\n" .. fn, "unknown option 'limit'" },
+    { "-- @middleware({ 'audit' })\n" .. fn, "takes names" },
+    { "-- @auth\nlocal x = 1\n" .. fn, "no effect here" },
+    { "-- @auth\nlocal function load_it()\n  return 1\nend\n" .. fn, "no effect here" },
+    { "function Q()\n  -- @auth\n  return (<div>x</div>)\nend\n", "no effect here" },
+  }) do
+    local ok, err = pcall(compile, case[1])
+    T.ok(not ok, "compiled without a word: " .. case[1])
+    T.contains(tostring(err), case[2])
+  end
+  -- the line is the annotation's
+  local _, err = pcall(compile, "function A()\n  return (\n    <div>\n      it's\n    </div>\n  )\nend\n\n-- @atuh\n" .. fn)
+  T.contains(tostring(err), "a.lynl:9:")
+  -- ordinary comments, sample code in strings, and annotations somebody commented out
+  for _, src in ipairs({
+    "-- @author me\n-- @return string\n-- @see auth\n-- @deprecated\n-- mail me @auth\n" .. fn,
+    "local SAMPLE = [[\n-- @auth\nlocal x = 1\n]]\nlocal q = '-- @auth'\n" .. fn,
+    "-- -- @auth\n" .. fn,
+    "--[[\n@auth goes above a page\n]]\nlocal x = 1\n" .. fn,
+    "-- @auth\n\n" .. fn,
+  }) do
+    local ok, e = pcall(compile, src)
+    T.ok(ok, tostring(e))
+  end
+  T.eq(compile("-- @auth(redirect='/in')\n" .. fn).components[1].meta.auth.redirect, "/in")
+end)
+
+T.test("H-48 @auth on a component that isn't a page counts; request guards there are reported", function()
+  local app = make_app({ ["ui/pages/index.lynl"] = [[
+-- @auth
+function Salaries()
+  return (<b>SALARY</b>)
+end
+
+-- @route('/')
+function HomePage()
+  return (<div>home <Salaries /></div>)
+end
+]] })
+  users_table()
+  add_user(1, "member")
+  local t = AppTester.new(app)
+  local guest = t:get("/")
+  T.contains(guest.body, "home")
+  T.ok(not guest.body:find("SALARY", 1, true), "a guest sees it")
+  t:get("/api/login")
+  T.contains(t:get("/").body, "SALARY")
+
+  local _, dir = make_app({ ["ui/pages/index.lynl"] = [[
+-- @middleware('staff')
+function Salaries()
+  return (<b>SALARY</b>)
+end
+
+-- @route('/')
+function HomePage()
+  return (<div>home <Salaries /></div>)
+end
+]] })
+  local problems = Lyn.Project.from_config(fs.join(dir, "lyn.json")):check()
+  T.eq(#problems, 1)
+  T.contains(tostring(problems[1]), "@middleware has no effect on Salaries")
+end)
+
+T.test("H-49 a call another service runs passes this node's guards before it is signed and sent", function()
+  local Mesh, ServiceAuth = require("lyn.service.mesh"), require("lyn.service.service_auth")
+  local app = make_app({ ["ui/pages/index.lynl"] = [[
+-- @auth
+-- @rate_limit(2, 60)
+-- @service('billing')
+function refund(id)
+  return id
+end
+
+-- @route('/')
+function HomePage()
+  local n = state(0)
+  return (<button onClick={function() n = refund(n) end}>go</button>)
+end
+]] })
+  users_table()
+  add_user(1, "member")
+  with_env({ LYN_SERVICE_SECRET = ("s"):rep(40) }, function()
+    Mesh.register("billing", { "http://127.0.0.1:9" })
+    local sent = 0
+    Mesh.use_transport(function() sent = sent + 1; return { status = 200, body = '{"ok":true,"result":1}' } end)
+    local function call(t)
+      return t:post("/_lyn/rpc", { fn = "ui.pages.index.refund", args = { 1 } }, { ["X-Lyn-Rpc"] = "1" })
+    end
+    call(AppTester.new(app))
+    T.eq(sent, 0, "calls sent for a guest")
+    require("lyn.auth.rate_limiter").reset()
+    local t = AppTester.new(app)
+    t:get("/api/login")
+    for _ = 1, 4 do call(t) end
+    T.eq(sent, 2, "calls sent")
+  end)
+  Mesh.reset(); ServiceAuth.reset()
+end)
+
+T.test("H-45 the admin console runs a function's own guards", function()
+  local app = make_app({ ["ui/api/jobs.lynl"] = [[
+-- @admin({ label = 'Purge' })
+-- @permission('data.purge')
+function admin_purge()
+  return 'purged'
+end
+]] })
+  users_table()
+  add_user(2, "editor", "editpw")
+  app:admin({ ability = "console" })
+  local role = Permissions.save_role({ name = "Console", permissions = { "console" } })
+  Permissions.assign_role_to_user(2, role)
+  local t = AppTester.new(app)
+  t:post("/_lyn/admin/api/login", { email = "u2@t.io", password = "editpw" }, AH):assert_ok()
+  local res = t:post("/_lyn/admin/api/invoke", { id = "admin_rpc:ui.api.jobs.admin_purge", args = {} }, AH)
+  T.eq(res.status, 403)
+  T.ok(not res.body:find("purged", 1, true))
+end)
+
+T.test("H-45 a path has one spelling for middleware and router", function()
+  local app = make_app({ ["public/reports/q1.txt"] = "numbers" })
+  app:use(function(req, next_fn)
+    if req.path == "/api/limited" or req.path:sub(1, 9) == "/reports/" then return Response.text("closed", 403) end
+    return next_fn(req)
+  end)
+  local t = AppTester.new(app)
+  for _, p in ipairs({ "/api/limited", "/api/limited/", "/api/limited//", "/api/limited/?x=1", "/reports/q1.txt" }) do
+    T.eq(t:get(p).status, 403, p)
+  end
+  for _, p in ipairs({ "/api/limited%0A", "/api/limited%20", "/api/limited%2F", "//api/limited", "/%61pi/limited", "//reports/q1.txt", "/./reports/q1.txt" }) do
+    local s = t:get(p).status
+    T.ok(s == 404 or s == 403, p .. " gave " .. s)
+  end
+end)
+
+T.test("H-36 the regex rule doesn't backtrack over long input", function()
+  local V = require("lyn.validation.validator")
+  local seconds = cost(function()
+    for _, rule in ipairs({ "regex:/[a-z]+\\d/", "regex:/^[^@]+@[^@]+\\.[^@]+$/" }) do
+      T.err(function() V.validate({ a = "a@" .. ("a"):rep(30000) .. ("."):rep(30000) .. "@" }, { a = rule }) end)
+    end
+  end)
+  T.ok(seconds < 1, "took " .. seconds .. " s")
+  T.eq(V.validate({ a = "ab1" }, { a = "regex:/^[a-z]+\\d$/" }).a, "ab1")
+end)
+
+T.test("H-53 an open live stream ends when its visitor signs out or loses the right to it", function()
+  local app = make_app()
+  users_table()
+  add_user(1, "member")
+  Lyn.Live.channel("user:{id}", function(user, p) return user ~= nil and tostring(user.id) == tostring(p.id) end)
+  local t = AppTester.new(app)
+  local cookie = tostring(t:get("/api/login"):header("Set-Cookie") or ""):match("^[^;]+")
+  if not cookie then
+    for k, v in pairs(t.cookies or {}) do cookie = k .. "=" .. tostring(v) end
+  end
+  local srv, port = serve(app)
+  local fd = dial(port)
+  send(fd, "GET /_lyn/live?channels=user:1 HTTP/1.1\r\nHost: localhost\r\nAccept: text/event-stream\r\nCookie: " .. cookie .. "\r\n\r\n")
+  T.contains(tostring(answer(srv, fd)), "200 OK")
+  local function later() -- 20 seconds pass
+    for _, cl in pairs(srv.live_sse_clients) do
+      cl.last_ping_ms = cl.last_ping_ms - 20000
+      if cl.checked_ms then cl.checked_ms = cl.checked_ms - 20000 end
+    end
+    srv:step(5)
+    return next(srv.live_sse_clients) ~= nil
+  end
+  T.eq(later(), true, "open while signed in")
+  Db.execute("DELETE FROM users WHERE id = 1")
+  local still = later()
+  ffi.C.close(fd)
+  srv:stop()
+  T.eq(still, false, "open after the account is gone")
+end)
+
+-- Every guard on every kind of target. `%s` is the guard annotation; each target says "REACHED" when it runs.
+local MATRIX = {
+  ["ui/pages/index.lynl"] = "-- @route('/')\nfunction HomePage()\n  return (<div>home</div>)\nend\n",
+  ["ui/pages/guarded.lynl"] = [[
+%s
+function GuardedPage()
+  return (<div>REACHED</div>)
+end
+]],
+  ["ui/pages/part.lynl"] = [[
+%s
+function Part()
+  return (<b>REACHED</b>)
+end
+
+-- @route('/part')
+function PartPage()
+  return (<div>page <Part /></div>)
+end
+]],
+  ["ui/pages/first.lynl"] = [[
+%s
+function first_value()
+  return "REACHED"
+end
+
+-- @route('/live')
+function LivePage()
+  local v = live(first_value())
+  return (<div>{v}</div>)
+end
+]],
+  ["ui/api/matrix.lynl"] = [[
+%s
+-- @route('GET', '/api/guarded')
+function guarded_endpoint()
+  return "REACHED"
+end
+
+%s
+-- @admin({ label = 'Run' })
+function admin_run()
+  return "REACHED"
+end
+]],
+}
+
+T.test("H-45 every guard refuses on every target: page, part of a page, endpoint, RPC, batch, console", function()
+  for _, g in ipairs({
+    { "-- @auth", guest = true },
+    { "-- @auth('boss')" },
+    { "-- @permission('boss')" },
+    { "-- @middleware('closed')", part = false },
+    { "-- @rate_limit(1, 60)", part = false, limit = true },
+  }) do
+    local files = {}
+    for path, text in pairs(MATRIX) do files[path] = text:gsub("%%s", function() return g[1] end) end
+    if g.part == false then files["ui/pages/part.lynl"] = nil end
+    local app = make_app(files)
+    users_table()
+    add_user(1, "member")
+    add_user(2, "editor", "editpw")
+    Permissions.assign_role_to_user(2, Permissions.save_role({ name = "Console", permissions = { "console" } }))
+    app:admin({ ability = "console" })
+    require("lyn.http.attributes").register_middleware("closed", function() return Response.text("closed", 403) end)
+    local rpc = { ["X-Lyn-Rpc"] = "1" }
+    local id = "ui.pages.first.first_value"
+    local targets = {
+      page = function(t) return t:get("/guarded") end,
+      endpoint = function(t) return t:get("/api/guarded") end,
+      rpc = function(t) return t:post("/_lyn/rpc", { fn = id, args = {} }, rpc) end,
+      batch = function(t) return t:post("/_lyn/rpc", { batch = { { fn = id, args = {} } } }, rpc) end,
+    }
+    if g.part ~= false then targets.part = function(t) return t:get("/part") end end
+    if not g.guest then
+      targets.console = function(t)
+        return t:post("/_lyn/admin/api/invoke", { id = "admin_rpc:ui.api.matrix.admin_run", args = {} }, AH)
+      end
+    end
+    for name, hit in pairs(targets) do
+      require("lyn.auth.rate_limiter").reset()
+      local t = AppTester.new(app)
+      t:get("/")
+      if name == "console" then
+        t:post("/_lyn/admin/api/login", { email = "u2@t.io", password = "editpw" }, AH):assert_ok()
+      elseif not g.guest then
+        t:get("/api/login")
+      end
+      if g.limit then T.contains(hit(t).body, "REACHED", name .. " within the limit") end
+      local res = hit(t)
+      T.ok(not tostring(res.body):find("REACHED", 1, true), g[1] .. " did nothing on: " .. name)
+      T.ok(res.status ~= 500 and res.status ~= 404, g[1] .. " on " .. name .. " gave " .. res.status)
+    end
+    -- What a page calls itself while rendering runs: the page's own guard decides (the same in every Lyn port)
+    local t = AppTester.new(app)
+    T.contains(t:get("/live").body, "REACHED")
+  end
+end)
+
+T.test("H-45 a guard on a layout or the 404 page, where it can't work, is an error", function()
+  for _, case in ipairs({
+    { "ui/pages/Layout.lynl", "-- @auth\nfunction Layout(children)\n  return (<main>{children}</main>)\nend\n", "@auth has no effect on Layout" },
+    { "ui/pages/Layout.lynl", "-- @middleware('x')\nfunction Layout(children)\n  return (<main>{children}</main>)\nend\n", "@middleware has no effect on Layout" },
+    { "ui/pages/NotFound.lynl", "-- @rate_limit(1, 60)\nfunction NotFound()\n  return (<i>no</i>)\nend\n", "@rate_limit has no effect on NotFound" },
+  }) do
+    local _, dir = make_app({ [case[1]] = case[2] })
+    local problems = Lyn.Project.from_config(fs.join(dir, "lyn.json")):check()
+    T.eq(#problems, 1, case[3])
+    T.contains(tostring(problems[1]), case[3])
+  end
+  -- @permission on a layout hides the page in it, title included
+  local app = make_app({
+    ["ui/pages/Layout.lynl"] = "-- @permission('staff')\nfunction Layout(children)\n  return (<main>{children}</main>)\nend\n",
+    ["ui/pages/index.lynl"] = "-- @route('/')\nfunction HomePage()\n  Page.title('Merger with Acme')\n  return (<div>body</div>)\nend\n",
+  })
+  local body = AppTester.new(app):get("/").body
+  T.ok(not body:find("Merger", 1, true), "the title of a hidden page")
+  T.ok(not body:find("<div>body", 1, true))
+end)
+
+T.test("H-45 the guard for all server functions also decides about console calls", function()
+  local app = make_app({ ["ui/api/jobs.lynl"] = "-- @admin({ label = 'Run' })\nfunction admin_run()\n  return 'REACHED'\nend\n" })
+  users_table()
+  add_user(1, "admin", "rootpw")
+  Permissions.assign_role_to_user(1, Permissions.save_role({ name = "Console", permissions = { "console" } }))
+  app:admin({ ability = "console" })
+  local seen
+  require("lyn.runtime.server_registry").configure({ guard = function(fqn) seen = fqn; return false end })
+  local t = AppTester.new(app)
+  t:post("/_lyn/admin/api/login", { email = "u1@t.io", password = "rootpw" }, AH):assert_ok()
+  local res = t:post("/_lyn/admin/api/invoke", { id = "admin_rpc:ui.api.jobs.admin_run", args = {} }, AH)
+  T.eq(res.status, 403)
+  T.eq(seen, "ui.api.jobs.admin_run")
+end)
+
+T.test("H-53 a login or impersonation at startup signs no visitor in", function()
+  for _, start in ipairs({
+    function() Auth.login(1) end,
+    function() Auth.impersonate(1) end,
+    function() Auth.set_propagated_user({ id = 1 }) end,
+  }) do
+    local app = make_app()
+    users_table()
+    add_user(1, "admin")
+    start()
+    T.eq(AppTester.new(app):get("/api/me"):json().id, "guest")
+    T.eq(AppTester.new(app):get("/api/me"):json().id, "guest", "second visitor")
+  end
+end)
+
+T.test("H-48 a guard on a function nothing outside can reach is an error", function()
+  local page = [[
+
+function load_salaries()
+  return "x"
+end
+
+-- @route('/')
+function HomePage()
+  local v = %s
+  return (<button onClick={function() %s end}>{v}</button>)
+end
+]]
+  local function problems(head, init, click)
+    local _, dir = make_app({ ["ui/pages/index.lynl"] = head .. page:format(init, click) })
+    return Lyn.Project.from_config(fs.join(dir, "lyn.json")):check()
+  end
+  for _, guard in ipairs({ "-- @auth", "-- @permission('pay')", "-- @rate_limit(1, 60)", "-- @middleware('m')" }) do
+    local found = problems(guard, "load_salaries()", "print(1)")
+    T.eq(#found, 1, guard)
+    T.contains(tostring(found[1]), "no effect on load_salaries()")
+    T.eq(#problems(guard, "state('')", "v = load_salaries()"), 0, guard .. " on an RPC")
+    T.eq(#problems(guard .. "\n-- @admin({ label = 'x' })", "state('')", "v = 'y'"), 0, guard .. " on an admin function")
+  end
+  T.eq(#problems("-- Loads them.", "load_salaries()", "print(1)"), 0)
+end)
+
+T.test("H-47 a permission rule added while a request is handled ends with the request", function()
+  local app = make_app({
+    ["ui/api/perm.lynl"] = [[
+local Permissions = require("lyn.permissions")
+
+-- @route('GET', '/api/raise')
+function api_raise()
+  Permissions.grant("pay", function() return true end)
+  Permissions.resolve_using(function() return { "reports" } end)
+  return { pay = Permissions.allowed("pay"), reports = Permissions.allowed("reports") }
+end
+
+-- @route('GET', '/api/has')
+function api_has()
+  return { pay = Permissions.allowed("pay"), reports = Permissions.allowed("reports"), boot = Permissions.allowed("boot") }
+end
+]],
+  })
+  users_table()
+  add_user(1, "member")
+  Permissions.grant("boot", function() return true end)
+  local first, second = AppTester.new(app), AppTester.new(app)
+  first:get("/api/login")
+  second:get("/api/login")
+  local own = first:get("/api/raise"):json()
+  T.eq(own.pay, true)
+  T.eq(own.reports, true)
+  local other = second:get("/api/has"):json()
+  T.eq(other.pay, false, "a rule from another visitor's request")
+  T.eq(other.reports, false, "a resolver from another visitor's request")
+  T.eq(other.boot, true, "a rule from startup")
+end)
+
+T.test("H-47 permission rules in bootstrap.lua hold for the process, whoever triggers the start", function()
+  local dir = select(2, make_app({ ["bootstrap.lua"] = [[
+require("lyn.permissions").grant("boot", function() return true end)
+]] }))
+  local project = Lyn.Project.from_config(fs.join(dir, "lyn.json"))
+  if not project.bootstrap_file then project.bootstrap_file = fs.join(dir, "bootstrap.lua") end
+  Permissions.for_request(function() project:boot() end)
+  T.eq(Permissions.allowed("boot", { id = 1 }), true)
+end)
