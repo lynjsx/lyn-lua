@@ -870,7 +870,10 @@ function M.compile(src, opts)
           fields[#fields + 1] = "nav:true"
         end
 
-        local raw_reg = "window.__lyn.register(" .. json.encode(fn.fqn) .. ",{" .. table.concat(fields, ",") .. "});"
+        -- All of a page's component code goes in one script: lyn.guard() runs each component's on its own, so one
+        -- that throws while the script runs is reported with its name and the components after it still register
+        local raw_reg = "window.__lyn.guard(" .. json.encode(fn.fqn) .. ",()=>{window.__lyn.register("
+          .. json.encode(fn.fqn) .. ",{" .. table.concat(fields, ",") .. "});});"
         comp_js = SourceMap.minify_js(raw_reg)
         comp_debug_js = SourceMap.inline_debug_js(raw_reg, path, fn.fqn, src, mappings)
         js_blocks[#js_blocks + 1] = comp_js

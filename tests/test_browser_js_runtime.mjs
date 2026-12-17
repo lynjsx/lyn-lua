@@ -588,4 +588,50 @@ await test('16. __pe.h never makes a <script> or <base>, or anything for a non-t
   runScenario('tagNames');
 });
 
+await test('17. Each component\'s code in the page script is guarded: one that throws as the script runs stops only itself', async () => {
+  const html = renderCompiledPage(`
+-- @route('/')
+function Index()
+  return <main><First /><Broken /><Third /></main>
+end
+
+function First()
+  local n = 0
+  return <button id="first" onClick={function() n = n + 1 end}>{n}</button>
+end
+
+function Broken()
+  local n = 0
+  return <button id="broken" onClick={function() n = n + 1 end}>{n}</button>
+end
+
+function Third()
+  local n = 0
+  return <button id="third" onClick={function() n = n + 1 end}>{n}</button>
+end
+`);
+  // All three components' code is in one script; the middle one's throws while that script runs (as code that
+  // touches what this browser doesn't have, or a hand-edited script, would)
+  const scripts = html.match(/<script data-lyn-components>[\s\S]*?<\/script>/g) || [];
+  assert.equal(scripts.length, 1, 'one components script');
+  const reg = 'window.__lyn.register("ui.pages.index.Broken"';
+  assert.ok(scripts[0].includes(reg), 'the middle component is registered in the script');
+  for (const name of ['First', 'Broken', 'Third']) {
+    assert.ok(scripts[0].includes('__lyn.guard("ui.pages.index.' + name + '"'), name + "'s code is guarded");
+  }
+  const { browser, settle } = bootPage(html.replace(reg, 'window.nope.x;' + reg));
+  await settle(20);
+  assert.deepEqual(browser.uncaught, [], 'nothing escapes the script');
+  assert.deepEqual(browser.errors.map((e) => e.component + ': ' + e.where + ': ' + e.error.name),
+    ['ui.pages.index.Broken: registering: TypeError'], 'reported once, with the component');
+  for (const id of ['first', 'third']) {
+    browser.$('[id="' + id + '"]').dispatchEvent({ type: 'click' });
+    await settle(10);
+    assert.equal(browser.$('[id="' + id + '"]').textContent, '1', id + ' hydrated and responds');
+  }
+  browser.$('[id="broken"]').dispatchEvent({ type: 'click' });
+  await settle(10);
+  assert.equal(browser.$('[id="broken"]').textContent, '0', 'the broken one stays as the server rendered it');
+});
+
 console.log(`ALL ${passed} BROWSER JS RUNTIME TESTS PASSED!`);
