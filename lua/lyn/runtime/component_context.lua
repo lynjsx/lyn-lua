@@ -190,111 +190,244 @@ function M:leaf(id)
   return known[1]
 end
 
--- Whether a condition is true or false whatever the state is: true, false, or nil (it depends on it).
--- { n = id }: an expression the server decides, sent as $b<id> (its value, where one is needed, is $<id>); { k = answer }: a constant; { d = need }: one that reads state;
--- { ["and"] = list }, { ["or"] = list }, { ["not"] = condition }; { q = { c, a, b }, ra, rb }: a if c, else b
--- (ra, rb: whether the branch that sets it got to its end, when it can return before that). One with an id
--- sends its answer, when there is one, as $c<id>. What the browser reads to decide it goes to out, for a part of it
--- that is already decided only the server's answers.
-function M:decide(cond, out)
-  if cond.n then
-    out["$b" .. cond.n] = true
-    return self:leaf(cond.n) and true or false
-  elseif cond.k ~= nil then
-    return cond.k
-  elseif cond.d then
-    self:collect(cond.d, out)
-    return nil
-  elseif cond["not"] then
-    local v = self:decide(cond["not"], out)
-    if v == nil then return nil end
-    return not v
-  end
-  local inner, result = {}, nil
-  if cond.q then
-    local c = self:decide(cond.q[1], inner)
-    if c ~= nil then
-      result = self:decide(cond.q[c and 2 or 3], inner)
-    else
-      -- (nothing asks about a branch that returned before its end)
-      local no_a = cond.ra and self:decide(cond.ra, {}) == false
-      local no_b = cond.rb and self:decide(cond.rb, {}) == false
-      local a, b
-      if not no_a then a = self:decide(cond.q[2], inner) end
-      if not no_b then b = self:decide(cond.q[3], inner) end
-      if no_a then result = b elseif no_b or a == b then result = a end
+-- Conditions on the way to a value are formulas over the atoms of the state (`n > 0`), in which the server has filled in
+-- its own answers: binary decision diagrams, so that one that can't be true is FALSE. A value is sent when the formula of
+-- its way can be true. Every node is kept once: 0 is false, 1 is true, and the others have { atom, low, high }.
+local FALSE, TRUE = 0, 1
+M.max_nodes = 1000
+M.max_steps = 20000
+local TOO_BIG = {}
+
+local function formulas()
+  local F = { atom = {}, low = {}, high = {}, n = 1, steps = 0, vars = {}, n_vars = 0 }
+  local unique, memo = {}, {}
+
+  local function node(atom, low, high)
+    if low == high then return low end
+    local key = atom .. ":" .. low .. ":" .. high
+    local id = unique[key]
+    if not id then
+      id = F.n + 1
+      if id > M.max_nodes then error(TOO_BIG, 0) end
+      F.n, unique[key] = id, id
+      F.atom[id], F.low[id], F.high[id] = atom, low, high
     end
-  else
-    local stop = cond["or"] ~= nil -- the value that ends the list
-    result = not stop
-    for _, part in ipairs(cond["or"] or cond["and"]) do
-      local v = self:decide(part, part.n and out or inner)
-      if v == stop then
-        result = stop
-        break
-      end
-      if v == nil then result = nil end
-    end
+    return id
   end
-  if result ~= nil and cond.id then
-    out["$c" .. cond.id] = result and "yes" or "no"
+
+  -- f ? g : h
+  function F.ite(f, g, h)
+    if f == TRUE or g == h then return g elseif f == FALSE then return h end
+    if g == TRUE and h == FALSE then return f end
+    local key = f .. ":" .. g .. ":" .. h
+    local known = memo[key]
+    if known then return known end
+    F.steps = F.steps + 1
+    if F.steps > M.max_steps then error(TOO_BIG, 0) end
+    local top = F.atom[f]
+    for _, x in ipairs({ g, h }) do if x > 1 and F.atom[x] < top then top = F.atom[x] end end
+    local function half(x, side) return (x > 1 and F.atom[x] == top) and F[side][x] or x end
+    local result = node(top, F.ite(half(f, "low"), half(g, "low"), half(h, "low")),
+      F.ite(half(f, "high"), half(g, "high"), half(h, "high")))
+    memo[key] = result
     return result
   end
-  for k, v in pairs(inner) do
-    if result == nil or (type(k) == "string" and k:find("^%$[bc]%d")) then out[k] = v end
+
+  -- The atom called key; nil: one of its own
+  function F.var(key)
+    local atom = key and F.vars[key]
+    if not atom then
+      atom = F.n_vars + 1
+      F.n_vars = atom
+      if key then F.vars[key] = atom end
+    end
+    return node(atom, FALSE, TRUE)
   end
-  return result
+  return F
+end
+
+-- For conditions too big for that: true, false, or 2, one that depends on state, without saying how. It rules out less,
+-- so it never sends too little.
+local function guesses()
+  local F = {}
+  function F.var() return 2 end
+  function F.ite(f, g, h)
+    if f == TRUE or g == h then return g elseif f == FALSE then return h end
+    return 2
+  end
+  return F
+end
+
+local function all(F, f, g) return F.ite(f, g, FALSE) end
+local function no(F, f) return F.ite(f, FALSE, TRUE) end
+
+-- The formula of a condition, and that of the states the body can get past it with. way: the formula of the states in
+-- which the browser asks (a part that it can't get to is not looked at).
+-- { n = id }: an expression the server decides, sent as $b<id> (its value, where one is needed, is $<id>); { k = answer }:
+-- a constant; { d = need, x = atom, e = literal }: one that reads state (that it is true, or that it equals "true",
+-- "false" or "nil"); { ["and"] = list }, { ["or"] = list }, { ["not"] = condition }; { q = { c, a, b }, ra, rb }: a if
+-- c, else b (ra, rb: whether the branch that sets it got to its end, when it can return before that). One with an id
+-- sends its answer, when there is one, as $c<id>. What the browser reads to decide it goes to out.
+function M:decide(cond, out, way)
+  local F = self.formulas
+  if cond.n then
+    out["$b" .. cond.n] = true
+    return self:leaf(cond.n) and TRUE or FALSE, TRUE
+  elseif cond.k ~= nil then
+    return cond.k and TRUE or FALSE, TRUE
+  elseif cond.d then
+    self:collect(cond.d, out, way)
+    local f = F.var(cond.x)
+    if cond.e and cond.x then
+      -- (what equals true is true; what equals false or nil isn't, and it is one of the two)
+      if cond.e == "true" then return all(F, f, F.var(cond.x .. "true")), TRUE end
+      local is_false = F.var(cond.x .. "false")
+      return all(F, no(F, f), cond.e == "false" and is_false or no(F, is_false)), TRUE
+    end
+    return f, TRUE
+  elseif cond["not"] then
+    local f, past = self:decide(cond["not"], out, way)
+    return no(F, f), past
+  end
+
+  local inner = cond.id and {} or out
+  local result, past
+  if cond.q then
+    local c
+    c, past = self:decide(cond.q[1], inner, way)
+    way = all(F, way, past)
+    local function side(i, f, reach)
+      local here = all(F, way, f)
+      if reach and here ~= FALSE then
+        local got, before = self:decide(reach, {}, here)
+        local ends = all(F, got, before)
+        past = all(F, past, F.ite(f, ends, TRUE))
+        here = all(F, here, ends)
+      end
+      if here == FALSE then return nil end
+      local v, after = self:decide(cond.q[i], inner, here)
+      past = all(F, past, F.ite(f, after, TRUE))
+      return v
+    end
+    local a, b = side(2, c, cond.ra), side(3, no(F, c), cond.rb)
+    if a and b then result = F.ite(c, a, b) else result = a or b or FALSE end
+  else
+    local any = cond["or"] ~= nil
+    result, past = any and FALSE or TRUE, TRUE
+    local rest = way -- the states in which the next part is asked
+    for _, part in ipairs(cond["or"] or cond["and"]) do
+      if rest == FALSE then break end
+      local f, after = self:decide(part, inner, rest)
+      past = all(F, past, F.ite(rest, after, TRUE))
+      rest = all(F, all(F, rest, after), any and no(F, f) or f)
+      result = any and F.ite(result, TRUE, f) or all(F, result, f)
+    end
+  end
+
+  if cond.id then
+    local states = all(F, way, past)
+    local answer = all(F, states, result) == FALSE and "no" or all(F, states, no(F, result)) == FALSE and "yes" or nil
+    -- (asked in more than one place, it has an answer only if that is the same everywhere)
+    local asked = self.asked[cond.id]
+    if asked == nil then
+      self.asked[cond.id] = answer or false
+    elseif asked ~= (answer or false) then
+      self.asked[cond.id], answer = false, nil
+      self.differs = self.differs or asked ~= false
+    end
+    if answer then
+      out["$c" .. cond.id] = answer
+    else
+      for k, v in pairs(inner) do M.add(out, k, v) end
+    end
+  end
+  return result, past
+end
+
+-- One more thing to send; one that is shown in parts of the markup keeps them all
+function M.add(out, name, how)
+  if type(how) ~= "table" then
+    if out[name] == nil then out[name] = how end
+    return
+  end
+  if type(out[name]) ~= "table" then out[name] = {} end
+  for part in pairs(how) do out[name][part] = true end
 end
 
 -- Adds what a need asks for to out: { [name of a kept value | id of an expression] = true, or the parts it is shown
--- in when it may be markup }. Its items: a name or an id; { h = name or id, part }: one that may be markup; { c, a, b }: a if the condition c,
--- else b; { m = place, n = need }: only when the body got there; { i = { { c, f }, ... } }: an if/elseif/else, with
--- what each branch needs; { r = need }: a return, nothing after it counts. Branches the server rules out add nothing.
--- Returns true when every way through it returns.
-function M:collect(need, out)
+-- in when it may be markup }, where way, the formula of the states it is read in, can be true. Its items: a name or an
+-- id; { h = name or id, part }: one that may be markup; { c, a, b }: a if the condition c, else b; { g, a, b }: the same,
+-- for a condition whose own needs are elsewhere; { l = need }: what a function reads, which may run in any later state;
+-- { m = place, n = need }: only when the body got there; { i = { { c, f }, ... } }: an if/elseif/else, with what each
+-- branch needs; { r = need }: a return, nothing after it counts. Returns the formula of the states that get past it.
+function M:collect(need, out, way)
+  local F = self.formulas
   for _, item in ipairs(need) do
+    if way == FALSE then break end
     if type(item) ~= "table" then
-      out[item] = out[item] or true
+      M.add(out, item, true)
     elseif item.h then
-      if type(out[item.h]) ~= "table" then out[item.h] = {} end
-      out[item.h][item.part] = true
+      M.add(out, item.h, { [item.part] = true })
     elseif item.r then
-      self:collect(item.r, out)
-      return true
+      self:collect(item.r, out, way)
+      return FALSE
+    elseif item.l then
+      self:collect(item.l, out, TRUE)
     elseif item.m then
       if self.reached[item.m] then
         out["$m" .. item.m] = true
-        self:collect(item.n, out)
+        self:collect(item.n, out, way)
       end
-    elseif item.c then
-      local v = self:decide(item.c, out)
-      if v ~= false then self:collect(item.a, out) end
-      if v ~= true then self:collect(item.b, out) end
+    elseif item.c or item.g then
+      local f, past = self:decide(item.c or item.g, item.c and out or {}, way)
+      local here = all(F, way, past)
+      self:collect(item.a, out, all(F, here, f))
+      self:collect(item.b, out, all(F, here, no(F, f)))
     else
-      local goes_on, decided = false, false
+      local on = FALSE -- the states that get past a branch
       for _, branch in ipairs(item.i) do
-        local v = true
-        if branch.c then v = self:decide(branch.c, out) end
-        if v ~= false and not self:collect(branch.f, out) then goes_on = true end
-        if v == true then
-          decided = true
-          break
+        if way == FALSE then break end
+        local here = way
+        way = FALSE
+        if branch.c then
+          local f, past = self:decide(branch.c, out, here)
+          here = all(F, here, past)
+          way = all(F, here, no(F, f))
+          here = all(F, here, f)
         end
+        on = F.ite(on, TRUE, self:collect(branch.f, out, here))
       end
-      if decided and not goes_on then return true end
+      way = F.ite(way, TRUE, on)
     end
   end
-  return false
+  return way
 end
 
 -- The props the browser gets for the bindings in used ("e3", "b0", ...), and the parts of html it may show that
 -- aren't in it (see M:slot)
 function M:props_for(used, html)
-  local out = {}
-  if self.needs.always then self:collect(self.needs.always, out) end
-  for binding in pairs(used) do
-    local need = (self.needs[binding:sub(1, 1)] or {})[tonumber(binding:sub(2))]
-    if need then self:collect(need, out) end
+  local out
+  local function collect_all(how)
+    out, self.differs = {}, false
+    if self.needs.always then
+      self.formulas = how()
+      self:collect(self.needs.always, out, TRUE)
+    end
+    for binding in pairs(used) do
+      local need = (self.needs[binding:sub(1, 1)] or {})[tonumber(binding:sub(2))]
+      if need then
+        self.formulas = how()
+        self:collect(need, out, TRUE)
+      end
+    end
+    if self.differs then return collect_all(how) end
+  end
+  self.asked = {}
+  local ok, err = pcall(collect_all, formulas)
+  if not ok then
+    if err ~= TOO_BIG then error(err, 0) end
+    self.asked = {}
+    collect_all(guesses)
   end
   local props, markup, hidden = {}, nil, {}
   for name, how in pairs(out) do

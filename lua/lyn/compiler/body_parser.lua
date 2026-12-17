@@ -2,7 +2,7 @@
 -- The analyzer follows a component's body with it: which statements there are, what each expression reads and
 -- writes, and where conditions split at `and`/`or`. Offsets are bytes of the parsed text (1-based, inclusive).
 --
--- Expressions: { op = "leaf"|"and"|"or"|"not", s, e, a, b, sink, lit, name, tbl, fn, call, path, args, jsx, bool, cmp, solid }
+-- Expressions: { op = "leaf"|"and"|"or"|"not", s, e, a, b, sink, lit, name, tbl, fn, call, path, args, jsx, bool, cmp, differs, solid }
 --   sink = { reads = { { name, s, closure, call } }, writes = { { name, s, kind } }, jsx = { { id, s, locals } },
 --            groups = { node } (the and/or/not in it, outside functions),
 --   page_path = { offsets of Page.path() calls } }: what the whole expression does. Names local to a function inside it are left out.
@@ -356,6 +356,7 @@ end
 
 -- A comparison is a leaf too. bool: it is true or false, nothing else; cmp = { x, lit, neg }: x == lit (neg: ~=),
 -- where lit is "true", "false" or "nil".
+-- differs: the right side of a ~= b.
 function P:operand()
   local n = self:arithmetic()
   while self:peek().t == "op" and COMPARE[self:peek().v] do
@@ -363,6 +364,7 @@ function P:operand()
     local a, b = n, self:arithmetic()
     n = leaf(a.s, b.e)
     n.bool = true
+    n.differs = op ~= "==" and (op == "~=" or op == "!=") and b or nil
     if op == "==" or op == "~=" or op == "!=" then
       local function plain(x)
         local code = x.lit and self.src:sub(x.s, x.e):gsub("[()%s]", "")
