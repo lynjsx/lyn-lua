@@ -3001,7 +3001,12 @@ function exportCsv(id) {
   const rows = extractRows(stOf(id).result);
   if (!rows || !rows.length || typeof rows[0] !== 'object') return;
   const cols = Object.keys(rows[0]);
-  const escCsv = v => '"' + String(v ?? '').replace(/"/g, '""') + '"';
+  // A cell starting with = + - @ tab CR or LF runs as a formula in a spreadsheet; plain numbers are left alone.
+  const csvCell = v => {
+    const s = String(v ?? '');
+    return typeof v === 'string' && /^[=+\-@\t\r\n]/.test(s) && !/^[+-]?\d+\.?\d*(e[+-]?\d+)?$/i.test(s) ? "'" + s : s;
+  };
+  const escCsv = v => '"' + csvCell(v).replace(/"/g, '""') + '"';
   const lines = [cols.map(escCsv).join(','), ...rows.map(r => cols.map(c => escCsv(typeof r[c] === 'object' && r[c] !== null ? JSON.stringify(r[c]) : r[c])).join(','))];
   const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' });
   const a = document.createElement('a');

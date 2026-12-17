@@ -246,7 +246,19 @@ function M.levenshtein(a, b)
 end
 
 -- RFC-4180 CSV parser (handles BOM, quoted commas/newlines/escaped quotes)
-function M.csv_parse(text)
+M.CSV_MAX_ROWS = 100000
+M.CSV_MAX_COLUMNS = 1000
+
+-- opts.max_rows / opts.max_columns: raises above them (every row is mapped onto every header, so an unbounded header
+-- line makes the cost rows x columns: 16 KB took seconds).
+function M.csv_parse(text, opts)
+  opts = opts or {}
+  local max_rows = tonumber(opts.max_rows) or M.CSV_MAX_ROWS
+  local max_columns = tonumber(opts.max_columns) or M.CSV_MAX_COLUMNS
+  local function check(rows, row)
+    if #rows > max_rows + 1 then error("CSV has too many rows (max " .. max_rows .. ")", 0) end
+    if row then error("CSV has too many columns (max " .. max_columns .. ")", 0) end
+  end
   local src = tostring(text or ""):gsub("^\239\187\191", "")
   local rows = {}
   local row = {}
@@ -274,15 +286,18 @@ function M.csv_parse(text)
       elseif ch == "," then
         row[#row + 1] = table.concat(cell)
         cell = {}
+        if #row >= max_columns then check(rows, true) end
         i = i + 1
       elseif ch == "\r" and src:sub(i + 1, i + 1) == "\n" then
         row[#row + 1] = table.concat(cell)
         rows[#rows + 1] = row
+        check(rows)
         row = {}; cell = {}
         i = i + 2
       elseif ch == "\n" or ch == "\r" then
         row[#row + 1] = table.concat(cell)
         rows[#rows + 1] = row
+        check(rows)
         row = {}; cell = {}
         i = i + 1
       else
@@ -321,9 +336,20 @@ function M.csv_parse(text)
   return objects, headers
 end
 
+-- Cells that a spreadsheet would run as a formula (=, +, -, @, tab, CR, LF first) get a leading apostrophe (H-44).
+-- Plain numbers, negative ones included, are left as they are.
+function M.csv_cell(v)
+  local s = tostring(v == nil and "" or v)
+  if type(v) == "string" and s:find("^[=+@\t\r\n-]") and not s:match("^[+-]?%d+%.?%d*$")
+    and not s:match("^[+-]?%d+%.?%d*[eE][+-]?%d+$") then
+    s = "'" .. s
+  end
+  return s
+end
+
 function M.csv_encode(headers, rows)
   local function esc(v)
-    return '"' .. tostring(v == nil and "" or v):gsub('"', '""') .. '"'
+    return '"' .. M.csv_cell(v):gsub('"', '""') .. '"'
   end
   local lines = {}
   local hcells = {}
