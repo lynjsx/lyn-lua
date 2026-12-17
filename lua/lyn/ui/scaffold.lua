@@ -293,8 +293,8 @@ coverage/
   fs.write_atomic(fs.join(dir, "bootstrap.lua"), [[local Lyn = require("lyn")
 local fs = require("lyn.util.fs")
 
+-- Lyn has loaded the project's .env before this runs (variables already set in the environment win).
 return function(project)
-  Lyn.Env.load(fs.join(project.root, ".env"))
   Lyn.Db.connect("sqlite:" .. fs.join(project.root, "storage", "app.sqlite"), { wal = true })
 end
 ]])

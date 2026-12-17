@@ -102,7 +102,7 @@ Then open `http://127.0.0.1:8000/`, `http://127.0.0.1:8000/_lyn/studio`, and `ht
 
 - **Using `.lynlua` instead of `.lynl`**: Lyn Lua discovers component and API files ending in `.lynl` (configured in `lyn.project`). Pure backend modules (models, engines, migrations, `bootstrap.lua`) use standard `.lua`.
 - **Running `lua` instead of `luajit`**: Standard PUC-Rio Lua does not include LuaJIT's `ffi` and `bit` libraries, which Lyn Lua uses for zero-dependency SQLite (`libsqlite3`), POSIX sockets, and `flock`. Always use `luajit` (which `./bin/lynlua` invokes via `#!/usr/bin/env luajit`).
-- **Deploying without `APP_KEY`**: in production (`LYN_ENV=production`) the app refuses to start without an `APP_KEY` of at least 32 bytes in its environment. Generate one with `openssl rand -hex 32`; see [Environment Variables Lyn Reads](getting-started.md#environment-variables-lyn-reads).
+- **Deploying without `APP_KEY`**: in production (`LYN_ENV=production`) the app refuses to start without an `APP_KEY` of at least 32 bytes, in the project's `.env` or its environment (the environment wins). Generate one with `openssl rand -hex 32`; see [Environment Variables Lyn Reads](getting-started.md#environment-variables-lyn-reads).
 - **Writing `!=` or `!flag` like JavaScript**: Inside `.lynl` files you are writing real Lua. Inequality is `~=` and boolean negation is `not`.
 
 ## Next Steps

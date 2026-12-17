@@ -358,7 +358,7 @@ Options of `Lyn.App.new(project, opts)`, each with an environment variable:
 | `max_json_bytes` | `LYN_MAX_JSON_BYTES` | JSON bodies, 1 MiB by default. |
 | `hsts` | `LYN_HSTS` | See above. |
 
-Environment variables take comma-separated lists (`LYN_TRUSTED_PROXIES=10.0.0.0/8,fd00::/8`); an option passed to `App.new` wins over its variable. `./bin/lynlua serve` creates the app without options, so there you use the variables. `App.new` reads them (and checks `APP_KEY`) **before** `bootstrap.lua` runs, so put them in the real environment of the server process (`export`, systemd `Environment=`, `docker run -e`), not only in a `.env` file that `bootstrap.lua` loads. In production `APP_KEY` (32 bytes or more, for example from `openssl rand -hex 32`) is required: the app refuses to start without it. Every variable Lyn reads is listed in [Getting Started](getting-started.md#environment-variables-lyn-reads).
+Environment variables take comma-separated lists (`LYN_TRUSTED_PROXIES=10.0.0.0/8,fd00::/8`); an option passed to `App.new` wins over its variable. `./bin/lynlua serve` creates the app without options, so there you use the variables. They can live in the project's `.env`: `App.new` loads it before it reads them (and checks `APP_KEY`). A variable already set in the real environment of the server process (`export`, systemd `Environment=`, `docker run -e`) wins over `.env`. In production `APP_KEY` (32 bytes or more, for example from `openssl rand -hex 32`) is required: the app refuses to start without it. Every variable Lyn reads is listed in [Getting Started](getting-started.md#environment-variables-lyn-reads).
 
 ### Running Behind a Proxy (`trusted_proxies`)
 
@@ -372,7 +372,7 @@ local app = Lyn.App.new(project, {
 
 - **`req.ip`** is then read from `X-Forwarded-For` **right to left**: the first address that isn't a trusted proxy is the client. (The leftmost entry is whatever the client wrote, so it is never trusted.)
 - **`X-Forwarded-Proto: https`** from a trusted proxy marks the request as HTTPS, which makes the session cookie `Secure` and allows HSTS.
-- Without `trusted_proxies`, both headers are ignored: `req.ip` is the proxy, so all visitors share one `@rate_limit` budget. An entry that isn't an IP or CIDR range raises at startup.
+- Without `trusted_proxies`, both headers are ignored: `req.ip` is the proxy, so all visitors share one `@rate_limit` budget. An entry that isn't an IP or CIDR range raises at startup, and `Security.trust_proxies(list)` called later with a bad entry raises without changing the list in force.
 - A request that a proxy forwarded for someone else is never "local": Studio, HMR and the admin quick sign-in refuse it.
 
 ### Where the guard annotations work
@@ -386,7 +386,9 @@ local app = Lyn.App.new(project, {
 | A server function your own Lua code calls, also `live(get_orders())` while a page renders | runs: guards check calls from outside, so guard the page too | runs |
 | A server function only your own code can reach | compile error | compile error |
 
-An annotation that could not do anything is a **compile error**, so nothing is left open by accident: a misspelled one (`-- @atuh`), one separated from its function by a blank line or other code, one above a `local function`, `--- @auth`, unknown options, constants (`-- @auth(ADMIN)`), surplus arguments, or text after it (`-- @auth('admin') -- staff`).
+When a `@middleware` refuses an RPC (it returns a response with status `400` or more instead of calling `next`), the browser's call fails with that status and the middleware's message: the `error` of a JSON response (`Response.json({ error = "Upgrade to export" }, 402)`) or the text of a plain-text one. Other bodies (HTML) give the status's general text (`Forbidden`, `Too Many Requests`, ...).
+
+An annotation that could not do anything is a **compile error**, so nothing is left open by accident: a misspelled one (`-- @atuh`), one separated from its function by a blank line or other code, one above a `local function`, `--- @auth`, unknown options, constants (`-- @auth(ADMIN)`), surplus arguments, text after it (`-- @auth('admin') -- staff`), or an `@auth` redirect that isn't a path on your site (`-- @auth(redirect='https://...')`, which would send guests to `/`).
 
 A component with a guard can't be used inside markup that changes in the browser (`{open and <Salaries /> or ...}`): its content would be part of the page's JavaScript, for everyone. Render it outside that expression, or fetch the data from a guarded server function.
 

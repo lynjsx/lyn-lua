@@ -343,6 +343,12 @@ local function parse_annotations_above(lines, func_line, src, path, applied)
           CompileError.raise("@auth: the second argument is where to send guests, a path like '/login'; one ability per "
             .. "annotation", src, at, path)
         end
+        -- The redirect goes through Response.redirect, which sends anything but a local path to "/".
+        if redirect ~= nil and not require("lyn.http.security").is_local_redirect(redirect) then
+          CompileError.raise("@auth: redirect must be a path on this site, like '/login' (guests would be sent to '/' "
+            .. "instead of " .. string.format("%q", redirect) .. "). To sign in on another site, redirect to it from a "
+            .. "local page with redirect_external()", src, at, path)
+        end
         meta.auth = { ability = ability, redirect = redirect }
       elseif tlow == "rate_limit" or tlow == "ratelimit" then
         local args = eval_annotation_args(args_raw or "", src, 1, path)

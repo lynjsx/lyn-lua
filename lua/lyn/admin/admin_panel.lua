@@ -57,8 +57,28 @@ end
 
 -- Sign-in attempts per account, from any address, besides the limit per address: guessing spread over many
 -- addresses stops here. Higher than the per-address limit, so one person's mistakes don't lock an account.
+-- That shared limit could be used to lock the real administrator out, so it doesn't apply on a device the account
+-- has signed in from before (a signed cookie, valid for DEVICE_DAYS): there the account has a limit of its own per
+-- device. The limit per address applies to every attempt.
 M.MAX_LOGINS_PER_ADDRESS = 10 -- per minute
-M.MAX_LOGINS_PER_ACCOUNT = 30 -- per 5 minutes
+M.MAX_LOGINS_PER_ACCOUNT = 30 -- per 5 minutes, from devices the account hasn't signed in from
+M.MAX_LOGINS_PER_DEVICE = 10 -- per 5 minutes, for one account on a device it signed in from before
+M.DEVICE_DAYS = 30
+local DEVICE_COOKIE = "lyn_admin_device"
+
+local function account_ref(identity)
+  return Signing.mac("admin-device-account", identity:lower())
+end
+
+-- The device id from a valid device cookie for this account, or nil.
+local function known_device(req, identity)
+  local token = req.cookie and req:cookie(DEVICE_COOKIE) or nil
+  if type(token) ~= "string" or token == "" or #token > 512 then return nil end
+  local claims = Signing.verify("admin-device", token)
+  if type(claims) ~= "table" or claims.a ~= account_ref(identity) or type(claims.d) ~= "string" then return nil end
+  if not claims.d:match("^%x+$") or #claims.d > 64 then return nil end
+  return claims.d
+end
 
 -- Who may change roles, groups and permissions: see M:_rbac_is_full() below.
 M.RBAC_ABILITY = "admin.rbac"
@@ -675,8 +695,14 @@ function M:_api_login(req)
   if identity == "" or password == "" then
     return Response.json({ ok = false, error = "Email/username and password are required." }, 422)
   end
-  local account_bucket = "lyn_admin_login_account:" .. identity:lower():sub(1, 254)
-  if not RateLimiter.attempt(account_bucket, M.MAX_LOGINS_PER_ACCOUNT, 300) then return too_many(account_bucket) end
+  local device = known_device(req, identity)
+  local account_bucket, account_max
+  if device then
+    account_bucket, account_max = "lyn_admin_login_device:" .. account_ref(identity) .. ":" .. device, M.MAX_LOGINS_PER_DEVICE
+  else
+    account_bucket, account_max = "lyn_admin_login_account:" .. identity:lower():sub(1, 254), M.MAX_LOGINS_PER_ACCOUNT
+  end
+  if not RateLimiter.attempt(account_bucket, account_max, 300) then return too_many(account_bucket) end
 
   self.project:boot()
   local user = nil
@@ -735,7 +761,13 @@ function M:_api_login(req)
   Session.put(SESSION_VIA, via)
   RateLimiter.clear(bucket)
   RateLimiter.clear(account_bucket)
-  return Response.json({ ok = true, user = user })
+  -- Remember this device for this account, so the shared per-account limit can't lock it out later.
+  local token = Signing.sign("admin-device", {
+    a = account_ref(identity), d = device or crypto.random_hex(16), exp = os.time() + M.DEVICE_DAYS * 86400,
+  })
+  return Response.json({ ok = true, user = user }):with_cookie(DEVICE_COOKIE, token, {
+    path = self.prefix, max_age = M.DEVICE_DAYS * 86400, same_site = "Strict", secure = Session.is_secure(req),
+  })
 end
 
 function M:_api_dev_login(req, raw_peer)

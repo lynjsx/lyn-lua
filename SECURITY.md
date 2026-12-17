@@ -27,5 +27,6 @@ Lyn Studio and Lyn Admin. Apps built with Lyn Lua, and vulnerabilities that need
 documentation warns against (for example running `app:hot()` or `app:studio()` on a public host), are out of scope.
 
 The hardening baseline this port follows, with its behaviour changes and upgrade notes, is in
-[feedback/hardening-baseline.md](feedback/hardening-baseline.md) and
-[feedback/hardening-round2.md](feedback/hardening-round2.md).
+[feedback/hardening-baseline.md](feedback/hardening-baseline.md),
+[feedback/hardening-round2.md](feedback/hardening-round2.md) and
+[feedback/hardening-round3.md](feedback/hardening-round3.md).

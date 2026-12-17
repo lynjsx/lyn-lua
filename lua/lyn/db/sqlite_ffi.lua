@@ -47,7 +47,14 @@ local function load_sqlite()
   error("Lyn: could not load the SQLite library (install libsqlite3, or set LYN_SQLITE_LIB): " .. table.concat(errs, "; "))
 end
 
-local lib = load_sqlite()
+-- Loaded on first use, not when Lyn is required, so LYN_SQLITE_LIB can come from the project's .env.
+local lib = setmetatable({}, {
+  __index = function(t, k)
+    local real = load_sqlite()
+    setmetatable(t, { __index = real })
+    return real[k]
+  end,
+})
 
 local SQLITE_OK = 0
 local SQLITE_ROW = 100

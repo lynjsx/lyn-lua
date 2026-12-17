@@ -43,7 +43,7 @@ The built-in Lua suites (`tests/suites.lua`) are:
 - `test_uikit_lsp_cli_testing`
 - `test_demo_apps`
 - `test_parity`
-- `test_common_hardening`, `test_hardening_round2` (security regressions)
+- `test_common_hardening`, `test_hardening_round2`, `test_hardening_round3` (security regressions)
 
 ---
 

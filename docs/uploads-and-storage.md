@@ -21,8 +21,7 @@ local Env = require("lyn.config.env")
 local fs = require("lyn.util.fs")
 
 return function(project)
-  Env.load(fs.join(project.root, ".env"))
-
+  -- .env is already loaded: Lyn reads it before App.new's checks and before this file runs
   Storage.configure({
     default = "local",
     disks = {
@@ -94,6 +93,7 @@ function api_upload_attachment(id, file)
     max_bytes = 5 * 1024 * 1024, -- 5 MiB
     min_bytes = 1,
     allowed_extensions = { "png", "jpg", "jpeg", "webp", "pdf", "csv" },
+    -- compared with the type found in the content (file:safe_content_type()), not the client's label
     allowed_mimes = { "image/png", "image/jpeg", "image/webp", "application/pdf", "text/csv" },
     -- Set image = true when ONLY real PNG/JPEG/GIF/WebP files are allowed:
     -- image = true,
@@ -128,7 +128,7 @@ end
 | `file:contents()` / `file:bytes()` | Returns raw binary string |
 | `file:extension()` | Lowercase file extension without leading dot (e.g. `"png"`) |
 | `file:detect_image_mime()` | Inspects binary magic headers for PNG, JPEG, GIF87a/89a, and RIFF/WEBP |
-| `file:validate(opts)` | Checks `max_bytes`, `min_bytes`, `allowed_extensions`, `allowed_mimes`, `image = true`; throws HTTP `422` `ValidationError` |
+| `file:validate(opts)` | Checks `max_bytes`, `min_bytes`, `allowed_extensions`, `allowed_mimes` (against the content's type), `image = true`; throws HTTP `422` `ValidationError` |
 | `file:safe_extension()` / `file:safe_content_type()` | Extension and type from the **content** (images, PDF, zip documents, plain text), else `bin` / `application/octet-stream` |
 | `file:store(dir, disk_name, custom_name)` | Stores on `Storage.disk(disk_name)` as `<random hex>.<safe_extension>` (or a cleaned `custom_name`) with the safe content type, and returns relative path |
 | `file:move_to(dest_path)` | Atomically writes file directly to `dest_path` |
@@ -151,7 +151,7 @@ UploadedFile.new({ name = "people.csv", data = "a,b\n1,2\n" }):safe_content_type
 
 `custom_name` (the third argument of `store`) is reduced to a safe base name: folders, control characters and leading dots are removed, so `"../../.bashrc"` becomes `"bashrc"`. It keeps the extension you give it, so build it from the content: `file:store("avatars", nil, "user_" .. id .. "." .. file:safe_extension())`.
 
-`allowed_mimes` in `validate()` compares the type the client declared. To really restrict what is stored, combine it with `image = true` or check `file:safe_extension()`.
+`allowed_mimes` in `validate()` compares the type found in the content, `file:safe_content_type()`: an HTML page sent as `image/png` is `application/octet-stream` there and is refused, and a real PNG the browser labelled `application/octet-stream` passes. The types it can find are `image/png`, `image/jpeg`, `image/gif`, `image/webp`, `application/pdf`, `application/zip`, the Office and OpenDocument types (`application/vnd.openxmlformats-officedocument.wordprocessingml.document`, ...; from a zip with that extension), `application/epub+zip`, `text/plain`, `text/csv`, `text/tab-separated-values`, `application/json` (from a text file with that extension that doesn't look like markup), and `application/octet-stream` for everything else. The type the client sent stays in `file.mime_type`, as a label only.
 
 In a multipart form, repeated `tags[]` fields arrive as one list (`tags`), and a plain `tags` field sent before them becomes the list's first value.
 
@@ -251,7 +251,7 @@ end
 - **Symlink escape blocked**: `LocalDisk:_resolve` canonicalizes both root and parent paths with `realpath` and refuses reads or writes escaping the configured disk root.
 - **Timing-safe signatures**: `verify_temporary_url` uses `crypto.timing_safe_equal` against an HMAC with a key derived from `APP_KEY` for storage URLs only.
 - **Private by default**: `LocalDisk` creates files `0600` in `0700` directories; pass `file_mode` / `dir_mode` when a web server reads them directly. `S3Disk` refuses keys with empty, `.` or `..` segments, backslashes or control characters.
-- **`allowed_mimes` checks what the client says**: combine it with `image = true` or `safe_extension()`.
+- **`allowed_mimes` refuses a file you expected to pass**: it compares the type found in the content, so `image/jpg` never matches (write `image/jpeg`), and a format Lyn doesn't recognise is `application/octet-stream`. Check `file:safe_content_type()` in a test.
 - **Magic-byte image inspection**: Passing `image = true` to `file:validate(...)` checks actual binary headers, not just a spoofable `.png` extension or `Content-Type` header.
 
 ## Testing Uploads Without Touching Real Disks or AWS

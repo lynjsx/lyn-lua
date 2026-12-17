@@ -23,6 +23,14 @@ local connection = "default"
 local token_secret = nil
 local hub_url = nil
 
+-- Automatic pruning of _lyn_live_events: every `every` events this process publishes on a connection (and on its
+-- first one), rows older than `max_age` seconds are deleted, and all but the newest `max_events`. A client that
+-- reconnects with an older cursor misses what was pruned, so keep max_age above your longest expected disconnect.
+local RETENTION_DEFAULTS = { max_age = 86400, max_events = 100000, every = 1000 }
+local retention = { max_age = 86400, max_events = 100000, every = 1000 }
+local published_since_prune = {} -- conn -> count
+local auto_prune -- defined after M.prune
+
 local Signing = require("lyn.auth.signing")
 
 local function compile_pattern(pattern)
@@ -215,6 +223,7 @@ function M.publish(channel, payload, conn)
       conn
     )
     event_id = Db.last_insert_id(conn)
+    auto_prune(conn)
   end
 
   local ev = {
@@ -295,6 +304,49 @@ function M.prune(older_than_seconds, conn)
   return Db.execute("DELETE FROM _lyn_live_events WHERE created_at < ?", { cutoff }, conn)
 end
 
+-- Keeps the newest `max_events` rows (ids only grow, so this is one indexed delete).
+function M.prune_to(max_events, conn)
+  conn = conn or connection
+  max_events = tonumber(max_events)
+  if not max_events or max_events < 0 or not (Db.has(conn) and M.ensure_table(conn)) then return 0 end
+  local row = Db.select_one("SELECT MAX(id) AS m FROM _lyn_live_events", nil, conn)
+  local top = row and tonumber(row.m)
+  if not top or top <= max_events then return 0 end
+  return Db.execute("DELETE FROM _lyn_live_events WHERE id <= ?", { top - math.floor(max_events) }, conn)
+end
+
+-- Live.retention({ max_age = 86400, max_events = 100000, every = 1000 }): how much of _lyn_live_events publish()
+-- keeps. false (or 0 for `every`) turns that part off. Returns the settings in force.
+function M.retention(opts)
+  if opts ~= nil then
+    if type(opts) ~= "table" then error("Live.retention takes a table: { max_age =, max_events =, every = }", 2) end
+    for k, v in pairs(opts) do
+      if RETENTION_DEFAULTS[k] == nil then error("Live.retention: unknown option '" .. tostring(k) .. "'", 2) end
+      if v ~= false and (type(v) ~= "number" or v ~= v or v < 0 or v == math.huge) then
+        error("Live.retention: " .. k .. " must be a number of " .. (k == "max_age" and "seconds" or "events")
+          .. " or false", 2)
+      end
+      retention[k] = v
+    end
+  end
+  return { max_age = retention.max_age, max_events = retention.max_events, every = retention.every }
+end
+
+function auto_prune(conn)
+  local every = retention.every
+  if not every or every <= 0 then return end
+  local n = published_since_prune[conn]
+  if n ~= nil and n + 1 < every then
+    published_since_prune[conn] = n + 1
+    return
+  end
+  published_since_prune[conn] = 0
+  pcall(function()
+    if retention.max_age then M.prune(retention.max_age, conn) end
+    if retention.max_events then M.prune_to(retention.max_events, conn) end
+  end)
+end
+
 -- Live hub tokens use the "live" purpose key and claim (H-17).
 function M.sign_token(channels, ttl_seconds)
   return (Signing.sign("live", {
@@ -328,6 +380,8 @@ function M.reset()
   connection = "default"
   token_secret = nil
   hub_url = nil
+  for k, v in pairs(RETENTION_DEFAULTS) do retention[k] = v end
+  published_since_prune = {}
 end
 
 return M

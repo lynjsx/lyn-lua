@@ -12,4 +12,5 @@ return {
   "test_demo_apps",
   "test_common_hardening",
   "test_hardening_round2",
+  "test_hardening_round3",
 }

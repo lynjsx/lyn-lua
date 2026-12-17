@@ -28,7 +28,7 @@ jobs:
           # Ubuntu's packaged LuaJIT 2.1 snapshot: the oldest build we claim to support
           - os: ubuntu-latest
             luajit: distro
-          # The LuaJIT v2.1 rolling branch, built from source: the newest
+          # The LuaJIT v2.1 rolling branch, built from source at the commit in LUAJIT_V21_COMMIT below: the newest
           - os: ubuntu-latest
             luajit: v2.1
           # Homebrew's LuaJIT on macOS (what most developers run)
@@ -53,8 +53,17 @@ jobs:
         run: sudo apt-get install -y luajit
       - name: LuaJIT (v2.1 rolling, from source)
         if: matrix.luajit == 'v2.1'
+        # Pinned to one commit of the v2.1 branch, so a push to LuaJIT can't change what CI builds and runs.
+        # This one is b82d612 "Reset buf->L after __tostring metamethod call." (2026-11-28). To move to a newer one:
+        #   git ls-remote https://github.com/LuaJIT/LuaJIT.git refs/heads/v2.1
+        # put that hash here, and let the job pass before merging.
+        env:
+          LUAJIT_V21_COMMIT: b82d612fe6d4d9901e63cb9fb9d7ddd201b03180
         run: |
-          git clone --depth 1 --branch v2.1 https://github.com/LuaJIT/LuaJIT.git "$RUNNER_TEMP/luajit"
+          git init -q "$RUNNER_TEMP/luajit"
+          git -C "$RUNNER_TEMP/luajit" fetch -q --depth 1 https://github.com/LuaJIT/LuaJIT.git "$LUAJIT_V21_COMMIT"
+          git -C "$RUNNER_TEMP/luajit" checkout -q --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/luajit" rev-parse HEAD)" = "$LUAJIT_V21_COMMIT"
           make -C "$RUNNER_TEMP/luajit" -j"$(nproc)"
           sudo make -C "$RUNNER_TEMP/luajit" install
           if [ ! -e /usr/local/bin/luajit ]; then sudo ln -sf "$(ls /usr/local/bin/luajit-2.1* | head -1)" /usr/local/bin/luajit; fi

@@ -20,7 +20,7 @@ local config = {
   loader = nil,
   token_secret = nil,
   revocations = nil,
-  pbkdf2_iterations = tonumber(Env.get("LYN_PBKDF2_ITERATIONS")) or crypto.DEFAULT_PBKDF2_ITERS,
+  pbkdf2_iterations = nil, -- Auth.configure's value, else LYN_PBKDF2_ITERATIONS (read at each hash), else the default
 }
 
 local gates = {}
@@ -30,9 +30,15 @@ local stateless_user = nil
 local propagated_user = nil
 local dummy_hash = nil
 
+-- Read when a password is hashed, not when this module loads, so LYN_PBKDF2_ITERATIONS from .env counts.
+local function pbkdf2_iterations()
+  return config.pbkdf2_iterations or tonumber(Env.get("LYN_PBKDF2_ITERATIONS")) or crypto.DEFAULT_PBKDF2_ITERS
+end
+M.pbkdf2_iterations = pbkdf2_iterations
+
 local function get_dummy_hash()
   if not dummy_hash then
-    dummy_hash = crypto.password_hash("lyn-dummy-constant-time-secret", config.pbkdf2_iterations)
+    dummy_hash = crypto.password_hash("lyn-dummy-constant-time-secret", pbkdf2_iterations())
   end
   return dummy_hash
 end
@@ -73,7 +79,7 @@ function M.login_redirect()
 end
 
 function M.hash(password)
-  return crypto.password_hash(password, config.pbkdf2_iterations)
+  return crypto.password_hash(password, pbkdf2_iterations())
 end
 
 function M.verify(password, stored_hash)
@@ -82,7 +88,7 @@ function M.verify(password, stored_hash)
 end
 
 function M.needs_rehash(stored_hash)
-  return crypto.password_needs_rehash(stored_hash, config.pbkdf2_iterations)
+  return crypto.password_needs_rehash(stored_hash, pbkdf2_iterations())
 end
 
 local function load_user_by_id(id)
@@ -422,7 +428,7 @@ function M.reset()
     loader = nil,
     token_secret = nil,
     revocations = nil,
-    pbkdf2_iterations = tonumber(Env.get("LYN_PBKDF2_ITERATIONS")) or crypto.DEFAULT_PBKDF2_ITERS,
+    pbkdf2_iterations = nil,
   }
   dummy_hash = nil
 end

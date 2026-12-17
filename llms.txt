@@ -53,7 +53,7 @@ end
   - `-- @service('billing')`
   - `-- @admin(group="Ops", type="stats|table|chart|log|detail|form|import|action|custom", title="...", order=10)`
   - `-- @param name type [= default]`
-- **JSX rules**: camelCase events (`onClick`, `onInput`, `onChange`, `onSubmit`, `onDragStart`, `onDragOver`, `onDrop`), `{expr}` HTML-escaped interpolation, `key={id}` on list items, `permission="perm.key"` RBAC gating, `<div html={trusted} />` for raw HTML.
+- **JSX rules**: camelCase events (`onClick`, `onInput`, `onChange`, `onSubmit`, `onDragStart`, `onDragOver`, `onDrop`), `{expr}` HTML-escaped interpolation (not inside `<script>`: pass data in `data-*` attributes), `key={id}` on list items, `permission="perm.key"` RBAC gating, `<div html={trusted} />` for raw HTML.
 - **Built-ins**: `context(name, init)`, `live(expr)` / `live(ch, init)`, `call(target, opts)`, `navigate(url, opts)`, `is_allowed(key)` / `isAllowed(key)`, `db(table)`, `validate(data, rules)`, `dispatch(job, payload)`, `z_index(layer)`, `Page.title/head/status/redirect/redirect_external/not_found`, `table_map`, `table_filter`, `table_merge`, `trim`.
 - **Application Admin Console (`/_lyn/admin`) & Granular RBAC Permission Objects**:
   - Auto-discovers `-- @admin(...)` panels grouped into tabs with 9 typed renderers (`stats`, `table`, `chart`, `log`, `detail`, `form`, `import` CSV, `action`, `custom`), built-in Login + Localhost Dev Quick Admin Sign-In, CSV Import/Export, SVG-only icons, Tab Docs, and fixed 9-guide Documentation dock.
@@ -68,7 +68,7 @@ end
 
 ## Secure Defaults
 
-- Production (`LYN_ENV=production`) refuses to start without `APP_KEY` >= 32 bytes in the process environment (`App.new` checks it before `bootstrap.lua` runs).
+- Production (`LYN_ENV=production`) refuses to start without `APP_KEY` >= 32 bytes. `App.new` loads the project's `.env` first, so it (and every `LYN_*` setting) can live there; a variable already set in the real environment wins over `.env`.
 - Endpoint `POST/PUT/PATCH/DELETE` from another site: `403`; opt out per function with `-- @csrf(false)` or allow callers with `LYN_ALLOWED_ORIGINS`.
 - `Response.redirect` / `Page.redirect` go to local paths only (else `/`); use `redirect_external(url)` or `LYN_REDIRECT_HOSTS`.
 - Bodies: 10 MiB forms, 1 MiB JSON/RPC (`413`); set `LYN_TRUSTED_PROXIES` behind a proxy; `Outbound` needs `allow_private = true` for internal hosts.

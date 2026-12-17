@@ -170,8 +170,34 @@ function M:source_of_compiled(compiled_path)
   return self._compiled_to_src[compiled_path]
 end
 
+-- The project's .env file: `<root>/.env`, or lyn.json "env" (a path relative to the root, or false for none).
+function M:env_file()
+  local setting = self.config and self.config.env
+  if setting == false then return nil end
+  if type(setting) == "string" and setting ~= "" then
+    return str.starts_with(setting, "/") and setting or fs.join(self.base_path, setting)
+  end
+  return fs.join(self.base_path, ".env")
+end
+
+-- Loads the project's .env into the environment. Variables that are already set (the real environment of the
+-- process, or an earlier Env.load/Env.set) win; the file never overrides them. App.new calls this before it reads
+-- any setting, and boot() before bootstrap.lua runs, so APP_KEY, LYN_ENV and the LYN_* options work from .env.
+-- Calling it again (or Env.load on the same file in bootstrap.lua) changes nothing.
+function M:load_env()
+  if self._env_loaded then return self._env_path end
+  self._env_loaded = true
+  local path = self:env_file()
+  if path and fs.is_file(path) then
+    require("lyn.config.env").load(path)
+    self._env_path = path
+  end
+  return self._env_path
+end
+
 function M:boot()
   if self._booted then return end
+  self:load_env()
   self._booted = true
   -- Ensure project root and lua/ are on package.path for bootstrap.lua requires
   local add_paths = {
