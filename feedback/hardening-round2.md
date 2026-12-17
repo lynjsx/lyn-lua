@@ -31,6 +31,8 @@ Every fix marked with a test has one that fails on the code before it, unless it
 | **H-38** | Cookie attributes, mail names and multipart `filename` could inject; the stored content type was the client's. | Validated; the type comes from the content. | cookie attributes; multipart; mail |
 | **H-49** | `inf`, `nan` and hex counted as numbers; a missing or inexact OAuth id could match another account; Mercure updates were public. | Refused; `private=on`. | numbers; X-Lyn-Hop; OAuth; Mercure |
 | H-52 | Actions pinned to tags; checkout kept its token. | Commits; `persist-credentials: false`. | none |
+| **H-48 High** | With `"navigation": "spa"`, a link to an uploaded HTML file was swapped in as a page and its scripts ran, although the server sent it as a download (`Content-Disposition: attachment`) or sandboxed. Scripts that the new page's own CSP nonces would block ran too. | Only pages are swapped in; scripts need the new page's nonce (`runtime/nav.js`, ported from lyn-php). | browser runtime tests, 7 |
+| **H-48** | A form in `html={...}` content with a control named like a DOM property stopped every island of the page; `<object data="javascript:...">` kept its URL; an element with the id `__lynZ` became the store of `z_index`. | Ported from lyn-php (`runtime/*.js`, `html.lua`). | browser runtime tests, 7 (the first one only) |
 
 ## Upgrade notes
 

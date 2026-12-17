@@ -22,7 +22,7 @@ local STRING_BOOLEANS = {
 
 local URL_ATTRS = {
   href = true, ["xlink:href"] = true, src = true, action = true,
-  formaction = true, poster = true, cite = true, srcset = true,
+  formaction = true, poster = true, cite = true, srcset = true, data = true,
 }
 
 local IMAGE_ATTRS = {

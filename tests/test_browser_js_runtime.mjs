@@ -3,7 +3,8 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
+import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
@@ -31,7 +32,8 @@ function renderCompiledPage(lynluaSource, urlPath = '/') {
     local dir = fs.mkdtemp("lyn-js-e2e")
     fs.mkdir_p(dir .. "/ui/pages")
     fs.write_file(dir .. "/lyn.json", '{"name":"js-e2e","sourceDir":"ui","navigation":"spa"}')
-    fs.write_file(dir .. "/ui/pages/index.lynl", ${JSON.stringify(lynluaSource)})
+    ${Object.entries(typeof lynluaSource === 'string' ? { 'index.lynl': lynluaSource } : lynluaSource)
+      .map(([name, code]) => `fs.write_file(dir .. "/ui/pages/${name}", ${JSON.stringify(code)})`).join('\n')}
     local proj = Lyn.Project.from_config(dir .. "/lyn.json")
     local app = Lyn.App.new(proj)
     local res = app:handle("GET", ${JSON.stringify(urlPath)}, { Host = "localhost:8000" }, "")
@@ -202,6 +204,41 @@ await test('6. Browser objects are compared by identity and passed through; "__p
   assert.equal(m[1]['__proto__'], 3);
   assert.equal(m[2], true);
   assert.equal(vm.runInContext('({}).polluted', ctx), undefined);
+});
+
+await test('7. html={...} content leaves islands alone; navigation swaps in pages only (hardening round 2)', () => {
+  const page = (body) => ({ status: 200, headers: { 'Content-Type': 'text/html' }, body });
+  const site = (path) => page(renderCompiledPage({
+    'layout.lynl': `
+function Layout(children)
+  local open = 0
+  return <div><a href="/about">About</a><button onClick={function() open = open + 1 end}>{open}</button><main>{children}</main></div>
+end
+`,
+    'index.lynl': 'function Index()\n  return <h1>Home</h1>\nend\n',
+    'about.lynl': 'function About()\n  return <h1>About</h1>\nend\n',
+  }, path));
+  const pages = {
+    '/': site('/'),
+    '/about': site('/about'),
+    '/counter': page(renderCompiledPage({ 'counter.lynl': `
+function Counter()
+  local n = 0
+  local bio = '<form data-pe-id="x" data-pe-comp="y"><input name="getAttribute"><i data-pe-e="9"></i><!--c--></form><form data-pe-e="8"><input name="closest"></form>'
+  return <div><section html={bio}></section><button onClick={function() n = n + 1 end}>{n}</button></div>
+end
+` }, '/counter')),
+  };
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lyn-runtime-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'pages.json'), JSON.stringify(pages));
+    for (const scenario of ['forms', 'navigation']) {
+      const out = spawnSync(process.execPath, [path.join(__dirname, 'js/runtime_hardening.js'), scenario, path.join(dir, 'pages.json'), path.join(root, 'runtime/dist')], { encoding: 'utf8', timeout: 30000 });
+      assert.equal((out.stdout || '').trim(), 'ok', scenario);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true });
+  }
 });
 
 console.log(`ALL ${passed} BROWSER JS RUNTIME TESTS PASSED!`);
