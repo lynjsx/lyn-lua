@@ -46,12 +46,17 @@ T.test("json encode/decode edge cases, unicode surrogates, hex_tag, pretty, erro
   T.ok(json.is_null(dn.n))
 
   -- Reject malformed JSON edge cases
-  for _, bad in ipairs({ "", "{", "[1,]", '{"a":}', "01", "1.", "1e+", "tru", "fals", "nul", '"unterminated', '"\\z"', '"\001"', '{"a":1} trailing', "[1 2]", "{1:2}", '{"a" 1}', '"\\uD83D"', '"\\uD83D\\u0041"' }) do
+  for _, bad in ipairs({ "", "{", "[1,]", '{"a":}', "01", "1.", "1e+", "tru", "fals", "nul", '"unterminated', '"\\z"', '"\001"', '{"a":1} trailing', "[1 2]", "{1:2}", '{"a" 1}', '"\255"', '"a\240\159"' }) do
     local v, err = json.decode(bad)
     T.ok(v == nil and err ~= nil, "Should reject: " .. bad)
   end
   T.err(function() json.decode_strict("{bad") end)
-  T.err(function() json.encode(0 / 0) end)
+  -- DC-05: a lone surrogate escape (what JSON.stringify writes for half an emoji) reads as U+FFFD
+  T.eq(json.decode_strict('"\\uD83D"'), "\239\191\189")
+  T.eq(json.decode_strict('"\\uD83D\\u0041"'), "\239\191\189A")
+  T.eq(json.decode_strict('"a\\uDC00z"'), "a\239\191\189z")
+  -- DC-13: NaN and infinities are written as null, as JSON.stringify does
+  T.eq(json.encode({ 0 / 0, 1 / 0, -1 / 0 }), "[null,null,null]")
   T.err(function() json.encode(function() end) end)
   local cyc = {}; cyc.self = cyc
   T.err(function() json.encode(cyc) end)

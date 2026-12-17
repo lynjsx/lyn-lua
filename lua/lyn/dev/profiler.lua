@@ -8,6 +8,9 @@ local M = {}
 M.__index = M
 
 M.MAX_ENTRIES = 80
+-- Requests are kept in memory (Studio reads them there) and written to the file at most this often (DC-23: writing
+-- 80 entries after every request cost more than the request); the dev server writes what is left when idle
+M.SAVE_INTERVAL_MS = 1000
 
 local SENSITIVE_HEADERS = {
   cookie = true, ["set-cookie"] = true, authorization = true,
@@ -26,16 +29,35 @@ local function is_sensitive_key(k)
   return false
 end
 
+-- A copy of a request or response body for the profiler: secrets hidden, at most PREVIEW_DEPTH levels deep and
+-- PREVIEW_ITEMS keys a level (what is cut becomes "…"). Never the value itself: a body nested 100 deep, kept as it
+-- was, made every later save fail, and with it every later request (DC-01).
+M.PREVIEW_DEPTH = 8
+M.PREVIEW_ITEMS = 200
+
 local function redact_table(tbl, depth)
-  if type(tbl) ~= "table" or (depth or 0) > 8 then return tbl end
+  depth = depth or 0
+  if type(tbl) ~= "table" then return tbl end
+  if depth >= M.PREVIEW_DEPTH then return "…" end
   local out = {}
+  local n = 0
   for k, v in pairs(tbl) do
+    n = n + 1
+    if n > M.PREVIEW_ITEMS then
+      out["…"] = "…"
+      break
+    end
+    if type(k) ~= "string" and type(k) ~= "number" then
+      k = tostring(k)
+    end
     if is_sensitive_key(k) then
       out[k] = "••••••••"
     elseif type(v) == "table" then
-      out[k] = redact_table(v, (depth or 0) + 1)
-    else
+      out[k] = json.is_null(v) and v or redact_table(v, depth + 1)
+    elseif type(v) == "string" or type(v) == "number" or type(v) == "boolean" then
       out[k] = v
+    else
+      out[k] = tostring(v)
     end
   end
   return out
@@ -70,12 +92,38 @@ function M:load()
   end
 end
 
+-- Writes the entries to the file (0600, H-30: requests, SQL bindings and sessions). An entry that can't be written
+-- is dropped rather than kept, so that one odd request never stops the profiler or the requests after it.
 function M:save()
   if not self.file then return end
-  fs.write_private(self.file, json.encode({ -- requests, SQL bindings and sessions: 0600 (H-30)
-    entries = json.array(self._entries),
-    lastCompile = self._last_compile,
-  }))
+  local ok, data = pcall(json.encode, { entries = json.array(self._entries), lastCompile = self._last_compile })
+  if not ok then
+    local kept = {}
+    for _, e in ipairs(self._entries) do
+      if pcall(json.encode, e) then kept[#kept + 1] = e end
+    end
+    self._entries = kept
+    ok, data = pcall(json.encode, { entries = json.array(self._entries), lastCompile = self._last_compile })
+    if not ok then return end
+  end
+  pcall(fs.write_private, self.file, data)
+end
+
+-- Saves now if the last save is SAVE_INTERVAL_MS old, else leaves it to flush()
+function M:save_soon()
+  self._dirty = true
+  local now = fs.hrtime_ms()
+  if now - (self._saved_ms or 0) >= M.SAVE_INTERVAL_MS then self:flush(true) end
+end
+
+-- Writes entries recorded since the last save, if any: once SAVE_INTERVAL_MS has passed since that save, or now
+-- with force
+function M:flush(force)
+  if not self._dirty then return end
+  if not force and fs.hrtime_ms() - (self._saved_ms or 0) < M.SAVE_INTERVAL_MS then return end
+  self._dirty = false
+  self._saved_ms = fs.hrtime_ms()
+  self:save()
 end
 
 function M:record_compile(duration_ms, compiled_files, total_files)
@@ -183,7 +231,7 @@ function M:record(req, res, route_info, queries, duration_ms, error_msg)
   while #self._entries > M.MAX_ENTRIES do
     table.remove(self._entries)
   end
-  self:save()
+  self:save_soon()
   return entry
 end
 

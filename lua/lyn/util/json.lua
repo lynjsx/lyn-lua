@@ -1,5 +1,17 @@
 -- Pure Lua RFC 8259 JSON encoder & decoder with null sentinel, array/object hints, and HTML-safe script encoding.
+--
+-- Limits (docs/endpoints.md, "JSON Input and Output"):
+--   * decode refuses text nested deeper than MAX_DEPTH (128) arrays/objects, and text that isn't UTF-8; a lone
+--     \uD800-\uDFFF escape (what JSON.stringify writes for a lone surrogate) reads as U+FFFD.
+--   * encode writes numbers so they read back as the same double (shortest of %.15g/%.16g/%.17g, as JSON.stringify
+--     does); NaN and +-inf as null (as JSON.stringify); invalid UTF-8 in a string as U+FFFD; and refuses values
+--     nested deeper than MAX_ENCODE_DEPTH (256) and cycles, with an error.
+local strutil = require("lyn.util.str")
+
 local M = {}
+
+M.MAX_DEPTH = 128
+M.MAX_ENCODE_DEPTH = 256
 
 local null_mt = {
   __tostring = function() return "null" end,
@@ -33,7 +45,7 @@ local escape_map = {
 }
 
 local function encode_string(s, hex_tag)
-  local out = s:gsub('[%z\1-\31\\"]', function(c)
+  local out = strutil.utf8_sanitize(s):gsub('[%z\1-\31\\"]', function(c)
     return escape_map[c] or string.format("\\u%04x", c:byte())
   end)
   if hex_tag then
@@ -62,9 +74,24 @@ local function is_sequence(t)
   return count == max_i
 end
 
+-- A number as JSON: integers below 2^53 as integers, others in the shortest form that reads back as the same
+-- double (JSON.stringify keeps every digit too, so a value survives the trip to the browser and back)
+local function encode_number(v)
+  if v ~= v or v == math.huge or v == -math.huge then return "null" end
+  if v == math.floor(v) and math.abs(v) < 9007199254740992 then
+    return string.format("%.0f", v)
+  end
+  for p = 15, 16 do
+    local s = string.format("%." .. p .. "g", v)
+    if tonumber(s) == v then return s end
+  end
+  return string.format("%.17g", v)
+end
+M.encode_number = encode_number
+
 local function encode_val(v, opts, depth, seen)
-  if depth > 64 then
-    error("JSON encoding exceeded maximum nesting depth")
+  if depth > M.MAX_ENCODE_DEPTH then
+    error("JSON encoding exceeded maximum nesting depth (" .. M.MAX_ENCODE_DEPTH .. ")")
   end
   local tv = type(v)
   if v == nil or v == M.null then
@@ -72,13 +99,7 @@ local function encode_val(v, opts, depth, seen)
   elseif tv == "boolean" then
     return v and "true" or "false"
   elseif tv == "number" then
-    if v ~= v or v == math.huge or v == -math.huge then
-      error("Cannot encode non-finite number (NaN/Inf) to JSON")
-    end
-    if v == math.floor(v) and math.abs(v) < 9007199254740992 then
-      return string.format("%.0f", v)
-    end
-    return string.format("%.14g", v)
+    return encode_number(v)
   elseif tv == "string" then
     return encode_string(v, opts.hex_tag)
   elseif tv == "table" then
@@ -102,9 +123,19 @@ local function encode_val(v, opts, depth, seen)
         res = "[" .. table.concat(parts, ",") .. "]"
       end
     else
-      local keys = {}
-      for k in pairs(v) do
-        keys[#keys + 1] = tostring(k)
+      -- A JSON key is a string: 1 and "1" would be the same key. Each key is written once, the number's value
+      -- winning (DC-26), as the browser reads "1" back as the number 1.
+      local keys, vals, from_number = {}, {}, {}
+      for k, val in pairs(v) do
+        local ks = type(k) == "string" and k or tostring(k)
+        if vals[ks] == nil then
+          keys[#keys + 1] = ks
+          vals[ks] = val
+          from_number[ks] = type(k) == "number"
+        elseif type(k) == "number" and not from_number[ks] then
+          vals[ks] = val
+          from_number[ks] = true
+        end
       end
       if opts.sort_keys ~= false then
         table.sort(keys)
@@ -113,10 +144,7 @@ local function encode_val(v, opts, depth, seen)
       local sep = opts.pretty and ": " or ":"
       for i = 1, #keys do
         local ks = keys[i]
-        local val = v[ks]
-        if val == nil then
-          val = v[tonumber(ks)]
-        end
+        local val = vals[ks]
         parts[i] = encode_string(ks, opts.hex_tag) .. sep .. encode_val(val, opts, depth + 1, seen)
       end
       if #parts == 0 then
@@ -176,6 +204,10 @@ function M.decode(str, opts)
     return nil, "Expected JSON string"
   end
   opts = opts or {}
+  if not strutil.utf8_valid(str) then
+    return nil, "JSON decode error: the text is not valid UTF-8"
+  end
+  local max_depth = opts.max_depth or M.MAX_DEPTH
   local use_null = opts.null_value
   local pos = 1
   local len = #str
@@ -216,15 +248,18 @@ function M.decode(str, opts)
           end
           local cp = tonumber(hex, 16)
           pos = pos + 5
+          -- A lone surrogate (JSON.stringify writes "\ud83d" for half an emoji) reads as U+FFFD (DC-05)
           if cp >= 0xD800 and cp <= 0xDBFF then
-            if str:sub(pos, pos + 1) ~= "\\u" then fail("unpaired UTF-16 high surrogate") end
-            local hex2 = str:sub(pos + 2, pos + 5)
-            local cp2 = tonumber(hex2, 16)
-            if not cp2 or cp2 < 0xDC00 or cp2 > 0xDFFF then fail("invalid UTF-16 low surrogate") end
-            cp = 0x10000 + (cp - 0xD800) * 0x400 + (cp2 - 0xDC00)
-            pos = pos + 6
+            local hex2 = str:sub(pos, pos + 1) == "\\u" and str:sub(pos + 2, pos + 5) or ""
+            local cp2 = hex2:match("^%x%x%x%x$") and tonumber(hex2, 16) or nil
+            if cp2 and cp2 >= 0xDC00 and cp2 <= 0xDFFF then
+              cp = 0x10000 + (cp - 0xD800) * 0x400 + (cp2 - 0xDC00)
+              pos = pos + 6
+            else
+              cp = 0xFFFD
+            end
           elseif cp >= 0xDC00 and cp <= 0xDFFF then
-            fail("unpaired UTF-16 low surrogate")
+            cp = 0xFFFD
           end
           out[#out + 1] = codepoint_to_utf8(cp)
         else
@@ -315,7 +350,7 @@ function M.decode(str, opts)
   end
 
   parse_value = function(depth)
-    if depth > 128 then fail("maximum nesting depth exceeded") end
+    if depth > max_depth then fail("nested deeper than " .. max_depth .. " levels") end
     skip_ws()
     if pos > len then fail("unexpected end of JSON") end
     local ch = str:sub(pos, pos)

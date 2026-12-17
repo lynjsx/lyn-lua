@@ -64,22 +64,49 @@ function M.str_replace(search, replace, subject)
   return (tostring(subject or ""):gsub(pat, rep))
 end
 
+-- |n| rounded to `decimals` places, half away from zero on the exact value of the double (as the browser's toFixed
+-- does: 0.125 -> "0.13", 1.005 -> "1.00" because 1.005 is 1.00499999...). Digits of %.99f: exact for these sizes.
+local function fixed_away(a, decimals)
+  local s = string.format("%.99f", a)
+  local ip, fp = s:match("^(%d+)%.(%d+)$")
+  local keep = ip .. fp:sub(1, decimals)
+  if fp:byte(decimals + 1) >= 53 then -- "5" or more: up (a tie goes away from zero)
+    local digits = {}
+    for i = 1, #keep do digits[i] = keep:byte(i) - 48 end
+    local i = #digits
+    while i >= 1 do
+      if digits[i] == 9 then digits[i] = 0; i = i - 1 else digits[i] = digits[i] + 1; break end
+    end
+    if i == 0 then table.insert(digits, 1, 1) end
+    for k = 1, #digits do digits[k] = string.char(48 + digits[k]) end
+    keep = table.concat(digits)
+  end
+  local int_len = #keep - decimals
+  return keep:sub(1, int_len), keep:sub(int_len + 1)
+end
+
+-- number_format(n, decimals = 0, dec_point = ".", thousands_sep = ","): rounds half away from zero (DC-06); never
+-- "-0"; the same digits as the browser for every double, 1e21 and up included
 function M.number_format(num, decimals, dec_point, thousands_sep)
-  decimals = math.max(0, math.floor(tonumber(decimals) or 0))
-  dec_point = dec_point or "."
-  thousands_sep = thousands_sep or ","
+  decimals = math.min(99, math.max(0, math.floor(tonumber(decimals) or 0)))
+  dec_point = dec_point == nil and "." or tostring(dec_point)
+  thousands_sep = thousands_sep == nil and "," or tostring(thousands_sep)
   local n = tonumber(num) or 0
-  local neg = n < 0 and "-" or ""
-  local fmt = string.format("%." .. decimals .. "f", math.abs(n))
-  local int_p, frac_p = fmt:match("^([^%.]+)%.?(.*)$")
-  local rev = int_p:reverse():gsub("(%d%d%d)", "%1" .. thousands_sep):reverse()
-  if rev:sub(1, #thousands_sep) == thousands_sep then
-    rev = rev:sub(#thousands_sep + 1)
-  end
+  if n ~= n then return "nan" end
+  if n == math.huge or n == -math.huge then return n > 0 and "inf" or "-inf" end
+  local int_p, frac_p = fixed_away(math.abs(n), decimals)
+  int_p = int_p:gsub("^0+(%d)", "%1")
+  local zero = not (int_p .. frac_p):find("[1-9]")
+  local neg = (n < 0 and not zero) and "-" or ""
+  local groups = {}
+  local first = #int_p % 3
+  if first > 0 then groups[1] = int_p:sub(1, first) end
+  for i = first + 1, #int_p, 3 do groups[#groups + 1] = int_p:sub(i, i + 2) end
+  local grouped = table.concat(groups, thousands_sep)
   if decimals > 0 then
-    return neg .. rev .. dec_point .. frac_p
+    return neg .. grouped .. dec_point .. frac_p
   end
-  return neg .. rev
+  return neg .. grouped
 end
 
 function M.sprintf(fmt, ...)
@@ -175,6 +202,181 @@ function M.table_reverse(t)
   for i = n, 1, -1 do out[#out + 1] = t[i] end
   return out
 end
+
+-- ---------------------------------------------------------------------------------------------------------------
+-- The other helpers browser code has (runtime/lua.js, LuaToJs.BUILTINS): the same names and results on the server,
+-- so a derived local or markup that uses one renders there too (DC-03). Strings are bytes, as Lua's are.
+-- ---------------------------------------------------------------------------------------------------------------
+
+-- A value as these helpers read a string: nil and false are "", true is "1", numbers as tostring() writes them
+local function sv(v)
+  if v == nil or v == false then return "" end
+  if v == true then return "1" end
+  if type(v) == "table" then return "Array" end
+  return tostring(v)
+end
+
+local function num(v)
+  return tonumber(v) or 0
+end
+
+function M.strlen(s) return #sv(s) end
+-- Characters (code points), as validate()'s min/max count them; an invalid byte counts as one
+function M.utf8_len(s) return str.utf8_len(sv(s)) end
+function M.strtolower(s) return (sv(s):lower()) end
+function M.strtoupper(s) return (sv(s):upper()) end
+function M.ltrim(s) return (sv(s):gsub("^[ \t\n\v\f\r]+", "")) end
+function M.rtrim(s) return str.rtrim(sv(s)) end
+M.trim = function(s) return str.trim(sv(s)) end
+function M.explode(sep, s) return str.split(sv(s), sv(sep)) end
+
+-- implode(sep, list) or implode(list): the list's items (t[1], t[2], ...), joined
+function M.implode(sep, t)
+  if t == nil then t, sep = sep, "" end
+  local out = {}
+  for i, v in ipairs(type(t) == "table" and t or {}) do out[i] = sv(v) end
+  return table.concat(out, sv(sep))
+end
+
+-- substr(s, start, length): PHP's, on bytes (start is 0-based; a negative start or length counts from the end)
+function M.substr(s, start, length)
+  s = sv(s)
+  local n = #s
+  local st = math.floor(num(start))
+  if st < 0 then st = math.max(0, n + st) end
+  if st >= n then return "" end
+  if length == nil then return s:sub(st + 1) end
+  local l = math.floor(num(length))
+  if l < 0 then return s:sub(st + 1, math.max(st, n + l)) end
+  return s:sub(st + 1, st + l)
+end
+
+-- http_build_query(t): "k=v&..." with the keys sorted, true/false as 1/0, nil left out
+function M.http_build_query(t)
+  local keys = {}
+  for k, v in pairs(type(t) == "table" and t or {}) do
+    if v ~= nil then keys[#keys + 1] = { tostring(k), v } end
+  end
+  table.sort(keys, function(a, b) return a[1] < b[1] end)
+  local parts = {}
+  for i, kv in ipairs(keys) do
+    local v = kv[2]
+    parts[i] = str.url_encode(kv[1]) .. "=" .. str.url_encode(v == true and "1" or v == false and "0" or sv(v))
+  end
+  return table.concat(parts, "&")
+end
+
+M.escape_html = function(s) return str.escape_html(sv(s)) end
+M.htmlspecialchars = M.escape_html
+
+-- nl2br(s): "<br />" before each line break (\r\n, \n\r, \n or \r)
+function M.nl2br(s)
+  s = sv(s)
+  local out, i, n = {}, 1, #s
+  while i <= n do
+    local c = s:sub(i, i)
+    local two = s:sub(i, i + 1)
+    if two == "\r\n" or two == "\n\r" then
+      out[#out + 1] = "<br />" .. two
+      i = i + 2
+    elseif c == "\n" or c == "\r" then
+      out[#out + 1] = "<br />" .. c
+      i = i + 1
+    else
+      local j = s:find("[\r\n]", i) or (n + 1)
+      out[#out + 1] = s:sub(i, j - 1)
+      i = j
+    end
+  end
+  return table.concat(out)
+end
+
+function M.slugify(s) return str.slugify(sv(s)) end
+function M.humanize(s) return str.humanize(sv(s)) end
+
+function M.in_array(needle, t) return M.table_contains(t, needle) end
+
+-- table_unique(t): the list's items without repeats (by value and type), first seen first
+function M.table_unique(t)
+  local seen, out = {}, {}
+  for _, v in ipairs(type(t) == "table" and t or {}) do
+    local key = type(v) .. ":" .. tostring(v)
+    if not seen[key] then
+      seen[key] = true
+      out[#out + 1] = v
+    end
+  end
+  return out
+end
+
+function M.table_count(t) return M.len(t) end
+function M.array_sum(t) return M.table_sum(t) end
+
+function M.array_values(t) return M.table_values(t) end
+function M.array_keys(t) return M.table_keys(t) end
+function M.array_map(fn, t) return M.table_map(t, fn) end
+function M.array_filter(t, fn) return M.table_filter(t, fn) end
+function M.array_merge(...)
+  local out = {}
+  for i = 1, select("#", ...) do
+    local t = select(i, ...)
+    if type(t) == "table" then
+      if str.is_list(t) then
+        for _, v in ipairs(t) do out[#out + 1] = v end
+      else
+        for k, v in pairs(t) do out[k] = v end
+      end
+    end
+  end
+  return out
+end
+-- array_slice(t, offset, length): the list's items from the 0-based offset (negative: from the end)
+function M.array_slice(t, offset, length)
+  local vals = {}
+  for _, v in ipairs(type(t) == "table" and t or {}) do vals[#vals + 1] = v end
+  local n = #vals
+  local st = math.floor(num(offset))
+  if st < 0 then st = math.max(0, n + st) end
+  local e = length == nil and n or math.min(n, st + math.floor(num(length)))
+  local out = {}
+  for i = st + 1, e do out[#out + 1] = vals[i] end
+  return out
+end
+
+function M.abs(n) return math.abs(num(n)) end
+function M.floor(n) return math.floor(num(n)) end
+function M.ceil(n) return math.ceil(num(n)) end
+
+-- round(n, precision = 0): half away from zero, after the value times 10^precision is rounded to 15 significant
+-- digits (so round(1.005, 2) is 1.01, as people expect and PHP does). The browser does the same steps.
+function M.round(n, precision)
+  local v = num(n)
+  if v ~= v or v == math.huge or v == -math.huge then return v end
+  local m = 10 ^ math.floor(num(precision))
+  local pre = tonumber(string.format("%.15g", math.abs(v) * m))
+  local r = math.floor(pre + 0.5) / m
+  return v < 0 and -r or r
+end
+
+function M.min(...)
+  local args = { ... }
+  if select("#", ...) == 1 and type(args[1]) == "table" then args = args[1] end
+  local best
+  for _, v in ipairs(args) do v = num(v); if best == nil or v < best then best = v end end
+  return best
+end
+function M.max(...)
+  local args = { ... }
+  if select("#", ...) == 1 and type(args[1]) == "table" then args = args[1] end
+  local best
+  for _, v in ipairs(args) do v = num(v); if best == nil or v > best then best = v end end
+  return best
+end
+function M.time() return os.time() end
+
+-- math.round and math.clamp (math.* otherwise is Lua's): compiled files see `math` with these two added
+function M.clamp(n, lo, hi) return math.max(num(lo), math.min(num(hi), num(n))) end
+M.math = setmetatable({ round = M.round, clamp = M.clamp }, { __index = math })
 
 function M.table_merge(a, b)
   if str.is_list(a) and str.is_list(b) then

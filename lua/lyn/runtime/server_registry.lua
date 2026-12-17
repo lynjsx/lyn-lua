@@ -333,7 +333,26 @@ function M.handle(req)
   local payload, decode_err = json.decode(req.body)
   if decode_err or type(payload) ~= "table" then
     if is_service_call then Auth.clear_propagated_user() end
-    return Response.json({ ok = false, error = "Invalid JSON payload" }, 400)
+    local why = decode_err and tostring(decode_err):gsub("^.-:%d+: ", "") or "expected a JSON object"
+    return Response.json({ ok = false, error = "Invalid JSON payload: " .. why }, 400)
+  end
+
+  -- An RpcError's body: { ok = false, error, data } and, for a failed validate(), its fields' messages as a
+  -- top-level `errors` too (the shape endpoints answer with); a 429 sends Retry-After like pages and endpoints do
+  local function error_body(err)
+    local body = { ok = false, error = err.message }
+    local headers
+    if err.data ~= nil then
+      body.data = err.data
+      if type(err.data) == "table" and not json.is_null(err.data) then
+        if err.data.errors ~= nil then body.errors = err.data.errors end
+        local retry = tonumber(err.data.retryAfter)
+        if err.status == 429 and retry then
+          headers = { ["Retry-After"] = tostring(math.max(1, math.ceil(retry))) }
+        end
+      end
+    end
+    return err.status, body, headers
   end
 
   local function run_one(fn_name, fn_args)
@@ -342,22 +361,33 @@ function M.handle(req)
       return 200, { ok = true, result = res }
     end
     if RpcError.is_error(res) then
-      local body = { ok = false, error = res.message }
-      if res.data ~= nil then body.data = res.data end
-      return res.status, body
+      return error_body(res)
     end
     local mapped = M.map_exception(res)
     if mapped and RpcError.is_error(mapped) then
-      local body = { ok = false, error = mapped.message }
-      if mapped.data ~= nil then body.data = mapped.data end
-      return mapped.status, body
+      return error_body(mapped)
     end
     M.report(res, fn_name)
     local msg = M.is_debug() and tostring(res) or "Internal Server Error"
     return 500, { ok = false, error = msg }
   end
 
-  -- Batched RPC calls
+  -- A result JSON can't hold (nested deeper than json.MAX_ENCODE_DEPTH, a cycle, a function) is a JSON 500,
+  -- reported like any other failure
+  local function respond(body, status, headers, fn_name)
+    local ok, encoded = pcall(json.encode, body)
+    if not ok then
+      M.report(encoded, fn_name)
+      local msg = M.is_debug() and ("Could not encode the result as JSON: " .. tostring(encoded)) or "Internal Server Error"
+      return Response.json({ ok = false, error = msg }, 500)
+    end
+    local h = { ["Content-Type"] = "application/json; charset=utf-8" }
+    for k, v in pairs(headers or {}) do h[k] = v end
+    return Response.new(status, h, encoded)
+  end
+
+  -- Batched RPC calls: { "batch": [ { "fn": "...", "args": [...] }, ... ] } answers
+  -- { "ok": true, "results": [ { "ok": true, "result": ... } | { "ok": false, "error": "...", "status": 422, ... } ] }
   if type(payload.batch) == "table" then
     if #payload.batch > M.MAX_BATCH then
       if is_service_call then Auth.clear_propagated_user() end
@@ -370,12 +400,17 @@ function M.handle(req)
       else
         local status, body = run_one(item.fn, item.args)
         if not body.ok then body.status = status end
+        -- one result JSON can't hold fails that call only
+        if body.ok and not pcall(json.encode, body) then
+          M.report("Could not encode the result of " .. item.fn .. " as JSON", item.fn)
+          body = { ok = false, error = "Internal Server Error", status = 500 }
+        end
         results[i] = body
       end
     end
     if is_service_call then Auth.clear_propagated_user() end
     Mesh.set_current_hop(0)
-    return Response.json({ ok = true, results = results }, 200)
+    return respond({ ok = true, results = results }, 200, nil, "batch")
   end
 
   if type(payload.fn) ~= "string" or str.trim(payload.fn) == "" then
@@ -383,10 +418,10 @@ function M.handle(req)
     return Response.json({ ok = false, error = "Missing 'fn' field" }, 400)
   end
 
-  local status, body = run_one(payload.fn, payload.args)
+  local status, body, headers = run_one(payload.fn, payload.args)
   if is_service_call then Auth.clear_propagated_user() end
   Mesh.set_current_hop(0)
-  return Response.json(body, status)
+  return respond(body, status, headers, payload.fn)
 end
 
 function M.reset()

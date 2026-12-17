@@ -238,7 +238,7 @@ end
 local function measure_size(v, is_num_rule)
   if is_num_rule and is_numeric_val(v) then return str.decimal(v) end
   if type(v) == "number" then return v end
-  if type(v) == "string" then return #v end
+  if type(v) == "string" then return str.utf8_len(v) end -- characters (code points), as PHP's mb_strlen counts
   if type(v) == "table" then
     local n = 0
     for _ in pairs(v) do n = n + 1 end

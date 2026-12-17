@@ -210,6 +210,28 @@ Also install OpenSSL's `libcrypto` on the server if it isn't there (it almost al
 | **`load` / `loadfile` accept text only**: bytecode files are refused. | v0.3.0 | Ship `.lua` sources. |
 | **The default component repository is `lynjsx/lua-component`**; `make:crud` leaves out password and token columns. | v0.3.0 | Nothing. ([UI Kit](ui-components.md)) |
 
+### Behaviour Changes After the Documentation Review
+
+These came out of checking every guide against the code (December 2026). Each one makes the code do what the docs
+say, or makes the server and the browser agree.
+
+| Change | Since | What you do |
+| --- | --- | --- |
+| **JSON nested deeper than 128 levels is a `400 Invalid JSON payload: ...`** for endpoints and RPCs (it was `nil` from `req:json()` with no error). A response nested deeper than 256 levels, or holding a function or a cycle, is a JSON `500`. | next | Nothing, unless you accept deeper JSON: flatten it. ([JSON Limits](endpoints.md#json-limits)) |
+| **`NaN` and infinities are written as `null`** in JSON (they raised an error and a `500`). Numbers keep their full value in JSON (shortest round-trip text, not `%.14g`). | next | Nothing. ([Lua in the Browser](browser-stdlib.md#tables-key-order-key-types-and-numbers)) |
+| **Invalid UTF-8 becomes U+FFFD** in JSON and HTML output, and so do control characters in HTML text; a request whose JSON isn't valid UTF-8 is a `400`. | next | Nothing. |
+| **A table with both `1` and `"1"` keys encodes one key** (the number's value). | next | Nothing. |
+| **`validate()`'s `min`/`max`/`between` count characters**, not bytes. | next | Check limits you set with bytes in mind (Greek, CJK and emoji now fit more). ([Validator](endpoints.md#all-27-rules--modifiers)) |
+| **`tags[]` keys make lists in query strings and urlencoded bodies** too (`req.query.tags`), as they did in multipart forms; `req.query`/`req.form` encode as `{}` when empty. | next | Read `req.query.tags`, not `req.query["tags[]"]`. |
+| **Typed `@param int` takes whole numbers only**: `"1.5"` is a `422` on endpoints and a `404` in a page path (it was floored). On pages, a query value that doesn't fit its type gives the default (an `int` gave `0`); an empty value of an optional endpoint parameter is `nil`. | next | Nothing, unless you relied on flooring. ([Typed Parameters](pages.md#typed-parameters-path-and-query)) |
+| **RPC errors: a failed `validate()` also has top-level `errors`; a `429` sends `Retry-After`; unexpected errors are JSON for endpoints and RPCs** in dev mode too. | next | Nothing. |
+| **Browser strings are bytes, as in LuaJIT**: `#s`, `string.sub`, `string.find`, `string.byte` and `string.format` widths count UTF-8 bytes (they counted UTF-16 units), `string.find`/`match`/`gmatch`/`gsub` take Lua patterns (they matched plain text), `string.lower`/`upper` change ASCII letters only, and `number_format`, `round` and `string.format("%q")` give the server's text. | next | Use `utf8_len(s)` to count characters. ([Strings and Bytes](browser-stdlib.md#strings-and-bytes)) |
+| **The browser compiler refuses what it can't translate** (`io`, `os.date`, `require`, a server-only name such as `db` in a handler, `return a, b`, a `goto` that isn't a loop `continue`) with a compile error at the `.lynl` line, where it used to emit JavaScript that failed in the browser. `goto continue`, `repeat`, multiple assignment, `pcall` and `error` now compile. | next | Fix what `lynlua check` reports. ([Statements in Handlers](browser-stdlib.md#statements-in-handlers)) |
+| **`call()` works as documented**: its slots update, `credentials` defaults to `"same-origin"`, the target can be a server function, and a declaration may span lines in any component. | next | Nothing. ([call()](components.md#rule-5-async-fetches--upload-progress-with-call)) |
+| **A `local function` in a component is kept in the server code**, so markup can call it while rendering; a component on one line renders. | next | Nothing. |
+| **`lynlua check` reports a Lua syntax error at the `.lynl` line**, and the dev error page shows that source. | next | Nothing. |
+| **The dev profiler writes its file at most once a second**, and an unchanged project isn't reread on every request (a dev-mode request was several times slower than with `--no-hot`). | next | Nothing. |
+
 ---
 
 ## Common Mistakes & Troubleshooting
@@ -223,7 +245,7 @@ Also install OpenSSL's `libcrypto` on the server if it isn't there (it almost al
   `production`, in the environment or the project's `.env`). Set `APP_KEY` to the output of `openssl rand -hex 32` (64
   characters) in `.env` or the environment of the server process. A value in the environment wins over `.env`, so an
   empty or old `APP_KEY` there hides the one in the file.
-- **`403 {"error":"Cross-site request refused"}` on a POST**: a browser on another site (or another port) sent it. If
+- **`403 {"error":"Cross-site request refused"}` (or `Cross-origin request refused`, `Null Origin refused`) on a POST**: a browser on another site (or another port) sent it. If
   that caller is yours, add its origin to `allowed_origins` / `LYN_ALLOWED_ORIGINS` (scheme, host and port must match
   exactly). If it is a webhook or a token-only API, use `-- @csrf(false)` and check its signature or token yourself.
   A same-site page can send `X-CSRF-Token` with the value of `<meta name="csrf-token">`.

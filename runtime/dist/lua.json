@@ -1,35 +1,65 @@
 {
  "params": "{php,global,entriesOf,fromEntries,isArrayLike,isNumericString,isPlainObject,keysOf,raw,setKey,toNumber,typeName,utf8Length,valuesOf}",
  "helpers": {
-  "luaRound": "function luaRound(o,t){const n=t||0,a=Math.pow(10,n),r=Math.abs(o)*a,u=Number(r.toPrecision(15)),c=Math.floor(u+.5)/a;return o<0?-c:c}",
+  "luaRound": "function luaRound(t,r){if(!Number.isFinite(t))return t;const n=Math.pow(10,iArg(r,0)),u=Number(fmtG(Math.abs(t)*n,15)),i=Math.floor(u+.5)/n;return t<0?-i:i}",
   "fmtG": "function fmtG(e,t){if(0===e)return Object.is(e,-0)?\"-0\":\"0\";const l=Math.abs(e),[i,c]=l.toExponential(t-1).split(\"e\");let s=i.replace(\".\",\"\"),a=Number(c);if(\"5\"===l.toExponential(t).split(\"e\")[0].replace(\".\",\"\")[t]){const[e,i]=l.toExponential(100).split(\"e\"),c=e.replace(\".\",\"\");\"5\"===c[t]&&/^0*$/.test(c.slice(t+1))&&Number(c[t-1])%2==0&&(s=c.slice(0,t),a=Number(i))}const n=e=>e.includes(\".\")?e.replace(/0+$/,\"\").replace(/\\.$/,\"\"):e;let r;return r=a<-4||a>=t?n(s[0]+\".\"+s.slice(1))+\"e\"+(a<0?\"-\":\"+\")+String(Math.abs(a)).padStart(2,\"0\"):n(a>=0?s.slice(0,a+1)+\".\"+s.slice(a+1):\"0.\"+\"0\".repeat(-a-1)+s),e<0?\"-\"+r:r}",
   "luaNum": "function luaNum(n){return n===1/0?\"inf\":n===-1/0?\"-inf\":n!=n?\"nan\":Number.isInteger(n)&&Math.abs(n)<1e14&&!Object.is(n,-0)?String(n):fmtG(n,14)}",
   "luaStr": "function luaStr(t){return\"string\"==typeof t?t:\"number\"==typeof t?luaNum(t):php.strval(t)}",
   "keyStr": "function keyStr(r){if(\"string\"==typeof r)return r;if(\"number\"==typeof r){if(r!=r)throw new TypeError(\"table index is NaN\");return Number.isInteger(r)?String(0===r?0:r):luaNum(r)}if(null==r)throw new TypeError(\"table index is nil\");return String(r)}",
   "luaKey": "function luaKey(e){return/^-?(0|[1-9]\\d*)$/.test(e)&&\"-0\"!==e&&Number.isSafeInteger(Number(e))?Number(e):e}",
   "isNil": "function isNil(n){return null==n}",
-  "luaEntries": "function luaEntries(i){const s=raw(i),r=[];if(Array.isArray(s))for(let e=0;e<s.length;e++)isNil(s[e])||r.push([e+1,i[e]]);else if(isPlainObject(s))for(const e of php.ownKeys(s))isNil(s[e])||r.push([luaKey(e),i[e]]);return r}",
-  "seqLen": "function seqLen(r){if(Array.isArray(r)){let t=r.length;for(;t>0&&isNil(r[t-1]);)t--;return t}if(!isPlainObject(r))return 0;let t=0;for(;Object.prototype.hasOwnProperty.call(r,String(t+1))&&!isNil(r[t+1]);)t++;return t}",
+  "hostList": "function hostList(t){return null!==t&&\"object\"==typeof t&&!Array.isArray(t)&&!isPlainObject(t)&&\"number\"==typeof t.length&&\"function\"==typeof t.item}",
+  "luaErr": "function luaErr(e){if(e&&\"object\"==typeof e&&\"luaValue\"in e)return e.luaValue;if(e&&\"LynServerError\"===e.name){const r=void 0===e.data?null:e.data,t={message:e.message,status:e.status};return null!==r&&\"object\"==typeof r&&(void 0!==r.errors&&(t.errors=r.errors),t.data=r),t}return e&&\"string\"==typeof e.message?e.message:String(e)}",
+  "luaEntries": "function luaEntries(s){const e=raw(s),i=[];if(hostList(e))for(let s=0;s<e.length;s++)i.push([s+1,e[s]]);else if(Array.isArray(e))for(let t=0;t<e.length;t++)isNil(e[t])||i.push([t+1,s[t]]);else if(isPlainObject(e))for(const t of php.ownKeys(e))isNil(e[t])||i.push([luaKey(t),s[t]]);return i}",
+  "seqLen": "function seqLen(r){if(hostList(r))return r.length;if(Array.isArray(r)){let t=r.length;for(;t>0&&isNil(r[t-1]);)t--;return t}if(!isPlainObject(r))return 0;let t=0;for(;Object.prototype.hasOwnProperty.call(r,String(t+1))&&!isNil(r[t+1]);)t++;return t}",
   "fromLua": "function fromLua(e){let t=!0;for(let r=0;r<e.length;r++)if(e[r][0]!==r+1){t=!1;break}if(t)return e.map(([,e])=>e);const r=new Set(e.map(([e])=>e));if(e.every(([t])=>\"number\"==typeof t&&Number.isInteger(t)&&t>=1&&t<=e.length)&&r.size===e.length){const t=new Array(e.length);for(const[r,n]of e)t[r-1]=n;return t}const n={};for(const[t,r]of e)setKey(n,keyStr(t),raw(r));return n}",
   "luaSet": "function luaSet(e,r,t){if(isNil(r))throw new TypeError(\"table index is nil\");const i=raw(e),n=isNil(t);if(Array.isArray(i)){const l=i.length;if(\"number\"==typeof r&&Number.isInteger(r)&&r>=1&&r<=l+1){if(r===l+1)n||e.push(t);else if(n&&r===l){let r=l-1;for(;r>0&&isNil(i[r-1]);)r--;e.length=r}else e[r-1]=n?null:t;return e}if(n)return e;const s={};for(let e=0;e<l;e++)isNil(i[e])||setKey(s,String(e+1),i[e]);return setKey(s,keyStr(r),raw(t)),s}const l=keyStr(r);return n?Object.prototype.hasOwnProperty.call(i,l)&&php.delKey(e,l):php.setKey(e,l,t),e}",
-  "seqValues": "function seqValues(r){const e=raw(r),t=[];if(Array.isArray(e))for(let i=0;i<e.length&&!isNil(e[i]);i++)t.push(r[i]);else if(isPlainObject(e))for(let i=1;Object.prototype.hasOwnProperty.call(e,String(i))&&!isNil(e[i]);i++)t.push(r[i]);return t}",
+  "seqValues": "function seqValues(e){const t=raw(e),s=[];if(hostList(t))for(let e=0;e<t.length;e++)s.push(t[e]);else if(Array.isArray(t))for(let r=0;r<t.length&&!isNil(t[r]);r++)s.push(e[r]);else if(isPlainObject(t))for(let r=1;Object.prototype.hasOwnProperty.call(t,String(r))&&!isNil(t[r]);r++)s.push(e[r]);return s}",
   "isLuaList": "function isLuaList(r){const t=raw(r);if(!Array.isArray(t)&&!isPlainObject(t))return!1;const n=luaEntries(t);let e=0;for(const[r]of n){if(\"number\"!=typeof r||r<1||!Number.isInteger(r))return!1;r>e&&(e=r)}return e===n.length}",
-  "luaJson": "function luaJson(e,t,r,n){if(r>64)throw new Error(\"JSON encoding exceeded maximum nesting depth\");if(isNil(e))return\"null\";if(\"boolean\"==typeof e)return e?\"true\":\"false\";if(\"number\"==typeof e){if(!Number.isFinite(e))throw new Error(\"Cannot encode non-finite number (NaN/Inf) to JSON\");return Number.isInteger(e)&&Math.abs(e)<9007199254740992?Object.is(e,-0)?\"-0\":String(e):fmtG(e,14)}if(\"string\"==typeof e){const r=JSON.stringify(e);return t.hex_tag?r.replace(/[<>&'\\u2028\\u2029]/g,e=>\"\\\\u\"+e.charCodeAt(0).toString(16).padStart(4,\"0\")):r}const o=raw(e);if(!Array.isArray(o)&&!isPlainObject(o))throw new Error(\"Cannot encode Lua type '\"+php.type_of(e)+\"' to JSON\");if(n.has(o))throw new Error(\"Circular reference detected during JSON encoding\");n.add(o);const i=luaEntries(o),a=t.pretty?\"  \".repeat(r):\"\",s=t.pretty?\"  \".repeat(r+1):\"\";let u,f=0,l=!0;for(const[e]of i){if(\"number\"!=typeof e||e<1||!Number.isInteger(e)){l=!1;break}e>f&&(f=e)}if(l=l&&i.length===f&&(Array.isArray(o)||i.length>0),l){const e=i.slice().sort((e,t)=>e[0]-t[0]).map(([,e])=>luaJson(e,t,r+1,n));u=0===e.length?\"[]\":t.pretty?\"[\\n\"+s+e.join(\",\\n\"+s)+\"\\n\"+a+\"]\":\"[\"+e.join(\",\")+\"]\"}else{const e=i.map(([e,t])=>[\"string\"==typeof e?e:luaStr(e),t]);!1!==t.sort_keys&&e.sort((e,t)=>e[0]<t[0]?-1:e[0]>t[0]?1:0);const o=t.pretty?\": \":\":\",f=e.map(([e,i])=>luaJson(e,t,r+1,n)+o+luaJson(i,t,r+1,n));u=0===f.length?\"{}\":t.pretty?\"{\\n\"+s+f.join(\",\\n\"+s)+\"\\n\"+a+\"}\":\"{\"+f.join(\",\")+\"}\"}return n.delete(o),u}",
+  "luaJson": "function luaJson(e,t,r,n){if(r>256)throw new Error(\"JSON encoding exceeded maximum nesting depth (256)\");if(isNil(e))return\"null\";if(\"boolean\"==typeof e)return e?\"true\":\"false\";if(\"number\"==typeof e){if(!Number.isFinite(e))return\"null\";if(Number.isInteger(e)&&Math.abs(e)<9007199254740992)return Object.is(e,-0)?\"-0\":String(e);for(let t=15;t<=16;t++){const r=fmtG(e,t);if(Number(r)===e)return r}return fmtG(e,17)}if(\"string\"==typeof e){const r=JSON.stringify(e);return t.hex_tag?r.replace(/[<>&'\\u2028\\u2029]/g,e=>\"\\\\u\"+e.charCodeAt(0).toString(16).padStart(4,\"0\")):r}const o=raw(e);if(!Array.isArray(o)&&!isPlainObject(o))throw new Error(\"Cannot encode Lua type '\"+php.type_of(e)+\"' to JSON\");if(n.has(o))throw new Error(\"Circular reference detected during JSON encoding\");n.add(o);const i=luaEntries(o),s=t.pretty?\"  \".repeat(r):\"\",a=t.pretty?\"  \".repeat(r+1):\"\";let u,f=0,l=!0;for(const[e]of i){if(\"number\"!=typeof e||e<1||!Number.isInteger(e)){l=!1;break}e>f&&(f=e)}if(l=l&&i.length===f&&(Array.isArray(o)||i.length>0),l){const e=i.slice().sort((e,t)=>e[0]-t[0]).map(([,e])=>luaJson(e,t,r+1,n));u=0===e.length?\"[]\":t.pretty?\"[\\n\"+a+e.join(\",\\n\"+a)+\"\\n\"+s+\"]\":\"[\"+e.join(\",\")+\"]\"}else{const e=i.map(([e,t])=>[\"string\"==typeof e?e:luaStr(e),t]);!1!==t.sort_keys&&e.sort((e,t)=>e[0]<t[0]?-1:e[0]>t[0]?1:0);const o=t.pretty?\": \":\":\",f=e.map(([e,i])=>luaJson(e,t,r+1,n)+o+luaJson(i,t,r+1,n));u=0===f.length?\"{}\":t.pretty?\"{\\n\"+a+f.join(\",\\n\"+a)+\"\\n\"+s+\"}\":\"{\"+f.join(\",\")+\"}\"}return n.delete(o),u}",
   "dropNils": "function dropNils(r){if(null===r||\"object\"!=typeof r)return r;if(Array.isArray(r)){for(let o=0;o<r.length;o++)r[o]=dropNils(r[o]);return r}for(const o of php.ownKeys(r))null===r[o]?php.delKey(r,o):r[o]=dropNils(r[o]);return r}",
   "strNum": "function strNum(e){const n=e.replace(/^[ \\t\\n\\v\\f\\r]+|[ \\t\\n\\v\\f\\r]+$/g,\"\");if(/^[+-]?(\\d+\\.?\\d*|\\.\\d+)([eE][+-]?\\d+)?$/.test(n))return Number(n);let t=/^([+-]?)0[xX]([0-9a-fA-F]*)(?:\\.([0-9a-fA-F]*))?(?:[pP]([+-]?\\d+))?$/.exec(n);if(t&&t[2]+(t[3]||\"\")!==\"\"){let e=0;for(const n of t[2]+(t[3]||\"\"))e=16*e+parseInt(n,16);return e=e/Math.pow(16,(t[3]||\"\").length)*Math.pow(2,Number(t[4]||0)),\"-\"===t[1]?-e:e}return t=/^([+-]?)0[bB]([01]+)$/.exec(n),t?(\"-\"===t[1]?-1:1)*parseInt(t[2],2):(t=/^([+-]?)(inf|infinity|nan)$/i.exec(n),t?\"nan\"===t[2].toLowerCase()?NaN:\"-\"===t[1]?-1/0:1/0:null)}",
   "arith": "function arith(t){if(\"number\"==typeof t)return t;if(\"string\"==typeof t){const r=strNum(t);if(null!==r)return r}throw new TypeError(\"attempt to perform arithmetic on a \"+(isNil(t)?\"nil\":\"string\"==typeof t?\"string\":\"boolean\"==typeof t?\"boolean\":\"table\")+\" value\")}",
   "cssEsc": "function cssEsc(c){return luaStr(c).replace(/[\\;{}]/g,c=>\"\\\\\"+c)}",
   "zState": "function zState(){const o=global.__lynZ;return o&&Object.getPrototypeOf(o)===Object.prototype||(global.__lynZ={layers:{base:0,sticky:100,dropdown:200,overlay:300,drawer:400,modal:500,popover:600,toast:700,tooltip:800},stacks:{}}),global.__lynZ}",
   "lynPermissions": "function lynPermissions(){if(Array.isArray(global.__lyn_permissions))return global.__lyn_permissions;if(global.document&&\"function\"==typeof global.document.querySelector){const r=global.document.querySelector('meta[name=\"lyn-permissions\"]');if(r)try{const e=JSON.parse(r.getAttribute(\"content\")||\"[]\");if(Array.isArray(e))return e}catch{}}return[]}",
-  "permMatches": "function permMatches(t,r){const i=String(r||\"\").trim().toLowerCase();if(!i)return!1;for(const r of t){const t=String(r||\"\").trim().toLowerCase();if(t){if(\"*\"===t||t===i)return!0;if(t.endsWith(\".*\")&&i.startsWith(t.slice(0,-1)))return!0;if(t.endsWith(\":*\")&&i.startsWith(t.slice(0,-1)))return!0}}return!1}"
+  "permMatches": "function permMatches(t,r){const i=String(r||\"\").trim().toLowerCase();if(!i)return!1;for(const r of t){const t=String(r||\"\").trim().toLowerCase();if(t){if(\"*\"===t||t===i)return!0;if(t.endsWith(\".*\")&&i.startsWith(t.slice(0,-1)))return!0;if(t.endsWith(\":*\")&&i.startsWith(t.slice(0,-1)))return!0}}return!1}",
+  "utf8Bytes": "function utf8Bytes(t){const e=[];for(let h=0;h<t.length;h++){let s=t.charCodeAt(h);if(s<128)e.push(s);else{if(s>=55296&&s<=56319&&h+1<t.length){const e=t.charCodeAt(h+1);e>=56320&&e<=57343&&(s=65536+(s-55296<<10)+(e-56320),h++)}s>=55296&&s<=57343&&(s=65533),s<2048?e.push(192|s>>6,128|63&s):s<65536?e.push(224|s>>12,128|s>>6&63,128|63&s):e.push(240|s>>18,128|s>>12&63,128|s>>6&63,128|63&s)}}return e}",
+  "utf8Text": "function utf8Text(t,o,n){let e=\"\",i=void 0===o?0:o;const r=void 0===n?t.length:n;for(;i<r;){const o=t[i];if(o<128){e+=String.fromCharCode(o),i++;continue}let n=0,f=128,c=191;if(o>=194&&o<=223?n=2:224===o?(n=3,f=160):237===o?(n=3,c=159):o>=225&&o<=239?n=3:240===o?(n=4,f=144):o>=241&&o<=243?n=4:244===o&&(n=4,c=143),0===n){e+=\"�\",i++;continue}let u=o&(2===n?31:3===n?15:7),d=1;for(;d<n;d++){const o=i+d<r?t[i+d]:-1;if(o<f||o>c)break;u=u<<6|63&o,f=128,c=191}d<n?(e+=\"�\",i+=d):(e+=String.fromCodePoint(u),i+=n)}return e}",
+  "isAscii": "function isAscii(i){return!/[^\\x00-\\x7f]/.test(i)}",
+  "sArg": "function sArg(r){return\"string\"==typeof r?r:luaStr(r)}",
+  "iArg": "function iArg(r,t){if(null==r)return t;const n=arith(r);return n>=0?Math.floor(n):Math.ceil(n)}",
+  "patClass": "function patClass(e,s){const f=32|s;let i;if(97===f)i=e>=65&&e<=90||e>=97&&e<=122;else if(99===f)i=e<32||127===e;else if(100===f)i=e>=48&&e<=57;else if(108===f)i=e>=97&&e<=122;else if(112===f)i=e>=33&&e<=47||e>=58&&e<=64||e>=91&&e<=96||e>=123&&e<=126;else if(115===f)i=32===e||e>=9&&e<=13;else if(117===f)i=e>=65&&e<=90;else if(119===f)i=e>=48&&e<=57||e>=65&&e<=90||e>=97&&e<=122;else if(120===f)i=e>=48&&e<=57||e>=65&&e<=70||e>=97&&e<=102;else{if(122!==f)return s===e;i=0===e}return s>=65&&s<=90?!i:i}",
+  "patBracket": "function patBracket(e,r,t,f){const n=e.p;let i=!0;for(94===n[t+1]&&(i=!1,t++);++t<f;)if(37===n[t]){if(t++,patClass(r,n[t]))return i}else if(45===n[t+1]&&t+2<f){if(n[(t+=2)-2]<=r&&r<=n[t])return i}else if(n[t]===r)return i;return!i}",
+  "patClassEnd": "function patClassEnd(r,n){const t=r.p,e=t[n++];if(37===e){if(n>=t.length)throw new Error(\"malformed pattern (ends with '%')\");return n+1}if(91===e){94===t[n]&&n++;do{if(n>=t.length)throw new Error(\"malformed pattern (missing ']')\");37===t[n++]&&n<t.length&&n++}while(93!==t[n]);return n+1}return n}",
+  "patSingle": "function patSingle(t,n,a,e){if(n>=t.s.length)return!1;const p=t.s[n],r=t.p[a];return 46===r||(37===r?patClass(p,t.p[a+1]):91===r?patBracket(t,p,a,e-1):r===p)}",
+  "patDo": "function patDo(t,r,e){if(++t.depth>200)throw new Error(\"pattern too complex\");try{const n=t.s,i=t.p;for(;;){if(e>=i.length)return r;const o=i[e];if(40===o){const n=41===i[e+1];if(t.level>=32)throw new Error(\"too many captures\");t.cap[t.level]=[r,n?-2:-1],t.level++;const o=patDo(t,r,e+(n?2:1));return-1===o&&t.level--,o}if(41===o){let n=t.level-1;for(;n>=0&&-1!==t.cap[n][1];)n--;if(n<0)throw new Error(\"invalid pattern capture\");t.cap[n][1]=r-t.cap[n][0];const i=patDo(t,r,e+1);return-1===i&&(t.cap[n][1]=-1),i}if(36===o&&e+1===i.length)return r===n.length?r:-1;if(37===o&&98===i[e+1]){if(e+3>=i.length)throw new Error(\"missing arguments to %b\");if(r>=n.length||n[r]!==i[e+2])return-1;const t=i[e+2],o=i[e+3];let f=1,a=r,l=-1;for(;++a<n.length;)if(n[a]===o){if(0===--f){l=a+1;break}}else n[a]===t&&f++;if(-1===l)return-1;r=l,e+=4;continue}if(37===o&&102===i[e+1]){if(91!==i[e+=2])throw new Error(\"missing '[' after '%f' in pattern\");const o=patClassEnd(t,e),f=0===r?0:n[r-1],a=r<n.length?n[r]:0;if(patBracket(t,f,e,o-1)||!patBracket(t,a,e,o-1))return-1;e=o;continue}if(37===o&&i[e+1]>=48&&i[e+1]<=57){const o=i[e+1]-49;if(o<0||o>=t.level||-1===t.cap[o][1])throw new Error(\"invalid capture index\");const[f,a]=t.cap[o];if(n.length-r<a)return-1;for(let t=0;t<a;t++)if(n[f+t]!==n[r+t])return-1;r+=a,e+=2;continue}const f=patClassEnd(t,e),a=patSingle(t,r,e,f),l=i[f];if(63!==l){if(42===l||43===l){if(43===l&&!a)return-1;let n=43===l?1:0;for(;patSingle(t,r+n,e,f);)n++;for(;n>=(43===l?1:0);){const e=patDo(t,r+n,f+1);if(-1!==e)return e;n--}return-1}if(45===l)for(;;){const n=patDo(t,r,f+1);if(-1!==n)return n;if(!patSingle(t,r,e,f))return-1;r++}if(!a)return-1;r++,e=f}else{if(a){const e=patDo(t,r+1,f+1);if(-1!==e)return e}e=f+1}}}finally{t.depth--}}",
+  "patCapture": "function patCapture(r,t,e,n){if(t>=r.level){if(0===t)return utf8Text(r.s,e,n);throw new Error(\"invalid capture index\")}const[i,u]=r.cap[t];if(-1===u)throw new Error(\"unfinished capture\");return-2===u?i+1:utf8Text(r.s,i,i+u)}",
+  "patCaptures": "function patCaptures(e,t,l,p){const r=0===e.level&&p?1:e.level,u=[];for(let p=0;p<r;p++)u.push(patCapture(e,p,t,l));return u}",
+  "patState": "function patState(t,e){return{s:utf8Bytes(t),p:utf8Bytes(e),level:0,cap:[],depth:0}}",
+  "strFind": "function strFind(t,e,n,r,s){const o=sArg(t),l=sArg(e),i=patState(o,l),p=i.s.length;let c=iArg(n,1);if(c<0?c+=p:c--,c<0&&(c=0),c>p&&(c=p),s&&(php.lua_bool(r)||!/[\\^$*+?.([%-]/.test(l))){const t=isAscii(o)?o.indexOf(l,c):(()=>{const t=i.p.length;t:for(let e=c;e+t<=p;e++){for(let n=0;n<t;n++)if(i.s[e+n]!==i.p[n])continue t;return e}return-1})();return-1===t?[]:[t+1,t+i.p.length]}let u=0;const a=94===i.p[0];a&&(u=1);let f=c;do{i.level=0;const t=patDo(i,f,u);if(-1!==t)return s?[f+1,t].concat(patCaptures(i,f,t,!1)):patCaptures(i,f,t,!0);f++}while(f<=p&&!a);return[]}",
+  "strGsub": "function strGsub(t,e,s,n){const o=sArg(t),f=patState(o,sArg(e)),r=f.s,u=r.length,p=null==n?u+1:iArg(n,u+1),l=94===f.p[0],i=l?1:0,a=\"string\"==typeof s||\"number\"==typeof s?\"s\":\"function\"==typeof s?\"f\":null!==s&&\"object\"==typeof s?\"t\":null;if(!a)throw new TypeError(\"bad argument #3 to 'gsub' (string/function/table expected)\");const c=\"s\"===a?utf8Bytes(sArg(s)):null,h=[];let g=0,y=0;for(;y<p;){f.level=0;const t=patDo(f,g,i);if(-1!==t)if(y++,\"s\"===a)for(let e=0;e<c.length;e++){const s=c[e];if(37!==s){h.push(s);continue}const n=c[++e];if(void 0===n){h.push(37);break}if(n<48||n>57){h.push(n);continue}const o=48===n?utf8Text(r,g,t):patCapture(f,n-49,g,t);for(const t of utf8Bytes(sArg(o)))h.push(t)}else{const e=patCaptures(f,g,t,!0),n=\"f\"===a?s(...e):php.lua_index(s,e[0]);if(null==n||!1===n)for(let e=g;e<t;e++)h.push(r[e]);else{if(\"string\"!=typeof n&&\"number\"!=typeof n)throw new TypeError(\"invalid replacement value (a \"+php.type_of(n)+\")\");for(const t of utf8Bytes(sArg(n)))h.push(t)}}if(-1!==t&&t>g)g=t;else{if(!(g<u))break;h.push(r[g++])}if(l)break}for(let t=g;t<u;t++)h.push(r[t]);return[utf8Text(h),y]}",
+  "exactDec": "function exactDec(n){if(0===n)return[0n,0];const t=new DataView(new ArrayBuffer(8));t.setFloat64(0,n);const e=t.getUint32(0);let i=e>>>20&2047,r=BigInt(1048575&e)<<32n|BigInt(t.getUint32(4));return 0===i?i=1:r|=1n<<52n,i-=1075,i>=0?[r<<BigInt(i),0]:[r*5n**BigInt(-i),i]}",
+  "roundDiv": "function roundDiv(n,t,i){if(t<=0)return n*10n**BigInt(-t);const r=10n**BigInt(t);let o=n/r;const u=n%r*2n;return(u>r||u===r&&(i||1n==(1n&o)))&&(o+=1n),o}",
+  "fixedStr": "function fixedStr(t,e,n){const[c,i]=exactDec(t);let r=roundDiv(c,-(i+e),n).toString();return e>0&&(r=r.padStart(e+1,\"0\"),r=r.slice(0,r.length-e)+\".\"+r.slice(r.length-e)),r}",
+  "sigDigits": "function sigDigits(t,n){if(0===t)return[\"0\".repeat(n),0];const[e,i]=exactDec(t),r=e.toString().length;let g=roundDiv(e,r-n,!1).toString(),c=r-1+i;return g.length>n&&(g=g.slice(0,n),c++),[g.padEnd(n,\"0\"),c]}",
+  "expStr": "function expStr(t,i,n){const[r,s]=sigDigits(t,i+1);return(i>0?r[0]+\".\"+r.slice(1):r[0])+(n?\"E\":\"e\")+(s<0?\"-\":\"+\")+String(Math.abs(s)).padStart(2,\"0\")}",
+  "gStr": "function gStr(e,c,i,t){const r=0===c?1:c,[,s]=sigDigits(e,r);let l=s<-4||s>=r?expStr(e,r-1,t):fixedStr(e,r-1-s,!1);if(!i&&l.includes(\".\")){const e=l.search(/[eE]/),c=-1===e?l:l.slice(0,e);l=c.replace(/0+$/,\"\").replace(/\\.$/,\"\")+(-1===e?\"\":l.slice(e))}return l}"
  },
  "functions": {
+  "pcall": "pcall:(l,...p)=>php.pcall_mv(l,...p).then(l=>l[0])",
+  "pcall_mv": "pcall_mv:(r,...a)=>(async()=>{try{return[!0,await r(...a)]}catch(r){return[!1,luaErr(r)]}})()",
+  "pcall_sync": "pcall_sync:(c,...l)=>php.pcall_sync_mv(c,...l)[0]",
+  "pcall_sync_mv": "pcall_sync_mv(r,...a){try{return[!0,r(...a)]}catch(r){return[!1,luaErr(r)]}}",
+  "lua_error": "lua_error(r){const e=new Error(\"string\"==typeof r?r:\"number\"==typeof r?luaNum(r):\"error object (a \"+php.type_of(r)+\" value)\");throw e.luaValue=r,e}",
+  "lua_assert": "lua_assert:(a,r,...l)=>(!1!==a&&null!=a||php.lua_error(r??\"assertion failed!\"),a)",
+  "lua_print": "lua_print:(...o)=>(global.console&&\"function\"==typeof global.console.log&&global.console.log(o.map(o=>php.tostring(o)).join(\"\\t\")),null)",
   "len": "len(r){if(\"string\"==typeof r)return utf8Length(r);const t=raw(r);return Array.isArray(t)||isPlainObject(t)?luaEntries(t).length:0}",
-  "lua_len": "lua_len:e=>\"string\"==typeof e?utf8Length(e):null!==e&&\"object\"==typeof e?seqLen(raw(e)):0",
+  "lua_len": "lua_len:e=>\"string\"==typeof e?utf8Length(e):\"number\"==typeof e?utf8Length(luaNum(e)):null!==e&&\"object\"==typeof e?seqLen(raw(e)):0",
   "tostring": "tostring(r){if(null==r)return\"nil\";if(\"boolean\"==typeof r)return r?\"true\":\"false\";if(\"number\"==typeof r)return luaNum(r);if(\"string\"==typeof r)return r;if(\"function\"==typeof r)return\"function\";const t=raw(r);return Array.isArray(t)||isPlainObject(t)?\"table\":String(r)}",
   "tonumber": "tonumber(t,r){if(null==r||10===Math.trunc(Number(r)))return\"number\"==typeof t?t:\"string\"==typeof t?strNum(t):null;const n=Math.trunc(Number(r));let e=\"number\"==typeof t?luaNum(t):\"string\"==typeof t?t:null;if(null===e||!(n>=2&&n<=36))return null;e=e.replace(/^[ \\t\\n\\v\\f\\r]+|[ \\t\\n\\v\\f\\r]+$/g,\"\");const u=e.startsWith(\"-\");if(u&&(e=e.slice(1)),16===n&&(e=e.replace(/^0x/i,\"\")),!/^[0-9a-z]+$/i.test(e))return null;let l=0;for(const t of e.toLowerCase()){const r=parseInt(t,36);if(r>=n)return null;l=l*n+r}return u?-l:l}",
   "type_of": "type_of:n=>null==n?\"nil\":\"boolean\"==typeof n?\"boolean\":\"number\"==typeof n?\"number\":\"string\"==typeof n?\"string\":\"function\"==typeof n?\"function\":\"table\"",
-  "lua_index": "lua_index(n,r){if(null==n||null==r)return null;if(\"object\"!=typeof n&&\"function\"!=typeof n)return null;const t=raw(n);if(Array.isArray(t)){if(\"number\"!=typeof r||!Number.isInteger(r)||r<1||r>t.length)return null;const e=n[r-1];return void 0===e?null:e}if(\"number\"==typeof r&&r!=r)return null;const e=keyStr(r);if(!isPlainObject(t)){const r=n[e];return void 0===r?null:r}if(!Object.prototype.hasOwnProperty.call(t,e))return null;const l=n[e];return void 0===l?null:l}",
+  "lua_index": "lua_index(n,r){if(null==n||null==r)return null;if(\"object\"!=typeof n&&\"function\"!=typeof n)return null;const t=raw(n);if(Array.isArray(t)){if(\"number\"!=typeof r||!Number.isInteger(r)||r<1||r>t.length)return null;const e=n[r-1];return void 0===e?null:e}if(\"number\"==typeof r&&r!=r)return null;if(hostList(t)&&\"number\"==typeof r){if(!Number.isInteger(r)||r<1||r>t.length)return null;const n=t[r-1];return void 0===n?null:n}const e=keyStr(r);if(!isPlainObject(t)){const r=n[e];return void 0===r?null:r}if(!Object.prototype.hasOwnProperty.call(t,e))return null;const l=n[e];return void 0===l?null:l}",
   "lua_set_index": "lua_set_index:(a,p,u)=>php.lua_put(a,[p],u)",
   "lua_put": "lua_put(t,e,r){const n=(t,o)=>{if(null==t)throw new TypeError(\"attempt to index a nil value\");if(\"object\"!=typeof t&&\"function\"!=typeof t)throw new TypeError(\"attempt to index a \"+php.type_of(t)+\" value\");const a=o===e.length-1,u=raw(t);if(!Array.isArray(u)&&!isPlainObject(u)){const u=keyStr(e[o]);return a?t[u]=r:n(t[u],o+1),t}if(a)return luaSet(t,e[o],r);const i=php.lua_index(t,e[o]),p=n(i,o+1);return p===i?t:luaSet(t,e[o],p)};return n(t,0)}",
   "lua_table": "lua_table(e){let t=0;for(const[l]of e)null===l&&t++;const l=[],n=new Map;let o=0;for(const[r,i]of e){let e=r;if(null===r)e=++o;else{if(void 0===r)throw new TypeError(\"table index is nil\");if(\"number\"==typeof r&&Number.isInteger(r)&&r>=1&&r<=t)continue}const s=keyStr(e);isNil(i)?n.has(s)&&(l[n.get(s)]=null,n.delete(s)):n.has(s)?l[n.get(s)][1]=i:(n.set(s,l.length),l.push([\"string\"==typeof e?luaKey(e):e,i]))}return fromLua(l.filter(e=>null!==e))}",
@@ -41,41 +71,48 @@
   "lua_mod": "lua_mod(r,a){const o=arith(r),t=arith(a);return o-Math.floor(o/t)*t}",
   "lua_text": "lua_text(r){if(\"number\"==typeof r)return luaNum(r);if(null===r||\"object\"!=typeof r)return r;const e=raw(r);return Array.isArray(e)||isPlainObject(e)?seqValues(e).map(r=>php.lua_text(r)):r}",
   "lua_attr": "lua_attr(t,e){const s=String(\"className\"===t?\"class\":t).toLowerCase();if(/^(disabled|checked|selected|readonly|required|multiple|hidden|open|autofocus|novalidate)$/.test(s))return!1!==e&&!isNil(e);if(\"number\"==typeof e)return luaNum(e);if(null===e||\"object\"!=typeof e)return e;const r=raw(e);if(!Array.isArray(r)&&!isPlainObject(r))return e;if(\"style\"===s){const t=luaEntries(r).map(([t,e])=>[\"string\"==typeof t?t:luaStr(t),e]).sort((t,e)=>t[0]<e[0]?-1:t[0]>e[0]?1:0).filter(([,t])=>!1!==t).map(([t,e])=>cssEsc(t)+\":\"+cssEsc(e));return t.length?t.join(\";\"):null}const n=[];for(let t=1,e=seqLen(r);t<=e;t++){const e=php.lua_index(r,t);isNil(e)||!1===e||\"\"===e||n.push(luaStr(e))}const l=[];for(const[t,e]of luaEntries(r))\"string\"==typeof t&&!1!==e&&l.push(t);l.sort((t,e)=>t<e?-1:t>e?1:0);const o=n.concat(l).join(\" \");return\"class\"===s&&\"\"===o?null:o}",
-  "string_len": "string_len:t=>utf8Length(php.strval(t))",
-  "strlen": "strlen:t=>utf8Length(php.strval(t))",
-  "string_lower": "string_lower:r=>php.strval(r).toLowerCase()",
-  "strtolower": "strtolower:o=>php.strval(o).toLowerCase()",
-  "string_upper": "string_upper:p=>php.strval(p).toUpperCase()",
-  "strtoupper": "strtoupper:p=>php.strval(p).toUpperCase()",
-  "string_reverse": "string_reverse:r=>php.strval(r).split(\"\").reverse().join(\"\")",
-  "string_rep": "string_rep(r,t,a){const l=Math.max(0,Math.floor(Number(t)||0));if(0===l)return\"\";const n=php.strval(r);return null!=a?Array(l).fill(n).join(php.strval(a)):n.repeat(l)}",
-  "string_sub": "string_sub(t,r,n){const u=php.strval(t),e=u.length;let l=Math.trunc(Number(r)||1),s=null==n?e:Math.trunc(Number(n));return l<0&&(l=e+l+1),s<0&&(s=e+s+1),l<1&&(l=1),s>e&&(s=e),l>s?\"\":u.slice(l-1,s)}",
-  "string_find": "string_find(t,n,a,r){const h=php.strval(t);let l=Math.trunc(Number(a)||1);l<0&&(l=Math.max(1,h.length+l+1));const e=php.strval(n),s=h.indexOf(e,Math.max(0,l-1));return-1===s?null:s+1}",
-  "string_gsub": "string_gsub(p,r,s){const t=php.strval(p),a=php.strval(r);return\"\"===a?t:t.split(a).join(php.strval(s))}",
-  "string_byte": "string_byte(t,r){const e=php.strval(t);let n=Math.trunc(Number(r)||1);return n<0&&(n=e.length+n+1),n>=1&&n<=e.length?e.charCodeAt(n-1):null}",
-  "string_char": "string_char:(...r)=>String.fromCharCode(...r.map(r=>Math.trunc(Number(r)||0)))",
+  "string_len": "string_len:g=>utf8Length(sArg(g))",
+  "strlen": "strlen:r=>utf8Length(sArg(r))",
+  "utf8_len": "utf8_len(r){let o=0;for(const t of sArg(r))o++;return o}",
+  "string_lower": "string_lower:r=>sArg(r).replace(/[A-Z]+/g,r=>r.toLowerCase())",
+  "strtolower": "strtolower:r=>php.string_lower(r)",
+  "string_upper": "string_upper:r=>sArg(r).replace(/[a-z]+/g,r=>r.toUpperCase())",
+  "strtoupper": "strtoupper:p=>php.string_upper(p)",
+  "string_reverse": "string_reverse(e){const r=sArg(e);return isAscii(r)?r.split(\"\").reverse().join(\"\"):utf8Text(utf8Bytes(r).reverse())}",
+  "string_rep": "string_rep(r,n,t){const e=iArg(n,0);if(e<=0)return\"\";const i=sArg(r);return null!=t?Array(e).fill(i).join(sArg(t)):i.repeat(e)}",
+  "string_sub": "string_sub(t,s,e){const i=sArg(t),r=isAscii(i),g=r?null:utf8Bytes(i),l=r?i.length:g.length;let n=iArg(s,1),u=iArg(e,-1);return n<0&&(n=l+n+1),u<0&&(u=l+u+1),n<1&&(n=1),u>l&&(u=l),n>u?\"\":r?i.slice(n-1,u):utf8Text(g,n-1,u)}",
+  "string_find": "string_find(n,r,t,i){const g=php.string_find_mv(n,r,t,i);return g.length?g[0]:null}",
+  "string_find_mv": "string_find_mv:(i,n,r,d)=>strFind(i,n,r,d,!0)",
+  "string_match": "string_match(t,n,r){const h=php.string_match_mv(t,n,r);return h.length?h[0]:null}",
+  "string_match_mv": "string_match_mv:(r,t,a)=>strFind(r,t,a,!1,!1)",
+  "string_gmatch_all": "string_gmatch_all(t,a){const r=patState(sArg(t),sArg(a)),s=[];let e=0;for(;e<=r.s.length;){r.level=0;const t=patDo(r,e,0);-1!==t?(s.push(patCaptures(r,e,t,!0)),e=t===e?e+1:t):e++}return s}",
+  "string_gsub": "string_gsub:(g,s,r,_)=>php.string_gsub_mv(g,s,r,_)[0]",
+  "string_gsub_mv": "string_gsub_mv:(s,r,b,g)=>strGsub(s,r,b,g)",
+  "string_byte": "string_byte(t,n){const r=php.string_byte_mv(t,n,n);return r.length?r[0]:null}",
+  "string_byte_mv": "string_byte_mv(t,r,e){const g=utf8Bytes(sArg(t)),s=g.length;let i=iArg(r,1),n=iArg(e,i);return i<0&&(i=s+i+1),n<0&&(n=s+n+1),i<1&&(i=1),n>s&&(n=s),i>n?[]:g.slice(i-1,n)}",
+  "string_char": "string_char:(...r)=>utf8Text(r.map(r=>{const a=iArg(r,0);if(a<0||a>255)throw new RangeError(\"bad argument to 'char' (invalid value)\");return a}))",
   "string_format": "string_format:(r,...p)=>php.sprintf(r,...p)",
-  "sprintf": "sprintf(t,...r){let e=0;return php.strval(t).replace(/%([+-0 #]*)(\\d+)?(?:\\.(\\d+))?([dfsxXoq%])/g,(t,n,i,u,o)=>{if(\"%\"===o)return\"%\";const s=r[e++];let c;if(\"d\"===o?c=String(Math.trunc(Number(s)||0)):\"f\"===o?c=(Number(s)||0).toFixed(void 0!==u?Number(u):6):\"x\"===o?c=(Math.trunc(Number(s)||0)>>>0).toString(16):\"X\"===o?c=(Math.trunc(Number(s)||0)>>>0).toString(16).toUpperCase():\"o\"===o?c=(Math.trunc(Number(s)||0)>>>0).toString(8):\"q\"===o?c=JSON.stringify(php.strval(s)):(c=php.tostring(s),void 0!==u&&(c=c.slice(0,Number(u)))),i){const t=Number(i),r=n.includes(\"0\")&&!n.includes(\"-\")?\"0\":\" \";if(c.length<t){const e=r.repeat(t-c.length);c=n.includes(\"-\")?c+e:e+c}}return c})}",
-  "trim": "trim:r=>php.strval(r).trim()",
-  "ltrim": "ltrim:r=>php.strval(r).replace(/^\\s+/,\"\")",
-  "rtrim": "rtrim:r=>php.strval(r).replace(/\\s+$/,\"\")",
-  "str_contains": "str_contains:(s,a)=>php.strval(s).includes(php.strval(a))",
-  "str_starts_with": "str_starts_with:(t,s)=>php.strval(t).startsWith(php.strval(s))",
-  "str_ends_with": "str_ends_with:(s,t)=>php.strval(s).endsWith(php.strval(t))",
-  "str_replace": "str_replace(p,r,t){const s=php.strval(p);return\"\"===s?php.strval(t):php.strval(t).split(s).join(php.strval(r))}",
-  "substr": "substr(t,l,n){const a=php.strval(t);let e=php.intval(l);if(e<0&&(e=Math.max(0,a.length+e)),null==n)return a.slice(e);const s=php.intval(n);return s<0?a.slice(e,Math.max(e,a.length+s)):a.slice(e,e+s)}",
-  "split": "split(p,t){const r=php.strval(t);return\"\"===r?[php.strval(p)]:php.strval(p).split(r)}",
+  "sprintf": "sprintf(t,...e){let i=0;return sArg(t).replace(/%([-+ #0]*)(\\d*)(?:\\.(\\d*))?([diucxXoeEfgGqs%])/g,(t,r,n,s,a)=>{if(\"%\"===a)return\"%\";const c=e[i++],o=void 0===s?void 0:Number(s||0);let u,d=\"\",f=!0;if(\"d\"===a||\"i\"===a||\"u\"===a){const t=Math.trunc(arith(c));t<0&&(d=\"-\"),u=Math.abs(t)<2**53?String(Math.abs(t)):BigInt(Math.abs(t)).toString(),void 0!==o&&(u=u.padStart(o,\"0\"))}else if(\"x\"===a||\"X\"===a||\"o\"===a){const t=BigInt.asUintN(64,BigInt(Math.trunc(arith(c))));u=t.toString(\"o\"===a?8:16),\"X\"===a&&(u=u.toUpperCase()),void 0!==o&&(u=u.padStart(o,\"0\")),r.includes(\"#\")&&0n!==t&&(u=(\"o\"===a?\"0\":\"x\"===a?\"0x\":\"0X\")+u)}else if(\"c\"===a)f=!1,u=utf8Text([255&iArg(c,0)]);else if(\"eEfgG\".includes(a)){const t=arith(c);(t<0||Object.is(t,-0))&&(d=\"-\");const e=Math.abs(t),i=void 0===o?6:o;u=e===1/0||e!=e?e!=e?\"nan\":\"inf\":\"f\"===a?fixedStr(e,i,!1):\"e\"===a||\"E\"===a?expStr(e,i,\"E\"===a):gStr(e,i,r.includes(\"#\"),\"G\"===a),\"E\"!==a&&\"G\"!==a||(u=u.toUpperCase())}else if(\"q\"===a){f=!1;const t=sArg(c);u='\"'+t.replace(/[\\\\\"\\n\\r\\0-\\x1f\\x7f]/g,(e,i)=>{if(\"\\\\\"===e||'\"'===e)return\"\\\\\"+e;if(\"\\n\"===e)return\"\\\\\\n\";const r=e.charCodeAt(0);return/[0-9]/.test(t.charAt(i+1))?\"\\\\\"+String(r).padStart(3,\"0\"):\"\\\\\"+r})+'\"'}else f=!1,u=php.tostring(c),void 0!==o&&utf8Length(u)>o&&(u=isAscii(u)?u.slice(0,o):utf8Text(utf8Bytes(u).slice(0,o)));f&&\"\"===d&&(r.includes(\"+\")?d=\"+\":r.includes(\" \")&&(d=\" \"));const l=n?Number(n):0;let g=d+u;const p=utf8Length(g);return p<l&&(r.includes(\"-\")?g+=\" \".repeat(l-p):g=f&&r.includes(\"0\")&&(void 0===o||!\"diuxXo\".includes(a))&&/^[0-9]/.test(u)?d+\"0\".repeat(l-p)+u:\" \".repeat(l-p)+g),g})}",
+  "trim": "trim:r=>sArg(r).replace(/^[ \\t\\n\\v\\f\\r]+|[ \\t\\n\\v\\f\\r]+$/g,\"\")",
+  "ltrim": "ltrim:r=>sArg(r).replace(/^[ \\t\\n\\v\\f\\r]+/,\"\")",
+  "rtrim": "rtrim:r=>sArg(r).replace(/[ \\t\\n\\v\\f\\r]+$/,\"\")",
+  "str_contains": "str_contains:(s,r)=>sArg(s).includes(sArg(r))",
+  "str_starts_with": "str_starts_with:(s,t)=>sArg(s).startsWith(sArg(t))",
+  "str_ends_with": "str_ends_with:(s,r)=>sArg(s).endsWith(sArg(r))",
+  "str_replace": "str_replace(r,s,g){const t=sArg(r);return\"\"===t?sArg(g):sArg(g).split(t).join(sArg(s))}",
+  "substr": "substr(t,e,i){const l=sArg(t),n=isAscii(l),r=n?null:utf8Bytes(l),s=n?l.length:r.length;let u=iArg(e,0);if(u<0&&(u=Math.max(0,s+u)),u>=s)return\"\";let a=s;if(null!=i){const t=iArg(i,0);a=t<0?Math.max(u,s+t):Math.min(s,u+t)}return n?l.slice(u,a):utf8Text(r,u,a)}",
+  "split": "split(r,s){const t=sArg(s);return\"\"===t?[sArg(r)]:sArg(r).split(t)}",
   "explode": "explode:(p,e)=>php.split(e,p)",
-  "implode": "implode:(p,a)=>(void 0===a&&(a=p,p=\"\"),valuesOf(a).map(php.strval).join(php.strval(p)))",
-  "rawurlencode": "rawurlencode:e=>encodeURIComponent(php.strval(e)).replace(/[!'()*]/g,e=>\"%\"+e.charCodeAt(0).toString(16).toUpperCase())",
+  "implode": "implode:(l,s)=>(null==s&&(s=l,l=\"\"),seqValues(s).map(sArg).join(sArg(l)))",
+  "rawurlencode": "rawurlencode:r=>utf8Bytes(sArg(r)).map(r=>/[A-Za-z0-9_.~-]/.test(String.fromCharCode(r))?String.fromCharCode(r):\"%\"+r.toString(16).toUpperCase().padStart(2,\"0\")).join(\"\")",
   "urlencode": "urlencode:e=>php.rawurlencode(e).replace(/%20/g,\"+\").replace(/~/g,\"%7E\")",
-  "http_build_query": "http_build_query(r){const e=[];for(const[n,o]of entriesOf(r))null!=o&&e.push(php.urlencode(n)+\"=\"+php.urlencode(!0===o?\"1\":!1===o?\"0\":php.strval(o)));return e.join(\"&\")}",
-  "escape_html": "escape_html:a=>php.strval(a).replace(/[&<>\"']/g,a=>({\"&\":\"&amp;\",\"<\":\"&lt;\",\">\":\"&gt;\",'\"':\"&quot;\",\"'\":\"&#039;\"}[a]))",
+  "http_build_query": "http_build_query(r){const t=luaEntries(r).map(([r,t])=>[\"string\"==typeof r?r:luaStr(r),t]);return t.sort((r,t)=>r[0]<t[0]?-1:r[0]>t[0]?1:0),t.map(([r,t])=>php.urlencode(r)+\"=\"+php.urlencode(!0===t?\"1\":!1===t?\"0\":sArg(t))).join(\"&\")}",
+  "escape_html": "escape_html:e=>sArg(e).replace(/[\\0-\\x08\\x0b\\x0e-\\x1f\\x7f]/g,\"�\").replace(/[&<>\"']/g,e=>({\"&\":\"&amp;\",\"<\":\"&lt;\",\">\":\"&gt;\",'\"':\"&quot;\",\"'\":\"&#039;\"}[e]))",
   "htmlspecialchars": "htmlspecialchars:a=>php.escape_html(a)",
-  "nl2br": "nl2br:r=>php.strval(r).replace(/\\r\\n|\\n\\r|\\n|\\r/g,\"<br />\\n\")",
-  "slugify": "slugify:e=>php.strval(e).toLowerCase().replace(/[^a-z0-9]+/g,\"-\").replace(/^-+|-+$/g,\"\")||\"general\"",
-  "humanize": "humanize:e=>php.strval(e).replace(/([a-z])([A-Z])/g,\"$1 $2\").replace(/[_.-]+/g,\" \").trim().replace(/\\b\\w/g,e=>e.toUpperCase())",
-  "number_format": "number_format(a,t,o,r){const d=Math.max(0,php.intval(void 0===t?0:t)),p=void 0===o?\".\":php.strval(o),v=void 0===r?\",\":php.strval(r),i=luaRound(Number(a)||0,d),e=i<0?\"-\":\"\",l=Math.abs(i).toFixed(d),[h,n]=l.split(\".\");return e+h.replace(/\\B(?=(\\d{3})+(?!\\d))/g,v)+(void 0!==n?p+n:\"\")}",
+  "nl2br": "nl2br:r=>sArg(r).replace(/\\r\\n|\\n\\r|\\n|\\r/g,r=>\"<br />\"+r)",
+  "slugify": "slugify:e=>php.string_lower(e).replace(/[^a-z0-9]+/g,\"-\").replace(/^-+|-+$/g,\"\")||\"general\"",
+  "humanize": "humanize(e){const r=sArg(e).replace(/([a-z])([A-Z])/g,\"$1 $2\").replace(/[_.-]+/g,\" \").replace(/[ \\t\\n\\v\\f\\r]+/g,\" \").replace(/^[ \\t\\n\\v\\f\\r]+|[ \\t\\n\\v\\f\\r]+$/g,\"\");return php.string_lower(r).replace(/([A-Za-z])([A-Za-z0-9]*)/g,(e,r,a)=>r.toUpperCase()+a)}",
+  "number_format": "number_format(r,n,t,i){const e=Math.min(99,Math.max(0,iArg(n,0))),a=null==t?\".\":sArg(t),s=null==i?\",\":sArg(i),u=php.tonumber(r)??0;if(u!=u)return\"nan\";if(!Number.isFinite(u))return u>0?\"inf\":\"-inf\";const f=fixedStr(Math.abs(u),e,!0),[l,m]=f.split(\".\");return(u<0&&/[1-9]/.test(f)?\"-\":\"\")+l.replace(/\\B(?=(\\d{3})+(?!\\d))/g,s)+(void 0!==m?a+m:\"\")}",
   "table_concat": "table_concat(u,l,n,r){const t=raw(u),a=null==n?1:Math.trunc(Number(n)),e=null==r?seqLen(t):Math.trunc(Number(r)),c=[];for(let u=a;u<=e;u++)c.push(luaStr(php.lua_index(t,u)));return c.join(null==l?\"\":luaStr(l))}",
   "table_insert": "table_insert(t,e,i){const r=raw(t);if(Array.isArray(r))if(void 0===i)t.push(e);else{const s=Math.max(0,Math.min(r.length,Math.trunc(Number(e)||1)-1));t.splice(s,0,i)}else if(isPlainObject(r)){const s=seqLen(r);if(void 0===i)isNil(e)||php.setKey(t,String(s+1),e);else{const n=Math.max(1,Math.min(s+1,Math.trunc(Number(e)||1)));for(let e=s;e>=n;e--)php.setKey(t,String(e+1),r[e]);php.setKey(t,String(n),i)}}return t}",
   "table_remove": "table_remove(n,r){const t=raw(n);if(Array.isArray(t)){if(0===t.length)return null;const e=null==r?t.length-1:Math.trunc(Number(r))-1;return e<0||e>=t.length?null:n.splice(e,1)[0]}if(!isPlainObject(t))return null;const e=seqLen(t);if(0===e)return null;const l=null==r?e:Math.trunc(Number(r));if(l<1||l>e)return null;const u=n[l];for(let r=l;r<e;r++)php.setKey(n,String(r),t[r+1]);return php.delKey(n,String(e)),u}",
@@ -95,29 +132,29 @@
   "table_slice": "table_slice(t,a,e){const r=raw(t),i=seqLen(r),n=Math.max(1,isNil(a)?1:Math.trunc(Number(a))),u=Math.min(i,isNil(e)?i:Math.trunc(Number(e))),h=[];for(let a=n;a<=u;a++)h.push(php.lua_index(t,a));return h}",
   "table_merge": "table_merge(e,s){if(isLuaList(e)&&isLuaList(s))return seqValues(e).concat(seqValues(s));const t=new Map;for(const a of[e,s])for(const[e,s]of luaEntries(a))t.set(\"number\"==typeof e?e:\"s:\"+e,[e,s]);return fromLua([...t.values()])}",
   "table_reverse": "table_reverse:e=>seqValues(e).reverse()",
-  "table_unique": "table_unique(t){const e=new Set,n=[];for(const o of valuesOf(t)){const t=typeof o+\":\"+String(o);e.has(t)||(e.add(t),n.push(o))}return n}",
+  "table_unique": "table_unique(e){const t=new Set,n=[];for(const o of seqValues(e)){const e=typeof o+\":\"+String(o);t.has(e)||(t.add(e),n.push(o))}return n}",
   "table_sum": "table_sum:e=>luaEntries(e).reduce((e,[,r])=>e+(php.tonumber(r)??0),0)",
   "array_sum": "array_sum:a=>php.table_sum(a)",
   "array_values": "array_values:a=>valuesOf(a)",
   "array_keys": "array_keys:a=>keysOf(a)",
   "array_merge": "array_merge(...r){if(r.every(r=>Array.isArray(r)))return r.flat();const o={};for(const e of r){if(null===e||\"object\"!=typeof e)continue;const r=raw(e);for(const e of php.ownKeys(r))setKey(o,e,r[e])}return o}",
   "array_slice": "array_slice(l,a,e){const r=valuesOf(l),s=a<0?Math.max(0,r.length+a):a;return null==e?r.slice(s):r.slice(s,s+e)}",
-  "math_abs": "math_abs:a=>Math.abs(Number(a)||0)",
-  "abs": "abs:a=>Math.abs(Number(a)||0)",
-  "math_floor": "math_floor:o=>Math.floor(Number(o)||0)",
-  "floor": "floor:o=>Math.floor(Number(o)||0)",
-  "math_ceil": "math_ceil:a=>Math.ceil(Number(a)||0)",
-  "ceil": "ceil:e=>Math.ceil(Number(e)||0)",
-  "math_round": "math_round:(u,a)=>luaRound(Number(u)||0,a)",
-  "round": "round:(u,o)=>luaRound(Number(u)||0,o)",
+  "math_abs": "math_abs:a=>Math.abs(php.tonumber(a)??0)",
+  "abs": "abs:a=>Math.abs(php.tonumber(a)??0)",
+  "math_floor": "math_floor:o=>Math.floor(php.tonumber(o)??0)",
+  "floor": "floor:o=>Math.floor(php.tonumber(o)??0)",
+  "math_ceil": "math_ceil:a=>Math.ceil(php.tonumber(a)??0)",
+  "ceil": "ceil:e=>Math.ceil(php.tonumber(e)??0)",
+  "math_round": "math_round:(o,u)=>luaRound(php.tonumber(o)??0,u)",
+  "round": "round:(o,u)=>luaRound(php.tonumber(o)??0,u)",
   "math_min": "math_min:(...m)=>Math.min(...m.map(m=>Number(m)))",
-  "min": "min:(...r)=>Math.min(...(1===r.length&&Array.isArray(r[0])?r[0]:r).map(r=>Number(r)))",
+  "min": "min:(...e)=>Math.min(...(1===e.length&&null!==e[0]&&\"object\"==typeof e[0]?seqValues(e[0]):e).map(e=>php.tonumber(e)??0))",
   "math_max": "math_max:(...a)=>Math.max(...a.map(a=>Number(a)))",
-  "max": "max:(...a)=>Math.max(...(1===a.length&&Array.isArray(a[0])?a[0]:a).map(a=>Number(a)))",
+  "max": "max:(...a)=>Math.max(...(1===a.length&&null!==a[0]&&\"object\"==typeof a[0]?seqValues(a[0]):a).map(a=>php.tonumber(a)??0))",
   "math_sqrt": "math_sqrt:r=>Math.sqrt(Number(r)||0)",
   "math_pow": "math_pow:(a,m)=>Math.pow(Number(a)||0,Number(m)||0)",
   "math_fmod": "math_fmod:(m,r)=>(Number(m)||0)%(Number(r)||1)",
-  "math_clamp": "math_clamp:(m,a,r)=>Math.max(Number(a),Math.min(Number(r),Number(m)))",
+  "math_clamp": "math_clamp:(m,p,a)=>Math.max(php.tonumber(p)??0,Math.min(php.tonumber(a)??0,php.tonumber(m)??0))",
   "math_random": "math_random(r,t){if(void 0===r)return Math.random();if(void 0===t)return Math.floor(Math.random()*Math.trunc(Number(r)))+1;const a=Math.trunc(Number(r)),o=Math.trunc(Number(t));return Math.floor(Math.random()*(o-a+1))+a}",
   "os_time": "os_time:()=>Math.floor(Date.now()/1e3)",
   "time": "time:()=>Math.floor(Date.now()/1e3)",
@@ -131,7 +168,10 @@
   "isAllowed": "isAllowed:l=>php.is_allowed(l)"
  },
  "needs": {
-  "luaRound": [],
+  "luaRound": [
+   "fmtG",
+   "iArg"
+  ],
   "fmtG": [],
   "luaNum": [
    "fmtG"
@@ -144,12 +184,16 @@
   ],
   "luaKey": [],
   "isNil": [],
+  "hostList": [],
+  "luaErr": [],
   "luaEntries": [
    "luaKey",
-   "isNil"
+   "isNil",
+   "hostList"
   ],
   "seqLen": [
-   "isNil"
+   "isNil",
+   "hostList"
   ],
   "fromLua": [
    "keyStr"
@@ -159,7 +203,8 @@
    "isNil"
   ],
   "seqValues": [
-   "isNil"
+   "isNil",
+   "hostList"
   ],
   "isLuaList": [
    "luaEntries"
@@ -183,10 +228,104 @@
   "zState": [],
   "lynPermissions": [],
   "permMatches": [],
+  "utf8Bytes": [],
+  "utf8Text": [],
+  "isAscii": [],
+  "sArg": [
+   "luaStr"
+  ],
+  "iArg": [
+   "arith"
+  ],
+  "patClass": [],
+  "patBracket": [
+   "patClass"
+  ],
+  "patClassEnd": [],
+  "patSingle": [
+   "patClass",
+   "patBracket"
+  ],
+  "patDo": [
+   "patBracket",
+   "patClassEnd",
+   "patSingle"
+  ],
+  "patCapture": [
+   "utf8Text"
+  ],
+  "patCaptures": [
+   "patCapture"
+  ],
+  "patState": [
+   "utf8Bytes"
+  ],
+  "strFind": [
+   "lua_bool",
+   "isAscii",
+   "sArg",
+   "iArg",
+   "patDo",
+   "patCaptures",
+   "patState"
+  ],
+  "strGsub": [
+   "lua_index",
+   "type_of",
+   "utf8Bytes",
+   "utf8Text",
+   "sArg",
+   "iArg",
+   "patDo",
+   "patCapture",
+   "patCaptures",
+   "patState"
+  ],
+  "exactDec": [],
+  "roundDiv": [],
+  "fixedStr": [
+   "exactDec",
+   "roundDiv"
+  ],
+  "sigDigits": [
+   "exactDec",
+   "roundDiv"
+  ],
+  "expStr": [
+   "sigDigits"
+  ],
+  "gStr": [
+   "fixedStr",
+   "sigDigits",
+   "expStr"
+  ],
+  "pcall": [
+   "pcall_mv"
+  ],
+  "pcall_mv": [
+   "luaErr"
+  ],
+  "pcall_sync": [
+   "pcall_sync_mv"
+  ],
+  "pcall_sync_mv": [
+   "luaErr"
+  ],
+  "lua_error": [
+   "type_of",
+   "luaNum"
+  ],
+  "lua_assert": [
+   "lua_error"
+  ],
+  "lua_print": [
+   "tostring"
+  ],
   "len": [
    "luaEntries"
   ],
   "lua_len": [
+   "luaNum",
    "seqLen"
   ],
   "tostring": [
@@ -198,7 +337,8 @@
   ],
   "type_of": [],
   "lua_index": [
-   "keyStr"
+   "keyStr",
+   "hostList"
   ],
   "lua_set_index": [
    "lua_put"
@@ -244,54 +384,167 @@
    "seqLen",
    "cssEsc"
   ],
-  "string_len": [],
-  "strlen": [],
-  "string_lower": [],
-  "strtolower": [],
-  "string_upper": [],
-  "strtoupper": [],
-  "string_reverse": [],
-  "string_rep": [],
-  "string_sub": [],
-  "string_find": [],
-  "string_gsub": [],
-  "string_byte": [],
-  "string_char": [],
+  "string_len": [
+   "sArg"
+  ],
+  "strlen": [
+   "sArg"
+  ],
+  "utf8_len": [
+   "sArg"
+  ],
+  "string_lower": [
+   "sArg"
+  ],
+  "strtolower": [
+   "string_lower"
+  ],
+  "string_upper": [
+   "sArg"
+  ],
+  "strtoupper": [
+   "string_upper"
+  ],
+  "string_reverse": [
+   "utf8Bytes",
+   "utf8Text",
+   "isAscii",
+   "sArg"
+  ],
+  "string_rep": [
+   "sArg",
+   "iArg"
+  ],
+  "string_sub": [
+   "utf8Bytes",
+   "utf8Text",
+   "isAscii",
+   "sArg",
+   "iArg"
+  ],
+  "string_find": [
+   "string_find_mv"
+  ],
+  "string_find_mv": [
+   "strFind"
+  ],
+  "string_match": [
+   "string_match_mv"
+  ],
+  "string_match_mv": [
+   "strFind"
+  ],
+  "string_gmatch_all": [
+   "sArg",
+   "patDo",
+   "patCaptures",
+   "patState"
+  ],
+  "string_gsub": [
+   "string_gsub_mv"
+  ],
+  "string_gsub_mv": [
+   "strGsub"
+  ],
+  "string_byte": [
+   "string_byte_mv"
+  ],
+  "string_byte_mv": [
+   "utf8Bytes",
+   "sArg",
+   "iArg"
+  ],
+  "string_char": [
+   "utf8Text",
+   "iArg"
+  ],
   "string_format": [
    "sprintf"
   ],
   "sprintf": [
-   "tostring"
+   "tostring",
+   "arith",
+   "utf8Bytes",
+   "utf8Text",
+   "isAscii",
+   "sArg",
+   "iArg",
+   "fixedStr",
+   "expStr",
+   "gStr"
   ],
-  "trim": [],
-  "ltrim": [],
-  "rtrim": [],
-  "str_contains": [],
-  "str_starts_with": [],
-  "str_ends_with": [],
-  "str_replace": [],
-  "substr": [],
-  "split": [],
+  "trim": [
+   "sArg"
+  ],
+  "ltrim": [
+   "sArg"
+  ],
+  "rtrim": [
+   "sArg"
+  ],
+  "str_contains": [
+   "sArg"
+  ],
+  "str_starts_with": [
+   "sArg"
+  ],
+  "str_ends_with": [
+   "sArg"
+  ],
+  "str_replace": [
+   "sArg"
+  ],
+  "substr": [
+   "utf8Bytes",
+   "utf8Text",
+   "isAscii",
+   "sArg",
+   "iArg"
+  ],
+  "split": [
+   "sArg"
+  ],
   "explode": [
    "split"
   ],
-  "implode": [],
-  "rawurlencode": [],
+  "implode": [
+   "seqValues",
+   "sArg"
+  ],
+  "rawurlencode": [
+   "utf8Bytes",
+   "sArg"
+  ],
   "urlencode": [
    "rawurlencode"
   ],
   "http_build_query": [
-   "urlencode"
+   "urlencode",
+   "luaStr",
+   "luaEntries",
+   "sArg"
   ],
-  "escape_html": [],
+  "escape_html": [
+   "sArg"
+  ],
   "htmlspecialchars": [
    "escape_html"
   ],
-  "nl2br": [],
-  "slugify": [],
-  "humanize": [],
+  "nl2br": [
+   "sArg"
+  ],
+  "slugify": [
+   "string_lower"
+  ],
+  "humanize": [
+   "string_lower",
+   "sArg"
+  ],
   "number_format": [
-   "luaRound"
+   "tonumber",
+   "sArg",
+   "iArg",
+   "fixedStr"
   ],
   "table_concat": [
    "lua_index",
@@ -358,7 +611,9 @@
   "table_reverse": [
    "seqValues"
   ],
-  "table_unique": [],
+  "table_unique": [
+   "seqValues"
+  ],
   "table_sum": [
    "tonumber",
    "luaEntries"
@@ -370,26 +625,48 @@
   "array_keys": [],
   "array_merge": [],
   "array_slice": [],
-  "math_abs": [],
-  "abs": [],
-  "math_floor": [],
-  "floor": [],
-  "math_ceil": [],
-  "ceil": [],
+  "math_abs": [
+   "tonumber"
+  ],
+  "abs": [
+   "tonumber"
+  ],
+  "math_floor": [
+   "tonumber"
+  ],
+  "floor": [
+   "tonumber"
+  ],
+  "math_ceil": [
+   "tonumber"
+  ],
+  "ceil": [
+   "tonumber"
+  ],
   "math_round": [
+   "tonumber",
    "luaRound"
   ],
   "round": [
+   "tonumber",
    "luaRound"
   ],
   "math_min": [],
-  "min": [],
+  "min": [
+   "tonumber",
+   "seqValues"
+  ],
   "math_max": [],
-  "max": [],
+  "max": [
+   "tonumber",
+   "seqValues"
+  ],
   "math_sqrt": [],
   "math_pow": [],
   "math_fmod": [],
-  "math_clamp": [],
+  "math_clamp": [
+   "tonumber"
+  ],
   "math_random": [],
   "os_time": [],
   "time": [],

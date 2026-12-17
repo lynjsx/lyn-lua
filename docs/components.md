@@ -77,6 +77,7 @@ JSX in Lyn Lua feels familiar if you have seen HTML or React, with Lua expressio
 </ul>
 ```
 
+- **`true`, `false` and `nil` render as nothing**: `{done}` writes no text for any of them, on the server and in the browser (a number or a string is written as it is). To show a boolean, say what it means: `{done and "yes" or "no"}`, or `{tostring(done)}` for `true`/`false`.
 - **Boolean attributes**: `disabled={count <= 0}` omits the attribute when `false`/`nil` and sets it when `true`.
 - **Event handlers**: always camelCase (`onClick`, `onInput`, `onChange`, `onSubmit`, `onKeyDown`, `onScroll`, `onDragStart`, `onDragOver`, `onDrop`, `onDragEnd`).
 
@@ -128,11 +129,15 @@ end
 
 ### Local Handlers
 
-You can organize complex event logic using top-level `local function name(...) ... end` declarations (or compact arrow syntax `local inc = () => count = count + 1`). Local handlers are compiled into the component's browser JS and can mutate reactive state and call server RPCs cleanly.
+You can organize complex event logic using top-level `local function name(...) ... end` declarations (or compact arrow syntax `local inc = () => count = count + 1`). Local handlers are compiled into the component's browser JS and can mutate reactive state and call server RPCs cleanly. A `local function` is also kept in the server code, so markup can call it while rendering (`{label(status)}`); an arrow function exists in the browser only.
+
+### One-Line Components
+
+A component may be written on one line (`function Badge(text) return <span class="badge">{text}</span> end`) when its markup is static, as here. A component with state or handlers needs its body on lines of its own, between `function Name(...)` and `end`; with markup on those lines, the compiler stops with `Component X has markup on the same line as ...: put the body on lines of its own` and the line.
 
 ### Important Rule: Top-Level Declarations Only
 
-`state()`, `context()`, `live()`, and `call()` **must** be declared at the top level of a component function — never inside `if`, `for`, or `while` blocks. The compiler raises a `CompileError` if you nest them. Also, reactive variable names cannot collide with a component parameter name.
+`state()`, `context()`, `live()`, and `call()` **must** be declared at the top level of a component function — never inside `if`, `for`, or `while` blocks. The compiler raises a `CompileError` if you nest them. Also, reactive variable names cannot collide with a component parameter name. A declaration may span several lines (an options table, say), in a page or in any other component.
 
 ## Rule 4: Direct Server RPCs (Zero `async`/`await`)
 
@@ -209,8 +214,38 @@ end
 `lyn.runtime.server_registry` enforces:
 - Maximum RPC request body size: `1 MiB` by default (`ServerRegistry.configure({ max_body_bytes = ... })`). RPC bodies are JSON, so the app's `max_json_bytes` (also 1 MiB, see [Body Size Limits](endpoints.md#body-size-limits-413)) must be raised too.
 - Each `-- @rate_limit` server function has its own counter per client address.
-- Batch RPC support up to `100` calls per request.
-- Error masking in production: `RpcError.raise("Not found", 404)` and `ValidationError` messages are sent cleanly to the browser, while unexpected internal Lua errors return a generic `"Internal server error"` unless debug mode is explicitly enabled in non-production.
+- Batch RPC support up to `100` calls per request (the browser runtime uses it for server functions called from markup). The body is `{"batch":[{"fn":"ui.pages.todos.add_todo","args":["Milk"]},{"fn":"...","args":[]}]}`; the answer is `{"ok":true,"results":[...]}` with one entry per call in order: `{"ok":true,"result":...}`, or `{"ok":false,"error":"...","status":422,...}` for a call that failed (the others still run).
+- Error masking in production: `RpcError.raise("Not found", 404)` and `ValidationError` messages are sent cleanly to the browser, while unexpected internal Lua errors return a generic `"Internal Server Error"` unless debug mode is explicitly enabled in non-production. A result that JSON can't hold (a cycle, a function, nesting deeper than 256 levels) is a JSON `500` too.
+- A failed `validate()` answers `422` with `{ "ok": false, "error": "<first message>", "errors": { field = { messages } }, "data": { "errors": ... } }`: the same top-level `errors` as [endpoints](endpoints.md#exact-http-422-validation-error-response-shape), and in `data` for clients that read it there. A `@rate_limit` refusal is a `429` with a `Retry-After` header (seconds) and `data.retryAfter`.
+- Concurrent calls of a first visit: a page view doesn't start a session, so the browser runtime sends a page's first RPC alone and the calls made meanwhile after it, with the session cookie its answer set. They all share one session.
+
+### When a Server Call Fails
+
+A server function called directly from a handler throws when it fails: the rest of the handler doesn't run and the error is reported in the console. To show it on the page, call it through `pcall`; the error is a table `{ message, status, errors, data }`:
+
+```lua
+function rename(name)
+  validate({ name = name }, { name = "required|string|min:2" })
+  return name
+end
+
+function RenameForm()
+  local name = ""
+  local problem = ""
+  return (
+    <div>
+      <input value={name} onInput={function(e) name = e.target.value end} />
+      <button onClick={function()
+        local ok, err = pcall(rename, name)
+        problem = ok and "" or (err.errors and err.errors.name[1] or err.message)
+      end}>Save</button>
+      <p class="error">{problem}</p>
+    </div>
+  )
+end
+```
+
+Or give the function to `call()` (next section) and let its `err` and `status` slots show it.
 
 ## Rule 5: Async Fetches & Upload Progress with `call()`
 
@@ -222,7 +257,7 @@ When you want reactive loading spinners, error messages, automatic request cance
 | --- | --- | --- | --- |
 | 1 | `data` | `nil` | Parsed JSON response or text |
 | 2 | `status` | `"idle"` | `"loading"`, `"success"`, or `"error"` |
-| 3 | `err` | `nil` | Error message string when request fails |
+| 3 | `err` | `nil` | Error message when the request fails: the JSON body's `error` (or `message`), else `HTTP <status>` |
 | 4 | `loading` | `false` | `true` while request is in flight |
 | 5 | `run` | Runner function | Call `run(...)` from handlers to trigger or re-run |
 | 6 | `progress` | `0` | `0` to `100` upload progress (switches to `XMLHttpRequest` automatically when slot 6 is bound!) |
@@ -252,7 +287,28 @@ function FileUploadCard(taskId)
 end
 ```
 
-Supported `call()` options: `method` (default `"GET"`), `headers`, `body`, `credentials`, and `lazy = true` (wait for `run()` instead of running automatically on mount). When a `Blob` or `File` is passed to `upload(file)`, `runtime/call.js` automatically wraps it in `FormData` under the field name `file`!
+Supported `call()` options: `method` (default `"GET"`), `headers`, `body`, `credentials` (`"same-origin"` by default, as `fetch()`'s; `"include"` or `"omit"`), and `lazy` (`true`: wait for `run()`; the default runs `GET` and `HEAD` requests on mount and waits for `run()` for other methods). `run(body)` sends `body` (a table is sent as JSON), `run(url)` a string as the URL, and `run(url, body)` both. When a `Blob` or `File` is passed to `upload(file)`, `runtime/call.js` automatically wraps it in `FormData` under the field name `file`. In a handler, `e.target.files[1]` is the first file of the input.
+
+The target may also be a server function, or a function that returns a value or a promise. `run(...)` then calls it with its arguments, and the slots follow it like a request; such a call is lazy unless `lazy = false`:
+
+```lua
+function check_name(name)
+  validate({ name = name }, { name = "required|string|min:3" })
+  return { ok = true, name = name }
+end
+
+function NameCheck()
+  local name = ""
+  local result, status, err, _, check = call(check_name)
+  return (
+    <div>
+      <input value={name} onInput={function(e) name = e.target.value end} />
+      <button onClick={function() check(name) end}>Check</button>
+      <p>{status}: {err or (result and result.name) or ""}</p>
+    </div>
+  )
+end
+```
 
 ## HTML5 Drag-and-Drop
 
@@ -350,6 +406,7 @@ Always keep this security boundary in mind:
 - **Using `!=` or `&&` or `||` inside `{...}`**: Inside `{...}` you are writing Lua, not JavaScript! Use `~=`, `and`, `or`, and `not`.
 - **Concatenating strings with `+`**: In Lua, `+` is numeric addition and throws on strings. Concatenate strings with `..` (for example `class={"card " .. activeClass}`).
 - **Mutating an array in place (`table.insert(items, x)`) without reassigning**: Prefer `items = table_merge(items, { x })` or `items = table_filter(items, ...)` so the reactive setter fires cleanly.
+- **Recursion without an end**: a component (or function) that calls itself renders as deep as you need (more than 1,000 levels of nested components work). Past LuaJIT's stack limit, the request fails with a `stack overflow` error: a `500` for that request, logged with the `.lynl` line; other requests are not affected.
 - **Putting `state()` inside an `if` branch**: Move all `state()`, `context()`, `live()`, and `call()` declarations to the top level of the component function.
 
 ## Try It Yourself

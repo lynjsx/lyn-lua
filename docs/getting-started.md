@@ -248,13 +248,19 @@ function NotesPage()
   local history = {}
 
   -- Helper computed from reactive state -> automatically updates in the browser!
-  local remaining = 120 - #draft
+  -- utf8_len counts characters, as max:120 does (#draft would count bytes)
+  local remaining = 120 - utf8_len(draft)
 
   local function submitNote()
     if trim(draft) == "" then return end
     -- Looks like a normal synchronous Lua call!
     -- The compiler rewrites this to `await __lyn.callServer(...)` in the browser.
-    local res = save_note(draft)
+    -- pcall catches a failed validate(): res is then { message, status, errors }.
+    local ok, res = pcall(save_note, draft)
+    if not ok then
+      status = res.errors and res.errors.text and res.errors.text[1] or res.message
+      return
+    end
     history = table_merge({ res.saved .. " (" .. res.timestamp .. ")" }, history)
     status = "Saved at " .. res.timestamp
     draft = ""
@@ -292,8 +298,8 @@ Understanding the server/browser boundary is the single most important concept i
 | `function save_note(text)` | Yes (only when called via `POST /_lyn/rpc`) | Never sent to browser |
 | `Page.title("Quick Notes — My App")` | Yes (sets `<title>`) | Only if title depends on reactive state |
 | `local draft = ""` | Yes (initial SSR value) | Yes (reactive island state) |
-| `local remaining = 120 - #draft` | Yes (initial render) | Yes (recomputed when `draft` changes) |
-| `local res = save_note(draft)` | Server executes `save_note` | Browser sends JSON to `POST /_lyn/rpc` |
+| `local remaining = 120 - utf8_len(draft)` | Yes (initial render) | Yes (recomputed when `draft` changes) |
+| `local ok, res = pcall(save_note, draft)` | Server executes `save_note` | Browser sends JSON to `POST /_lyn/rpc` |
 
 ## Step 5: Add a Page with a URL Parameter
 

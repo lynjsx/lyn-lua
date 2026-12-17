@@ -49,6 +49,32 @@ function ProductDetailPage(id)
 end
 ```
 
+### Typed Parameters: Path and Query
+
+A component parameter named in the route (`{id}`) comes from the path; any other parameter comes from the query
+string. `-- @param name type [= default]` converts the text (`int`, `float`, `bool`, `string`):
+
+```lua
+-- /orders/42?page=3&archived=1 -> OrdersPage(42, 3, true)
+-- @route('/orders/{customer}')
+-- @param customer int
+-- @param page int = 1
+-- @param archived bool = false
+function OrdersPage(customer, page, archived)
+  return <main>{customer} {page} {archived and "archived" or "current"}</main>
+end
+```
+
+| Value | Path parameter | Query parameter |
+| --- | --- | --- |
+| Fits the type (`42`, `-7`, `1e3` for `int`) | Used | Used |
+| Doesn't fit (`abc`, `1.5` or `1e400` for `int`; `maybe` for `bool`) | `404` (renders `NotFound.lynl`): there is no such page | Ignored: the default (or `nil`) |
+| Missing or empty (`?page=`) | (no match) | The default, or `nil` |
+
+`int` takes whole numbers up to ±2^53; `bool` takes `1`/`0`, `true`/`false`, `yes`/`no`, `on`/`off`. `{name*}`
+matches the rest of the path, slashes included (`-- @route('/docs/{slug*}')` gets `guides/install` from
+`/docs/guides/install`).
+
 You can also attach multiple `-- @route(...)` annotations above the same component if two URLs should render the same page, or add `-- @auth` and `-- @permission(...)` to protect the page:
 
 ```lua

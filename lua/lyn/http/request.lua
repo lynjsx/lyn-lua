@@ -102,6 +102,10 @@ function M.new(opts)
     for k, v in pairs(pf) do form_fields[k] = v end
   end
 
+  -- Objects in JSON even when empty ({} rather than [])
+  if getmetatable(query) == nil then json.object(query) end
+  if getmetatable(form_fields) == nil then json.object(form_fields) end
+
   return setmetatable({
     is_lyn_request = true,
     method = method,
@@ -143,17 +147,32 @@ function M:bearer_token()
   return tok and str.trim(tok) or nil
 end
 
+-- The body as JSON: a table, or nil when there is no body, it isn't a JSON object or array, or it is invalid.
+-- For a JSON request (Content-Type: application/json, or +json) an invalid body never reaches a handler: App
+-- answers 400 (see json_error).
 function M:json()
   if not self._json_parsed then
     self._json_parsed = true
     if self.body ~= "" then
       local val, err = json.decode(self.body)
-      if not err and type(val) == "table" then
+      if err then
+        self._json_err = tostring(err):gsub("^JSON decode error at byte (%d+): ", "at byte %1: "):gsub("^JSON decode error: ", "")
+      elseif type(val) == "table" then
         self._json_val = val
       end
     end
   end
   return self._json_val
+end
+
+-- Why the body of a JSON request isn't valid JSON (nil when it is, or the request isn't JSON)
+function M:json_error()
+  local ct = (self:header("content-type") or ""):lower()
+  if not (ct:find("application/json", 1, true) or ct:find("+json", 1, true)) or (self.body or "") == "" then
+    return nil
+  end
+  self:json()
+  return self._json_err
 end
 
 function M:input(key, default)

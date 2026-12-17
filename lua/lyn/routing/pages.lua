@@ -16,19 +16,33 @@ local fs = require("lyn.util.fs")
 
 local M = {}
 
+-- A page's typed @param (from its path, or else from the query string). Returns the value, or nil and false when
+-- the text doesn't fit the type: int takes whole numbers only, float any finite decimal, bool 1/0, true/false,
+-- yes/no, on/off. An empty query value counts as absent.
 local function coerce_param(val, pinfo)
-  if val == nil then return pinfo.has_default and pinfo.default or nil end
+  local function absent()
+    if pinfo.has_default then return pinfo.default, true end
+    return nil, true
+  end
+  if val == nil or val == "" then return absent() end
   local t = (pinfo.type or "string"):lower()
   if t == "int" or t == "integer" then
-    local n = str.decimal(val)
-    return n and math.floor(n) or 0
+    local n = str.integer(val)
+    if not n then return nil, false end
+    return n, true
   elseif t == "float" or t == "number" then
-    return str.decimal(val) or 0
+    local n = str.decimal(val)
+    if not n then return nil, false end
+    return n, true
   elseif t == "bool" or t == "boolean" then
     local low = tostring(val):lower()
-    return low == "1" or low == "true" or low == "yes" or low == "on"
+    if low == "1" or low == "true" or low == "yes" or low == "on" then return true, true end
+    if low == "0" or low == "false" or low == "no" or low == "off" then return false, true end
+    return nil, false
+  elseif t == "string" then
+    if type(val) ~= "string" then return nil, false end -- tags[]=a&tags[]=b for a string
   end
-  return val
+  return val, true
 end
 
 -- Render a matched page route (or NotFound fallback) into an HTTP Response
@@ -43,11 +57,19 @@ function M.render(project, route, route_params, req, opts)
     ComponentRegistry.reset_used()
 
     -- Bind path + query params to component props
+    -- A path value that doesn't fit its type is a 404 (no such page); a query value that doesn't is ignored, so the
+    -- default applies (DC-25)
     local props = {}
     for _, p in ipairs(route.params or {}) do
       local raw = route_params[p.name]
+      local from_path = raw ~= nil
       if raw == nil then raw = req.query[p.name] end
-      props[p.name] = coerce_param(raw, p)
+      local v, fits = coerce_param(raw, p)
+      if not fits then
+        if from_path then return M.render_not_found(project, req, opts) end
+        v = coerce_param(nil, p)
+      end
+      props[p.name] = v
     end
     for k, v in pairs(route_params or {}) do
       if props[k] == nil then props[k] = v end
