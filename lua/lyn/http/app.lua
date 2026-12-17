@@ -55,8 +55,10 @@ end
 --   redirect_hosts  = { "pay.example.com" }   (else LYN_REDIRECT_HOSTS) hosts Response.redirect may send users to
 --   allowed_origins = { "https://app.example" } (else LYN_ALLOWED_ORIGINS) cross-origin callers allowed on endpoints
 --   max_body_bytes / max_json_bytes           (else LYN_MAX_BODY_BYTES / LYN_MAX_JSON_BYTES; 10 MiB / 1 MiB)
+-- The project's .env is loaded first (real environment variables win), so every setting below can live there.
 function M.new(project, opts)
   opts = opts or {}
+  if type(project.load_env) == "function" then project:load_env() end
   -- H-03: production refuses to boot without an APP_KEY of at least 32 bytes.
   Signing.require_app_key()
   local proxies = opts.trusted_proxies or csv_list(Env.get("LYN_TRUSTED_PROXIES"))
@@ -72,6 +74,8 @@ function M.new(project, opts)
   local RateLimiter = require("lyn.auth.rate_limiter")
   RateLimiter.use_default_directory(fs.join(project:cache_path(), "ratelimit"))
   project:boot()
+  -- bootstrap.lua may have set LYN_ENV/APP_ENV itself (Env.load of another file, Env.set): check the key again.
+  Signing.require_app_key()
   return setmetatable({
     project = project,
     rpc_path = opts.rpc_path or "/_lyn/rpc",
