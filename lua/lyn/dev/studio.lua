@@ -3,6 +3,7 @@
 local StudioHtml = require("lyn.dev.studio_html")
 local Response = require("lyn.http.response")
 local Attributes = require("lyn.http.attributes")
+local Security = require("lyn.http.security")
 local ServerRegistry = require("lyn.runtime.server_registry")
 local Db = require("lyn.db.db")
 local Schema = require("lyn.db.schema")
@@ -62,11 +63,6 @@ local function normalize_host(host, origin)
   if host:match(":%d+$") then return host end
   local scheme = tostring(origin or ""):match("^([A-Za-z]+)://")
   return host .. ":" .. ((scheme and scheme:lower() == "https") and "443" or "80")
-end
-
-local function is_loopback(ip)
-  local low = str.trim(ip or ""):lower()
-  return low == "127.0.0.1" or low == "::1" or low == "localhost" or low == "::ffff:127.0.0.1"
 end
 
 function M.new(project, profiler, opts)
@@ -148,6 +144,9 @@ function M:_require_studio_call(req, fn)
       return Response.json({ error = "Cross-site requests to Lyn Studio are not allowed" }, 403)
     end
   end
+  if req:header("origin") == "null" then
+    return Response.json({ error = "Null Origin is not allowed" }, 403)
+  end
   local cerr = self:_cross_origin_error(req)
   if cerr then return cerr end
   return fn()
@@ -177,7 +176,7 @@ function M:refuse_peer(req)
     if self.guard(req) == true then return nil end
     return Response.json({ error = "Forbidden" }, 403)
   end
-  if not is_loopback(req.raw_peer or req.ip) then
+  if not Security.is_local_request(req) then
     return Response.json({ error = "Lyn dev tools only answer requests from this machine" }, 403)
   end
   return nil
@@ -190,7 +189,7 @@ function M:handle(req)
     if self.guard(req) ~= true then
       return Response.json({ error = "Forbidden" }, 403)
     end
-  elseif not is_loopback(req.raw_peer or req.ip) then
+  elseif not Security.is_local_request(req) then
     return Response.json({ error = "Lyn Studio is restricted to localhost unless an explicit guard is configured" }, 403)
   end
 
@@ -388,7 +387,7 @@ end
 
 function M:_api_impersonation()
   return Response.json({
-    currentUser = Auth.user(),
+    currentUser = Auth.public_row(Auth.user()),
     isImpersonating = Auth.is_impersonating(),
     impersonatorId = Auth.impersonator_id(),
     accounts = json.array(Auth.impersonatable_accounts(50)),
@@ -407,13 +406,13 @@ function M:_api_impersonate_start(req)
     return Response.json({ ok = false, error = "Specify user id or email" }, 400)
   end
   local u = Auth.impersonate(tonumber(id) or id)
-  return Response.json({ ok = true, currentUser = u, isImpersonating = Auth.is_impersonating() })
+  return Response.json({ ok = true, currentUser = Auth.public_row(u), isImpersonating = Auth.is_impersonating() })
 end
 
 function M:_api_impersonate_stop()
   local was = Auth.stop_impersonating()
   if not was then Auth.logout() end
-  return Response.json({ ok = true, currentUser = Auth.user(), isImpersonating = false })
+  return Response.json({ ok = true, currentUser = Auth.public_row(Auth.user()), isImpersonating = false })
 end
 
 function M:_api_db_tables()
@@ -440,8 +439,8 @@ function M:_api_db_rows(req)
   if tbl == "" or not Schema.has_table(tbl) then
     return Response.json({ error = "Unknown table: " .. tbl }, 404)
   end
-  local limit = math.max(1, math.min(200, tonumber(req.query.limit) or 50))
-  local offset = math.max(0, tonumber(req.query.offset) or 0)
+  local limit = math.max(1, math.min(200, math.floor(str.decimal(req.query.limit) or 50)))
+  local offset = math.max(0, math.min(1e15, math.floor(str.decimal(req.query.offset) or 0)))
   local cnt = Db.select_one("SELECT COUNT(*) AS c FROM " .. Db.quote_identifier(tbl))
   local items = Db.select("SELECT * FROM " .. Db.quote_identifier(tbl) .. " LIMIT ? OFFSET ?", { limit, offset })
   return Response.json({

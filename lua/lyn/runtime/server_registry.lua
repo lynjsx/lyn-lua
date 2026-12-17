@@ -47,8 +47,8 @@ function M.report(err, where)
   end
   if M.quiet_reports then return end
   pcall(function()
-    io.stderr:write(string.format("[lyn] %s error in %s: %s\n", os.date("!%Y-%m-%dT%H:%M:%SZ"), tostring(where or "?"),
-      tostring(err)))
+    io.stderr:write(string.format("[lyn] %s error in %s: %s\n", os.date("!%Y-%m-%dT%H:%M:%SZ"),
+      str.log_safe(where or "?", 500), str.log_safe(err, 8000)))
   end)
 end
 
@@ -112,14 +112,14 @@ end
 local function coerce_rpc(v, p)
   local t = tostring(p.type or "mixed"):lower()
   if t == "int" or t == "integer" then
-    local n = tonumber(v)
-    if not n or n ~= math.floor(n) or n ~= n or n == math.huge or n == -math.huge then
+    local n = str.decimal(v)
+    if not n or n ~= math.floor(n) then
       RpcError.raise("Argument '" .. p.name .. "' must be an integer", 422)
     end
     return n
   elseif t == "float" or t == "number" then
-    local n = tonumber(v)
-    if not n or n ~= n or n == math.huge or n == -math.huge then
+    local n = str.decimal(v)
+    if not n then
       RpcError.raise("Argument '" .. p.name .. "' must be a number", 422)
     end
     return n
@@ -215,12 +215,19 @@ function M.invoke(fqn, raw_args, req)
 
   -- Check remote microservice mesh routing first
   local target_svc = Mesh.resolve_service_for(fqn, sym)
-  if target_svc and target_svc ~= Mesh.self_name() then
-    return Mesh.call(target_svc, fqn, raw_args)
+  local is_remote = target_svc ~= nil and target_svc ~= Mesh.self_name()
+
+  -- A function this node knows must be an RPC also when another service runs it.
+  if (sym and not (sym.is_rpc or exposed_rpcs[sym.fqn])) or (not sym and not is_remote) then
+    RpcError.raise("Unknown server function '" .. tostring(fqn):sub(1, 200) .. "'", 404)
   end
 
-  if not sym or not (sym.is_rpc or exposed_rpcs[sym.fqn]) then
-    RpcError.raise("Unknown server function '" .. tostring(fqn) .. "'", 404)
+  if is_remote then
+    -- The guard decides here too: the call leaves with this node's service token.
+    if type(config.guard) == "function" and config.guard(sym and sym.fqn or fqn, raw_args, req) ~= true then
+      RpcError.raise("Forbidden", 403)
+    end
+    return Mesh.call(target_svc, fqn, raw_args)
   end
 
   -- Isolated split node refuses functions belonging to other services
@@ -303,7 +310,12 @@ function M.handle(req)
     end
   end
 
-  local hop = tonumber(req:header("x-lyn-hop")) or 0
+  -- A whole number, or the request is refused: "nan" and "-1e9" would get past the limit and keep it off for good.
+  local hop_raw = str.trim(req:header("x-lyn-hop") or "0")
+  local hop = #hop_raw <= 4 and hop_raw:match("^%d+$") and tonumber(hop_raw) or nil
+  if not hop then
+    return Response.json({ ok = false, error = "Invalid X-Lyn-Hop header" }, 400)
+  end
   if hop > Mesh.MAX_HOPS then
     return Response.json({ ok = false, error = "Max microservice hop depth exceeded" }, 508)
   end
