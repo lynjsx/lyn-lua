@@ -5,10 +5,39 @@ local str = require("lyn.util.str")
 
 local M = {}
 
+-- Annotation arguments are data (strings, numbers, booleans, tables). The file may be someone else's (the component
+-- explorer compiles previews, editors open any folder), and an expression such as ("x"):rep(1e9) or an endless loop
+-- in a function would hang the compiler, so anything that can call, loop or hide code is refused before loading.
+local function is_plain_data(code)
+  local i, n = 1, #code
+  while i <= n do
+    local c = code:sub(i, i)
+    if c == '"' or c == "'" then
+      i = i + 1
+      while true do
+        local q = code:find("[\\" .. c .. "]", i)
+        if not q then return false end
+        if code:sub(q, q) == c then i = q + 1; break end
+        i = q + 2
+      end
+    elseif c == "(" or c == ":" or c == ";" or (c == "-" and code:sub(i, i + 1) == "--") or code:find("^%[=*%[", i) then
+      return false
+    elseif c == "^" or (c == "." and code:sub(i, i + 1) == "..") then
+      return false
+    else
+      i = i + 1
+    end
+  end
+  return true
+end
+
 local function eval_annotation_args(raw_args, src, offset, path)
   local trimmed = str.trim(raw_args or "")
   if trimmed == "" then return {} end
-  local chunk, err = loadstring("return {" .. trimmed .. "}")
+  if not is_plain_data(trimmed) then
+    CompileError.raise("Annotation arguments must be plain values (strings, numbers, booleans, tables)", src, offset, path)
+  end
+  local chunk, err = load("return {" .. trimmed .. "}", "annotation", "t")
   if not chunk then
     CompileError.raise("Invalid annotation arguments: " .. tostring(err), src, offset, path)
   end
@@ -142,7 +171,7 @@ local function parse_annotations_above(lines, func_line, src, path)
           local has_def = false
           if pdef then
             has_def = true
-            local c = loadstring("return " .. pdef)
+            local c = is_plain_data(pdef) and load("return " .. pdef, "default", "t") or nil
             if c then
               setfenv(c, {})
               local ok, v = pcall(c)

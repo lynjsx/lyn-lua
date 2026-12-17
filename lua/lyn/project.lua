@@ -185,7 +185,7 @@ function M:boot()
     end
   end
   if self.bootstrap_file and fs.is_file(self.bootstrap_file) then
-    local chunk, err = loadfile(self.bootstrap_file)
+    local chunk, err = loadfile(self.bootstrap_file, "t")
     if not chunk then error("Bootstrap syntax error (" .. self.bootstrap_file .. "): " .. tostring(err)) end
     local ret = chunk(self)
     if type(ret) == "function" then ret(self) end
@@ -413,7 +413,7 @@ end
 
 function M:load_compiled(comp)
   if not comp or not comp.cache_path then return end
-  local chunk, err = loadfile(comp.cache_path)
+  local chunk, err = loadfile(comp.cache_path, "t") -- text only: bytecode can crash the VM
   if not chunk then
     error("Compiled Lua load error in " .. comp.path .. ": " .. tostring(err))
   end
@@ -507,7 +507,7 @@ function M:check()
   for _, abs in ipairs(self._files) do
     local c = self._compiled[abs]
     if c and c.lua_code then
-      local fn, err = loadstring(c.lua_code, c.path)
+      local fn, err = load(c.lua_code, c.path, "t")
       if not fn then
         problems[#problems + 1] = CompileError.new("Generated Lua error: " .. tostring(err), c.path, 1, 1)
       end
