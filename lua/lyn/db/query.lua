@@ -79,7 +79,22 @@ local function norm_boolean(b)
   return up
 end
 
-function M:where(col_or_fn, op_or_val, val, boolean)
+-- LIMIT / OFFSET from user input: a whole number >= 0 written without an exponent; anything else is 0.
+local MAX_COUNT = 9007199254740991
+local function to_count(n)
+  n = str.decimal(n)
+  if not n or n <= 0 then return 0 end
+  return math.min(math.floor(n), MAX_COUNT)
+end
+
+-- where(column, value): always an equality test, even when the value is "=" or "!=" (it may be user input).
+-- where(column, operator, value[, boolean]): the operator is only read when a third argument is passed.
+-- where(function(q) ... end): a nested group.
+function M:where(...)
+  return self:_where(select("#", ...), ...)
+end
+
+function M:_where(argc, col_or_fn, op_or_val, val, boolean)
   local q = clone_query(self)
   boolean = norm_boolean(boolean)
   if boolean == "OR" then q.has_or = true end
@@ -94,7 +109,7 @@ function M:where(col_or_fn, op_or_val, val, boolean)
   end
 
   local op, value
-  if val == nil and not ALLOWED_OPS[tostring(op_or_val or ""):upper()] then
+  if argc <= 2 or (val == nil and not ALLOWED_OPS[tostring(op_or_val or ""):upper()]) then
     op = "="
     value = op_or_val
   else
@@ -121,13 +136,14 @@ function M:where(col_or_fn, op_or_val, val, boolean)
     boolean = boolean,
     column = col_or_fn,
     operator = op,
-    value = value,
+    value = value == nil and require("lyn.util.json").null or value, -- a nil binding would shift the ones after it
   }
   return q
 end
 
-function M:or_where(col_or_fn, op_or_val, val)
-  return self:where(col_or_fn, op_or_val, val, "OR")
+function M:or_where(...)
+  local col_or_fn, op_or_val, val = ...
+  return self:_where(select("#", ...), col_or_fn, op_or_val, val, "OR")
 end
 
 function M:where_in(column, values, boolean, is_not)
@@ -200,13 +216,13 @@ end
 
 function M:limit(n)
   local q = clone_query(self)
-  q.lim = math.max(0, math.floor(tonumber(n) or 0))
+  q.lim = to_count(n)
   return q
 end
 
 function M:offset(n)
   local q = clone_query(self)
-  q.off = math.max(0, math.floor(tonumber(n) or 0))
+  q.off = to_count(n)
   return q
 end
 
@@ -284,11 +300,11 @@ function M:to_sql()
   end
 
   if self.lim ~= nil then
-    sql = sql .. " LIMIT " .. tostring(self.lim)
+    sql = sql .. " LIMIT " .. string.format("%.0f", self.lim)
   end
   if self.off ~= nil then
     if self.lim == nil then sql = sql .. " LIMIT -1" end
-    sql = sql .. " OFFSET " .. tostring(self.off)
+    sql = sql .. " OFFSET " .. string.format("%.0f", self.off)
   end
 
   local drv = Db.has_connection(self.conn_name) and Db.driver(self.conn_name) or "sqlite"
@@ -376,8 +392,8 @@ function M:exists()
 end
 
 function M:paginate(per_page, page)
-  per_page = math.max(1, math.min(1000, math.floor(tonumber(per_page) or 15)))
-  page = math.max(1, math.floor(tonumber(page) or 1))
+  per_page = math.max(1, math.min(1000, math.floor(str.decimal(per_page) or 15)))
+  page = math.max(1, math.min(1e12, math.floor(str.decimal(page) or 1)))
   local total = self:count()
   local last_page = math.max(1, math.ceil(total / per_page))
   local items = self:limit(per_page):offset((page - 1) * per_page):get()
