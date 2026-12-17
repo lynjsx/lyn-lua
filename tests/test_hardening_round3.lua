@@ -165,3 +165,32 @@ return function(project) Env.load(project.root .. "/.env") end
   end)
 end)
 
+-- ---------------------------------------------------------------------------------------------------------------
+-- @auth(redirect=) must be a local path; a bad trusted proxy list changes nothing
+-- ---------------------------------------------------------------------------------------------------------------
+
+T.test("R3 @auth(redirect=) to another site is a compile error that lynlua check reports", function()
+  local fn = "function Secret()\n  return (<div>x</div>)\nend\n"
+  local route = "-- @route('/secret')\n"
+  for _, target in ipairs({ "https://sso.example.com/login", "//evil.example", "/\\\\evil.example" }) do
+    local ok, err = pcall(FileCompiler.compile, route .. "-- @auth(redirect='" .. target .. "')\n" .. fn, "a.lynl")
+    T.ok(not ok, target .. " compiled")
+    T.contains(err, "redirect must be a path on this site")
+  end
+  T.ok(FileCompiler.compile(route .. "-- @auth(redirect='/login?next=1')\n" .. fn, "a.lynl"))
+  T.ok(FileCompiler.compile(route .. "-- @auth('admin', '/signin')\n" .. fn, "a.lynl"))
+  local project = make_project({ ["ui/pages/secret.lynl"] = route .. "-- @auth('admin', 'https://sso.example.com')\n" .. fn })
+  local problems = project:check()
+  T.eq(#problems, 1)
+  T.contains(tostring(problems[1]), "redirect must be a path on this site")
+end)
+
+T.test("R3 a bad trusted proxy entry leaves the list in force as it was", function()
+  clean_env(function()
+    Security.trust_proxies({ "10.0.0.0/8" })
+    T.ok(not pcall(Security.trust_proxies, { "192.0.2.1", "not-an-ip" }))
+    T.ok(Security.is_trusted_proxy("10.1.2.3"), "the old list is still there")
+    T.ok(not Security.is_trusted_proxy("192.0.2.1"), "half of the new one isn't")
+  end)
+end)
+

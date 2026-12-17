@@ -255,14 +255,16 @@ end
 
 local trusted = {}
 
--- Trusted reverse proxies: IPs or CIDR ranges ("10.0.0.0/8", "::1"). Invalid entries raise an error.
+-- Trusted reverse proxies: IPs or CIDR ranges ("10.0.0.0/8", "::1"). Invalid entries raise an error, and then the
+-- list in force stays as it was: every entry is checked before the new list replaces it.
 function M.trust_proxies(list)
-  trusted = {}
+  local next_list = {}
   for _, spec in ipairs(list or {}) do
     local c = M.parse_cidr(spec)
     if not c then error("Invalid trusted proxy (expected an IP or CIDR): " .. tostring(spec)) end
-    trusted[#trusted + 1] = c
+    next_list[#next_list + 1] = c
   end
+  trusted = next_list
 end
 
 function M.trusted_proxy_list()
