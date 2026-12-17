@@ -50,9 +50,9 @@ function M.parse_cookies(cookie_hdr)
   local out = {}
   if type(cookie_hdr) ~= "string" or cookie_hdr == "" then return out end
   for pair in cookie_hdr:gmatch("[^;]+") do
-    local k, v = pair:match("^%s*([^=%s]+)%s*=%s*(.-)%s*$")
+    local k, v = pair:match("^%s*([^=%s]+)%s*=(.*)$")
     if k then
-      out[k] = str.url_decode(v)
+      out[k] = str.url_decode(str.trim(v)) -- trim() is linear; "(.-)%s*$" was quadratic in spaces
     end
   end
   return out
@@ -90,7 +90,8 @@ function M.new(opts)
       for k, v in pairs(pf) do form_fields[k] = v end
       for k, v in pairs(pfiles) do files[k] = v end
     else
-      body_error = tostring(pf)
+      -- Only our own messages: a Lua error text carries a file path
+      body_error = (type(pf) == "string" and pf:match("^Too many multipart parts.*$")) or "Malformed multipart body"
     end
   elseif ct:find("application/x-www-form-urlencoded", 1, true) and body ~= "" then
     local pf = str.parse_query(body)
