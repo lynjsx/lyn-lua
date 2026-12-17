@@ -192,7 +192,8 @@ A visitor who isn't an admin gets no `rows`. The same goes for:
 - values assigned in branches (`if is_admin then label = secret end`), also after a return in the same branch;
 - the part of a condition that reads no state, in either order (`if open and is_admin then`), negated or not;
 - a local that holds such a condition, also one set in steps
-  (`local show = open; if not is_admin then show = false end; if show then ...`);
+  (`local show = open; if not is_admin then show = false end; if show then ...`), or compared with `true`, `false` or
+  `nil` (`if show ~= false then`);
 - `and`/`or` in markup and in values (`{is_admin and secret or "hidden"}`, `"Cost: " .. (is_admin and cost or "?")`).
 
 Such a condition can use anything Lua can, as it never runs in the browser. The server decides it once, when it
@@ -205,7 +206,9 @@ It doesn't cover these:
 - A function the browser runs (an event handler, a `local function`, the function given to `table_map`) gets every value
   it reads, whatever conditions are inside it. So `if can_see(open) then`, with a local function, is one condition that
   reads state, and `onClick={function() if is_admin then out = secret end end}` sends `secret` with the button. Put
-  `if is_admin then` around the markup. A comparison (`show == true`) is one condition too.
+  `if is_admin then` around the markup.
+- A comparison with anything but `true`, `false` or `nil` is one condition (`if level == 2 then`, where `level` holds both
+  state and what the server knows).
 - A table is sent whole when browser code reads a part of it. Leave out columns that not everyone may see.
 - The server doesn't relate two conditions on state: in `if open then ... end if open then ... end` it doesn't know
   that both hold at the same time.

@@ -191,14 +191,14 @@ function M:leaf(id)
 end
 
 -- Whether a condition is true or false whatever the state is: true, false, or nil (it depends on it).
--- { n = id }: an expression the server decides; { k = answer }: a constant; { d = need }: one that reads state;
+-- { n = id }: an expression the server decides, sent as $b<id> (its value, where one is needed, is $<id>); { k = answer }: a constant; { d = need }: one that reads state;
 -- { ["and"] = list }, { ["or"] = list }, { ["not"] = condition }; { q = { c, a, b }, ra, rb }: a if c, else b
 -- (ra, rb: whether the branch that sets it got to its end, when it can return before that). One with an id
 -- sends its answer, when there is one, as $c<id>. What the browser reads to decide it goes to out, for a part of it
 -- that is already decided only the server's answers.
 function M:decide(cond, out)
   if cond.n then
-    out["$" .. cond.n] = true
+    out["$b" .. cond.n] = true
     return self:leaf(cond.n) and true or false
   elseif cond.k ~= nil then
     return cond.k
@@ -241,7 +241,7 @@ function M:decide(cond, out)
     return result
   end
   for k, v in pairs(inner) do
-    if result == nil or (type(k) == "string" and k:find("^%$c?%d")) then out[k] = v end
+    if result == nil or (type(k) == "string" and k:find("^%$[bc]%d")) then out[k] = v end
   end
   return result
 end
@@ -305,8 +305,8 @@ function M:props_for(used, html)
       v = true
     elseif name:find("^%$c%d+$") then
       v = how == "yes"
-    elseif name:find("^%$%d+$") then
-      v = self:leaf(tonumber(name:sub(2))) and true or false -- a condition: only its answer
+    elseif name:find("^%$b%d+$") then
+      v = self:leaf(tonumber(name:sub(3))) and true or false -- a condition: only its answer
     else
       v = self.kept[name]
     end

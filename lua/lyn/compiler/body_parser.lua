@@ -2,7 +2,7 @@
 -- The analyzer follows a component's body with it: which statements there are, what each expression reads and
 -- writes, and where conditions split at `and`/`or`. Offsets are bytes of the parsed text (1-based, inclusive).
 --
--- Expressions: { op = "leaf"|"and"|"or"|"not", s, e, a, b, sink, lit, name, tbl, fn, call, path, args, jsx }
+-- Expressions: { op = "leaf"|"and"|"or"|"not", s, e, a, b, sink, lit, name, tbl, fn, call, path, args, jsx, bool, cmp, solid }
 --   sink = { reads = { { name, s, closure, call } }, writes = { { name, s, kind } }, jsx = { { id, s, locals } },
 --            groups = { node } (the and/or/not in it, outside functions),
 --   page_path = { offsets of Page.path() calls } }: what the whole expression does. Names local to a function inside it are left out.
@@ -333,23 +333,49 @@ function P:unary()
     self:next()
     local a = self:unary()
     local n = leaf(t.s, a.e)
-    n.lit = t.v == "-" and a.lit or nil
+    n.lit, n.solid = t.v == "-" and a.lit or nil, true
     return n
   end
   return self:postfix()
 end
 
-local BINARY = {}
-for w in ([[+ - * / // % ^ .. == ~= != < > <= >=]]):gmatch("%S+") do BINARY[w] = true end
+local BINARY, COMPARE = {}, {}
+for w in ([[+ - * / // % ^ ..]]):gmatch("%S+") do BINARY[w] = true end
+for w in ([[== ~= != < > <= >=]]):gmatch("%S+") do COMPARE[w] = true end
+local PLAIN = { ["true"] = true, ["false"] = true, ["nil"] = true }
 
-function P:operand()
+function P:arithmetic()
   local n = self:unary()
-  while true do
-    local t = self:peek()
-    if t.t ~= "op" or not BINARY[t.v] then return n end
+  while self:peek().t == "op" and BINARY[self:peek().v] do
     self:next()
     n = leaf(n.s, self:unary().e)
+    n.solid = true -- (a string or a number: never nil or false)
   end
+  return n
+end
+
+-- A comparison is a leaf too. bool: it is true or false, nothing else; cmp = { x, lit, neg }: x == lit (neg: ~=),
+-- where lit is "true", "false" or "nil".
+function P:operand()
+  local n = self:arithmetic()
+  while self:peek().t == "op" and COMPARE[self:peek().v] do
+    local op = self:next().v
+    local a, b = n, self:arithmetic()
+    n = leaf(a.s, b.e)
+    n.bool = true
+    if op == "==" or op == "~=" or op == "!=" then
+      local function plain(x)
+        local code = x.lit and self.src:sub(x.s, x.e):gsub("[()%s]", "")
+        return PLAIN[code] and code
+      end
+      if plain(b) then
+        n.cmp = { x = a, lit = plain(b), neg = op ~= "==" }
+      elseif plain(a) then
+        n.cmp = { x = b, lit = plain(a), neg = op ~= "==" }
+      end
+    end
+  end
+  return n
 end
 
 function P:logic(word, op, sub)

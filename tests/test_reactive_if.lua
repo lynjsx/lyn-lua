@@ -131,6 +131,25 @@ function TitlePage()
   return <button id="inc" onClick={function() n = n == 3 and 0 or n + 1 end}>inc</button>
 end
 
+-- (word and zero are read as a value and as a condition; "" and 0 are true in Lua)
+-- @route('GET', '/both-ways')
+function BothWays(q)
+  local word = q or ""
+  local n = state(0)
+  local zero, text = 0, "none"
+  if n == 1 then
+    text = word .. "!"
+    zero = #word
+  end
+  local a, b = "no", "no"
+  if text then a = text end
+  if zero then b = "n" .. zero end
+  if n == 2 then text = word .. "" end
+  local c = text and "yes" or "no"
+  Page.title(text and "[" .. text .. "]" or "nothing")
+  return <main><p id="out">{a} {b} {c}</p><button id="inc" onClick={function() n = n + 1 end}>inc</button></main>
+end
+
 -- @route('GET', '/title-return')
 function TitleReturn()
   local n = state(0)
@@ -304,6 +323,8 @@ local HELD = {
   { "insidecall", "", "", [[<p id="out" title={string.len(is_admin and secret or "x") .. tostring(open)}>{string.format("%s", is_admin and open and secret or "closed")}</p>]] },
   { "insidetable", "local t = { open = open, v = is_admin and secret or 'closed' }", "", [[<p id="out">{t.open and t.v or "closed"}</p>]] },
   { "insideloop", "local v = '' for i = 1, open and 1 or 0 do v = v .. (is_admin and secret or 'closed') end", "", [[<p id="out">{v == "" and "closed" or v}</p>]] },
+  { "solid", "local v = not is_admin and 'clos' .. (open and 'ed' or 'ed') or open and secret or 'closed'", "", V },
+  { "solidmarkup", "", "", [[<p id="out">{not is_admin and <i>{open and "closed" or "closed"}</i> or open and secret or "closed"}</p>]] },
   { "insidecond", "", "if open and (is_admin and secret or 'x') .. '!' == 'TOP-SECRET!' then " .. OUT .. " end" },
   -- (a value set after a return in the same branch)
   { "past", "local v = 'closed' if open then if not is_admin then return <main>" .. CLOSED .. "</main> end v = secret end", "", V },
@@ -312,6 +333,23 @@ local HELD = {
   { "pastelseif", "local v = secret if not open then v = 'closed' elseif not is_admin then return <main>" .. CLOSED .. "</main> end", "", V },
   { "pastflag", "local show = false if open then if not is_admin then return <main>" .. CLOSED .. "</main> end show = true end", "if show then " .. OUT .. " end" },
 }
+-- (a flag compared with true, false or nil: FLAG is never false for an admin only, HIDE the opposite, MAYBE is nil)
+local FLAG = "local show = open if not is_admin then show = false end "
+local HIDE = "local hide = not open if not is_admin then hide = true end "
+local MAYBE = "local show = nil if is_admin and open then show = true end "
+for i, f in ipairs({
+  { FLAG, "show == true" }, { FLAG, "true == show" }, { FLAG, "show ~= false" }, { FLAG, "false ~= show" },
+  { FLAG, "not (show == false)" }, { FLAG, "not (show ~= true)" }, { FLAG, "(show) == (true)" }, { FLAG, "(show == true) == true" },
+  { HIDE, "hide == false" }, { HIDE, "hide ~= true" }, { HIDE, "not (hide == true)" }, { HIDE, "(not hide) == true" },
+  { HIDE, "not hide ~= false" }, { MAYBE, "show ~= nil" }, { MAYBE, "not (nil == show)" }, { MAYBE, "show == true" },
+  { "", "(is_admin and open) == true" }, { "", "(not is_admin or not open) == false" }, { "", "(open == true and is_admin) ~= false" },
+  { "local show = open == true and is_admin == true ", "show == true" }, { FLAG .. "local also = show ~= false ", "also" },
+  { "local on = open and 'yes' or nil local show = on if not is_admin then show = nil end ", "show ~= nil" },
+}) do
+  HELD[#HELD + 1] = { "cmp" .. i, f[1] .. "local v = 'closed' if " .. f[2] .. " then v = secret end", "", V }
+  HELD[#HELD + 1] = { "cmpret" .. i, f[1], "if " .. f[2] .. " then " .. OUT .. " end" }
+  HELD[#HELD + 1] = { "cmpval" .. i, f[1], "", '<p id="out">{(' .. f[2] .. ') and secret or "closed"}</p>' }
+end
 local held = { 'function load_held() return "TOP" .. "-SECRET" end' }
 for _, h in ipairs(HELD) do
   held[#held + 1] = "-- @route('GET', '/h/" .. h[1] .. "')\nfunction H" .. h[1] .. [[(admin)
@@ -503,6 +541,16 @@ T.test("if: the examples in the docs work", function()
   ]])
 end)
 
+T.test("if: a value that is also a condition is sent as both", function()
+  for _, word in ipairs({ "", "abc", "0" }) do
+    browse("/both-ways?q=" .. word, ([[
+      const seen = [];
+      for (let i = 0; i < 3; i++) { seen.push(see('out') + document.title); await click('inc'); }
+      assert.deepEqual(seen, ['none n0 yes[none]', 'W! nL yes[W!]', 'none n0 yes[W]']);
+    ]]):gsub("W", word):gsub("L", #word))
+  end
+end)
+
 T.test("if: an if on props adds no JavaScript to a component without state", function()
   local c = FileCompiler.compile([[
 function Badge(kind)
@@ -549,6 +597,25 @@ T.test("R6e, R6f: a condition held in a local, set in steps or negated, are deci
     guarded(path, { "TOP-SECRET" }, "assert.equal(see('out'), 'closed'); await click('go'); assert.equal(see('out'), 'TOP-SECRET');")
     if i % 5 == 1 and not h[1]:find("^past") then browse(path .. "?admin=0", "await click('go'); assert.equal(see('out'), 'closed'); await click('go'); assert.equal(see('out'), 'closed');") end
   end
+end)
+
+T.test("a comparison with true, false or nil is the server's only as far as it is sure", function()
+  -- (show is nil or the state's own value here, which isn't true or false: nothing a visitor may see gets lost)
+  local compiled = FileCompiler.compile([[
+function Card(is_admin, secret)
+  local word = state("")
+  local show = word
+  if not is_admin then show = nil end
+  local a, b, c, d = "-", "-", "-", "-"
+  if show == false then a = "never" end
+  if show ~= true then b = secret end
+  if show ~= false then c = secret end
+  if show == nil then d = "nil" end
+  return <p onClick={function() word = "x" end}>{a}|{b}|{c}|{d}</p>
+end]], { path = "c.lynl" })
+  local card = setfenv(assert(loadstring(compiled.lua_code)), setmetatable({}, { __index = _G }))().Card
+  T.ok(tostring(card(false, "SECRET")):find("SECRET", 1, true))
+  T.ok(tostring(card(false, "SECRET").html or card(false, "SECRET")):find('"secret":"SECRET"', 1, true))
 end)
 
 T.test("R6: server functions of a branch the server ruled out don't run, and stay off the RPC endpoint", function()

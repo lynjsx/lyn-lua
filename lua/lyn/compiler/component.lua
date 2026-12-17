@@ -184,7 +184,7 @@ function M.compile(C)
     P = {
       edits = {}, events = {}, texts = {}, attrs = {}, blocks = {}, handlers = {}, mappings = {},
       need = { e = {}, t = {}, b = {}, h = {} }, always = {},
-      keys = {}, versions = {}, free = {}, leaves = {}, leaf_ids = {}, slots = {}, n_slots = 0, conds = 0, parts = {}, marks = 0, marked = {},
+      keys = {}, versions = {}, free = {}, leaves = {}, leaf_ids = {}, equal_ids = {}, bools = {}, slots = {}, n_slots = 0, conds = 0, parts = {}, marks = 0, marked = {},
       n_el = 0, n_text = 0, n_block = 0, n_handler = 0, nav = false, values = 0, in_progress = {}, kept_fns = {},
     }
     for _, e in ipairs(A.edits) do P.edits[#P.edits + 1] = e end
@@ -623,41 +623,197 @@ function M.compile(C)
 
   local function constant_truth(v) return v.t == "lit" and not v.none and lit_truth(v.node) end
 
+  local function negated(js, need, async)
+    if need.k ~= nil then return tostring(not need.k), { k = not need.k } end
+    return "!" .. js, { ["not"] = need }, async
+  end
+
+  -- c ? a : b as a condition; ra, rb: see M:decide in lyn.runtime.component_context
+  local function choice(env, c, cneed, a, aneed, b, bneed, ra, rb)
+    if aneed.k ~= nil and bneed.k ~= nil and (aneed.k == bneed.k or not (ra or rb)) then
+      if aneed.k == bneed.k then return a, aneed end
+      if aneed.k then return c, cneed end
+      return negated(c, cneed)
+    end
+    local js, need = "(" .. c .. "?" .. a .. ":" .. b .. ")", { q = { cneed, aneed, bneed }, ra = ra, rb = rb }
+    if not env.dry and server_part(need) then js, need = answered(js, need) end
+    return js, need
+  end
+
+  -- The env to read a value's own code in, as a condition. A dry one is only asked what the server knows: no JS is
+  -- made, and what depends on state is { d = {} }.
+  local function value_env(v, env)
+    if env.dry then return { dry = true, through = true } end
+    local sub = make_env({ scope = v.scope, vals = v.vals }, {}, { in_handler = env.in_handler, strict = true })
+    sub.through = true
+    return sub
+  end
+
+  -- A value whose JS the browser has to run: js, its need, async
+  local function opaque_value(v, env)
+    if env.dry then return "", { d = {} } end
+    local need = {}
+    local sub = make_env(env.site or { scope = v.scope or {}, vals = v.vals or {} }, need, { in_handler = env.in_handler, strict = true })
+    sub.reading = env.reading
+    local js, async = value_js(v, sub)
+    return js, { d = need }, async
+  end
+
+  local function opaque_code(node, sink, site, env, text, after)
+    if env.dry then return "", { d = {} } end
+    local need = {}
+    local code, cenv = split_groups(node, sink, site, make_env(site, need, { in_handler = env.in_handler, strict = true }), text)
+    if after then code = "(" .. code .. ")" .. after end
+    local js, async = LuaToJs.transpile_expr(code, cenv, not text and body_line(node.s) or nil)
+    return js, { d = need }, async
+  end
+
+  -- Whether an expression reads a local of a function around it, or holds markup: the server can't decide it
+  local function foreign(node, sink, locals)
+    for _, r in ipairs(sink.reads) do
+      if locals and locals[r.name] and r.s >= node.s and r.s <= node.e then return true end
+    end
+    for _, ref in ipairs(sink.jsx) do if ref.s >= node.s and ref.s <= node.e then return true end end
+    return false
+  end
+
+  -- x == lit for a value or an expression x that the server knows, as a leaf of its own
+  local function equals_leaf(x, lit, lua)
+    local ids = P.equal_ids[x] or {}
+    P.equal_ids[x] = ids
+    if ids[lit] == nil then
+      ids[lit] = false
+      lua = lua()
+      if lua then
+        P.leaves[#P.leaves + 1] = "(" .. lua .. ") == " .. lit
+        ids[lit] = #P.leaves
+      end
+    end
+    return ids[lit]
+  end
+
+  -- Whether an expression is something else than true, false or nil for sure
+  local function solid(node) return node.solid or node.tbl or node.fn or node.jsx or false end
+
+  -- Whether a value, or an expression, is true or false for sure (not nil, not anything else)
+  local is_bool
+  local function value_is_bool(v)
+    if v.t == "lit" then
+      local code = not v.none and code_text(v.node):gsub("[()%s]", "")
+      return code == "true" or code == "false"
+    end
+    if P.bools[v] == nil then
+      P.bools[v] = false
+      if v.t == "cond" then P.bools[v] = value_is_bool(v.a) and value_is_bool(v.b)
+      elseif v.t == "expr" then P.bools[v] = is_bool(v.node, v)
+      elseif v.t == "static" and v.expr then P.bools[v] = is_bool(v.expr.node, v.expr)
+      elseif v.t == "static" and v.tree then P.bools[v] = value_is_bool(v.tree) end
+    end
+    return P.bools[v]
+  end
+  is_bool = function(node, site, locals, text)
+    if node.bool or node.op == "not" then return true end
+    if node.op == "and" or node.op == "or" then return is_bool(node.a, site, locals, text) and is_bool(node.b, site, locals, text) end
+    if node.lit then
+      local code = code_text(node, text):gsub("[()%s]", "")
+      return code == "true" or code == "false"
+    end
+    local var = node.name and not (locals and locals[node.name]) and site.scope[node.name]
+    local v = var and site.vals[var]
+    return v ~= nil and v ~= false and value_is_bool(v)
+  end
+
+  -- x == lit (true, false or nil) as a condition, for an expression and for a value. A flag is followed to the
+  -- constants and comparisons it was made from; x == false is "not x" only where x is true or false for sure.
+  local value_equals
+  local function equals(node, sink, site, env, text, lit)
+    if node.lit then
+      local yes = code_text(node, text):gsub("[()%s]", "") == lit
+      return tostring(yes), { k = yes }
+    end
+    if solid(node) then return "false", { k = false } end
+    if not A.expr_dep(node, sink, site.scope, site.vals) and not foreign(node, sink, env.locals) then
+      local id = equals_leaf(node, lit, function() return lua_text(node, sink, site.scope, site.vals, text) end)
+      if id then return "p.$b" .. id, { n = id } end
+    end
+    if is_bool(node, site, env.locals, text) then
+      if lit == "nil" then return "false", { k = false } end
+      local js, need, async = cond_js(node, sink, site, env, text)
+      if lit == "false" then return negated(js, need, async) end
+      return js, need, async
+    end
+    local held = named_value(node, site, env.locals)
+    if held then
+      env.reading = node.name
+      return value_equals(held, env, lit)
+    elseif node.op == "and" or node.op == "or" then
+      -- a and b: b when a is true, else a, which is false or nil; a or b: the other way round
+      local c, cneed, async = cond_js(node.a, sink, site, env, text)
+      local is_and = node.op == "and"
+      local function left() -- (what the left side is once it is known to be true, or not)
+        local sure = is_bool(node.a, site, env.locals, text)
+        local never = lit == (is_and and "true" or "false") or (lit == "nil" and (sure or not is_and))
+        if never then return "false", { k = false } end
+        if sure then return "true", { k = true } end
+        return equals(node.a, sink, site, env, text, lit)
+      end
+      local a, aneed, a_async, b, bneed, b_async
+      if is_and then
+        a, aneed, a_async = equals(node.b, sink, site, env, text, lit)
+        b, bneed, b_async = left()
+      else
+        a, aneed, a_async = left()
+        b, bneed, b_async = equals(node.b, sink, site, env, text, lit)
+      end
+      local js, need = choice(env, c, cneed, a, aneed, b, bneed)
+      return js, need, async or a_async or b_async
+    end
+    return opaque_code(node, sink, site, env, text, " == " .. lit)
+  end
+
+  value_equals = function(v, env, lit)
+    if not env.dry then count_value(v.pos) end
+    if v.t == "unset" or (v.t == "lit" and v.none) then
+      return tostring(lit == "nil"), { k = lit == "nil" }
+    elseif v.t == "lit" then
+      local yes = code_text(v.node):gsub("[()%s]", "") == lit
+      return tostring(yes), { k = yes }
+    elseif v.t == "static" then
+      local id = equals_leaf(v, lit, function() return lua_static(v) end)
+      if id then return "p.$b" .. id, { n = id } end
+    elseif v.t == "expr" and (#v.node.sink.jsx == 0 or solid(v.node)) then
+      return equals(v.node, v.node.sink, v, value_env(v, env), nil, lit)
+    elseif v.t == "cond" then
+      local c, cneed, async = cond_js(v.cond, v.cond.sink, v, value_env(v, env))
+      local a, aneed, a_async = value_equals(v.a, env, lit)
+      local b, bneed, b_async = value_equals(v.b, env, lit)
+      local js, need = choice(env, c, cneed, a, aneed, b, bneed, reach_need(v.reach_a), reach_need(v.reach_b))
+      return js, need, async or a_async or b_async
+    end
+    local js, need, async = opaque_value(v, env)
+    return "(" .. js .. (lit == "nil" and "==null" or "===" .. lit) .. ")", need, async
+  end
+
   -- A local's value as a condition: what it was computed from counts, as if it were written in the condition
   local function value_cond(v, env)
-    count_value(v.pos)
+    if not env.dry then count_value(v.pos) end
     if v.t == "unset" or v.t == "lit" then
       local yes = constant_truth(v)
       return tostring(yes), { k = yes }
     elseif v.t == "static" then
       local id = static_leaf(v)
-      if id then return "p.$" .. id, { n = id } end
-    elseif v.t == "expr" and #v.node.sink.jsx == 0 then
-      local sub = make_env({ scope = v.scope, vals = v.vals }, {}, { in_handler = env.in_handler, strict = true })
-      sub.through = true
-      return cond_js(v.node, v.node.sink, v, sub)
+      if id then return "p.$b" .. id, { n = id } end
+    elseif v.t == "expr" and (#v.node.sink.jsx == 0 or solid(v.node)) then
+      return cond_js(v.node, v.node.sink, v, value_env(v, env))
     elseif v.t == "cond" then
-      local sub = make_env({ scope = v.scope, vals = v.vals }, {}, { in_handler = env.in_handler, strict = true })
-      sub.through = true
-      local c, cneed, async = cond_js(v.cond, v.cond.sink, v, sub)
+      local c, cneed, async = cond_js(v.cond, v.cond.sink, v, value_env(v, env))
       local a, aneed, a_async = value_cond(v.a, env)
       local b, bneed, b_async = value_cond(v.b, env)
-      local ra, rb = reach_need(v.reach_a), reach_need(v.reach_b)
-      if aneed.k ~= nil and bneed.k ~= nil and (aneed.k == bneed.k or not (ra or rb)) then
-        if aneed.k == bneed.k then return a, aneed end
-        if aneed.k then return c, cneed, async end
-        return "!" .. c, { ["not"] = cneed }, async
-      end
-      local js, need = "(" .. c .. "?" .. a .. ":" .. b .. ")", { q = { cneed, aneed, bneed }, ra = ra, rb = rb }
-      if server_part(need) then js, need = answered(js, need) end
+      local js, need = choice(env, c, cneed, a, aneed, b, bneed, reach_need(v.reach_a), reach_need(v.reach_b))
       return js, need, async or a_async or b_async
     end
-    local need = {}
-    local site = env.site or { scope = v.scope or {}, vals = v.vals or {} }
-    local sub = make_env(site, need, { in_handler = env.in_handler, strict = true })
-    sub.reading = env.reading
-    local js, async = value_js(v, sub)
-    return "__pe.php.lua_bool(" .. js .. ")", { d = need }, async
+    local js, need, async = opaque_value(v, env)
+    return "__pe.php.lua_bool(" .. js .. ")", need, async
   end
 
   -- A condition: JS that is true or false, and its need. Operands that read no state are the server's: they come
@@ -667,10 +823,11 @@ function M.compile(C)
       local yes = lit_truth(node, text)
       return tostring(yes), { k = yes }
     end
+    if solid(node) then return "true", { k = true } end
     local dep = A.expr_dep(node, sink, site.scope, site.vals)
-    if not dep then
+    if not dep and not foreign(node, sink, env.locals) then
       local id = leaf_of(node, site, sink, text)
-      if id then return "p.$" .. id, { n = id } end
+      if id then return "p.$b" .. id, { n = id } end
       if not env.through then
         raise("The server has to decide `" .. code_text(node, text) .. "`, and it reads something that isn't known before the "
           .. "`if` that depends on state. Compute it in a local at the top of the component", node.s)
@@ -682,9 +839,11 @@ function M.compile(C)
       return value_cond(held, env)
     end
     if node.op == "not" then
-      local js, need, async = cond_js(node.a, sink, site, env, text)
-      if need.k ~= nil then return tostring(not need.k), { k = not need.k } end
-      return "!" .. js, { ["not"] = need }, async
+      return negated(cond_js(node.a, sink, site, env, text))
+    elseif node.cmp then
+      local js, need, async = equals(node.cmp.x, sink, site, env, text, node.cmp.lit)
+      if node.cmp.neg then return negated(js, need, async) end
+      return js, need, async
     elseif node.op == "and" or node.op == "or" then
       local parts = {}
       local function flat(n)
@@ -706,65 +865,59 @@ function M.compile(C)
         for k, x in ipairs(js[r]) do all[#all + 1], needs[#needs + 1] = x, need[r][k] end
       end
       local whole, tree = "(" .. table.concat(all, node.op == "and" and "&&" or "||") .. ")", { [node.op] = needs }
-      if late then whole, tree = answered(whole, tree) end
+      if late and not env.dry then whole, tree = answered(whole, tree) end
       return whole, tree, async
     end
-    local need = {}
-    local code, cenv = split_groups(node, sink, site, make_env(site, need, { in_handler = env.in_handler, strict = true }), text)
-    local js, async = LuaToJs.transpile_expr(code, cenv, not text and body_line(node.s) or nil)
-    return "__pe.php.lua_bool(" .. js .. ")", { d = need }, async
+    local js, need, async = opaque_code(node, sink, site, env, text)
+    return "__pe.php.lua_bool(" .. js .. ")", need, async
   end
 
-  -- What is known of an operand of and/or before its JS runs, as a condition for a need (see M:decide in
-  -- lyn.runtime.component_context): nil when nothing is, because all of it depends on state
-  local known_part
-  local known_value
-  -- What the server knows of whether a branch of an if got to its end, when it can return before that
-  reach_need = function(list) return list and known_value({ t = "all", list = list }) or nil end
-  known_value = function(v)
+  -- What the server knows of a value, or of an operand of and/or before its JS runs, as a condition for a need (see
+  -- M:decide in lyn.runtime.component_context): nil when nothing is, because all of it depends on state
+  local function known_value(v)
     if v.t == "truth" then return { k = v.yes } end
     if v.t == "all" then
       local parts, some = {}, false
       for i, x in ipairs(v.list) do
         local known = known_value(x)
         parts[i] = known or { d = {} }
-        some = some or (known and server_part(known))
+        some = some or known ~= nil
       end
       return some and { ["and"] = parts } or nil
     end
-    if v.t == "unset" or v.t == "lit" then return { k = constant_truth(v) } end
-    if v.t == "expr" then return known_part(v.node, v.node.sink, v) end
     if v.t == "cond" then
-      local c, a, b = known_part(v.cond, v.cond.sink, v), known_value(v.a), known_value(v.b)
-      return (c or a or b) and { q = { c or { d = {} }, a or { d = {} }, b or { d = {} } },
+      -- (its branches may be the constants above)
+      local _, c = cond_js(v.cond, v.cond.sink, v, { dry = true, through = true })
+      local need = { q = { c, known_value(v.a) or { d = {} }, known_value(v.b) or { d = {} } },
         ra = reach_need(v.reach_a), rb = reach_need(v.reach_b) }
+      return server_part(need) and need or nil
     end
-    local id = v.t == "static" and static_leaf(v)
-    return id and { n = id } or nil
+    local _, need = value_cond(v, { dry = true, through = true })
+    return server_part(need) and need or nil
   end
-  known_part = function(node, sink, site, locals, text)
-    if node.op == "and" or node.op == "or" then
-      local a, b = known_part(node.a, sink, site, locals, text), known_part(node.b, sink, site, locals, text)
-      return (a or b) and { [node.op] = { a or { d = {} }, b or { d = {} } } }
-    elseif node.op == "not" then
-      local a = known_part(node.a, sink, site, locals, text)
-      return a and { ["not"] = a }
-    end
-    if node.lit then return { k = lit_truth(node, text) } end
-    local held = named_value(node, site, locals)
-    if held then return known_value(held) end
-    for _, r in ipairs(sink.reads) do
-      if locals and locals[r.name] and r.s >= node.s and r.s <= node.e then return nil end
-    end
-    for _, ref in ipairs(sink.jsx) do if ref.s >= node.s and ref.s <= node.e then return nil end end
-    if A.expr_dep(node, sink, site.scope, site.vals) then return nil end
-    local id = leaf_of(node, site, sink, text)
-    return id and { n = id } or nil
+  -- What it knows of whether a branch of an if got to its end, when it can return before that
+  reach_need = function(list) return list and known_value({ t = "all", list = list }) or nil end
+  local function known_part(node, sink, site, locals, text)
+    local _, need = cond_js(node, sink, site, { dry = true, through = true, locals = locals }, text)
+    return server_part(need) and need or nil
   end
 
   -- An expression as JS. The right side of an and/or runs only when the left side lets it, so what it reads is sent
   -- only if the server's part of the left side does.
   expression_js = function(node, sink, env, text, line)
+    if env.site and (node.bool or node.op == "not") and server_side(node, env.site, env.locals, sink) then
+      -- (the browser needs only the answer)
+      local id = leaf_of(node, env.site, sink, text)
+      if id then
+        env.need[#env.need + 1] = id
+        return "p.$" .. id
+      end
+    elseif env.site and (node.cmp or node.op == "not") and not foreign(node, sink, env.locals)
+      and known_part(node, sink, env.site, env.locals, text) then
+      local js, need, async = cond_js(node, sink, env.site, env, text)
+      env.need[#env.need + 1] = { c = need, a = {}, b = {} }
+      return js, async
+    end
     if env.site and (node.op == "and" or node.op == "or") then
       local ajs, a_async = expression_js(node.a, sink, env, text, line)
       local known = known_part(node.a, sink, env.site, env.locals, text)
