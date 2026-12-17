@@ -1,0 +1,9 @@
+{"captureRequests": ["/_lyn/rpc", "check_name"], "steps": [
+ {"goto": "http://127.0.0.1:9280/callfn", "wait": 800},
+ {"type": ["#n", "ab"]},
+ {"click": "#go", "wait": 800},
+ {"eval": "document.getElementById('st').textContent", "label": "short name"},
+ {"type": ["#n", "abcd"]},
+ {"click": "#go", "wait": 800},
+ {"eval": "document.getElementById('st').textContent", "label": "ok name"}
+]}

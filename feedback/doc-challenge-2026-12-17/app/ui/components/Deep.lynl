@@ -1,0 +1,50 @@
+-- Nine levels of nested components, each wrapping children and passing a prop down.
+function D1(label, children)
+  return <section class="d1" data-label={label}><h2>D1 {label}</h2>{children}</section>
+end
+function D2(label, children)
+  return <div class="d2">{children}</div>
+end
+function D3(label, children)
+  return <div class="d3">{children}</div>
+end
+function D4(label, children)
+  return <div class="d4">{children}</div>
+end
+function D5(label, children)
+  return <div class="d5">{children}</div>
+end
+function D6(label, children)
+  return <div class="d6">{children}</div>
+end
+function D7(label, children)
+  return <div class="d7">{children}</div>
+end
+function D8(label, children)
+  return <div class="d8">{children}</div>
+end
+function D9(label)
+  return <span class="d9" title={label}>leaf:{label}</span>
+end
+
+function DeepStack(label)
+  return (
+    <D1 label={label}>
+      <D2 label={label}>
+        <D3 label={label}>
+          <D4 label={label}>
+            <D5 label={label}>
+              <D6 label={label}>
+                <D7 label={label}>
+                  <D8 label={label}>
+                    <D9 label={label} />
+                  </D8>
+                </D7>
+              </D6>
+            </D5>
+          </D4>
+        </D3>
+      </D2>
+    </D1>
+  )
+end

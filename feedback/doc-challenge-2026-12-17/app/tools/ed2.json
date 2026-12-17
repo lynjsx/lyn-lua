@@ -1,0 +1,9 @@
+{"captureRequests": ["/_lyn/rpc"], "steps": [
+ {"goto": "http://127.0.0.1:9280/editor", "wait": 800},
+ {"eval": "document.getElementById('hydr').textContent", "label": "hydr ssr"},
+ {"click": "#touch", "wait": 300},
+ {"eval": "document.getElementById('hydr').textContent", "label": "hydr browser"},
+ {"eval": "(()=>{const i=document.querySelector('section[data-gid=\"2\"] .gname'); i.value='L'; i.dispatchEvent(new Event('input',{bubbles:true})); return 1})()", "label": "rename too short"},
+ {"click": "#save2", "wait": 800},
+ {"eval": "document.getElementById('saved').textContent", "label": "pcall result"}
+]}

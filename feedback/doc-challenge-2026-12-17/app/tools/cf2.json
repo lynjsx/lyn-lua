@@ -1,0 +1,11 @@
+{"captureRequests": ["/api/expr"], "steps": [
+ {"goto": "http://127.0.0.1:9280/callfn", "wait": 800},
+ {"click": "#ego", "wait": 800},
+ {"eval": "document.getElementById('est').textContent", "label": "expr ok"},
+ {"type": ["#ex", "2^"]},
+ {"click": "#ego", "wait": 800},
+ {"eval": "document.getElementById('est').textContent", "label": "expr bad"},
+ {"type": ["#ex", "1/0"]},
+ {"click": "#ego", "wait": 800},
+ {"eval": "document.getElementById('est').textContent", "label": "expr inf (500)"}
+]}

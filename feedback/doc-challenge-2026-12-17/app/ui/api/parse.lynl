@@ -1,0 +1,254 @@
+-- Parsing on the server: CSV, arithmetic expressions, markdown-ish, JSON, query strings.
+local Response = require("lyn.http.response")
+
+-- RFC 4180 CSV parser: quoted fields, embedded newlines and "" escapes.
+function parse_csv(text)
+  text = tostring(text or "")
+  local rows, row, field = {}, {}, {}
+  local i, n = 1, #text
+  local in_quotes = false
+  local quoted_field = false
+  while i <= n do
+    local c = text:sub(i, i)
+    if in_quotes then
+      if c == '"' then
+        if text:sub(i + 1, i + 1) == '"' then
+          field[#field + 1] = '"'; i = i + 1
+        else
+          in_quotes = false
+        end
+      else
+        field[#field + 1] = c
+      end
+    else
+      if c == '"' then
+        if #field > 0 then RpcError.raise("Stray quote in unquoted field at byte " .. i, 422) end
+        in_quotes = true; quoted_field = true
+      elseif c == ',' then
+        row[#row + 1] = table.concat(field); field = {}; quoted_field = false
+      elseif c == '\r' and text:sub(i + 1, i + 1) == '\n' then
+        -- handled by \n
+      elseif c == '\n' then
+        row[#row + 1] = table.concat(field); field = {}; quoted_field = false
+        rows[#rows + 1] = row; row = {}
+      else
+        if quoted_field then RpcError.raise("Text after closing quote at byte " .. i, 422) end
+        field[#field + 1] = c
+      end
+    end
+    i = i + 1
+  end
+  if in_quotes then RpcError.raise("Unterminated quoted field", 422) end
+  if #field > 0 or #row > 0 then
+    row[#row + 1] = table.concat(field)
+    rows[#rows + 1] = row
+  end
+  local widths = {}
+  for r = 1, #rows do widths[r] = #rows[r] end
+  return { rows = rows, count = #rows, widths = widths }
+end
+
+-- Recursive-descent expression evaluator: + - * / % ^ (right-assoc), unary -, parentheses, functions.
+function eval_expr(src)
+  src = tostring(src or "")
+  if #src > 10000 then RpcError.raise("Expression too long", 422) end
+  local pos = 1
+  local depth = 0
+  local function skip() pos = src:find("[^ \t\r\n]", pos) or (#src + 1) end
+  local function peek() skip(); return src:sub(pos, pos) end
+  local function fail(msg) RpcError.raise(msg .. " at " .. pos, 422) end
+  local expr
+  local function primary()
+    local c = peek()
+    if c == "(" then
+      depth = depth + 1
+      if depth > 200 then fail("Nesting too deep") end
+      pos = pos + 1
+      local v = expr()
+      if peek() ~= ")" then fail("Expected )") end
+      pos = pos + 1
+      depth = depth - 1
+      return v
+    elseif c == "-" then
+      pos = pos + 1
+      return -primary()
+    elseif c:match("%d") or c == "." then
+      local s, e = src:find("^%d*%.?%d+[eE][%+%-]?%d+", pos)
+      if not s then s, e = src:find("^%d*%.?%d+", pos) end
+      if not s then s, e = src:find("^%d+%.?", pos) end
+      if not s then fail("Bad number") end
+      local v = tonumber(src:sub(s, e)); pos = e + 1
+      return v
+    elseif c:match("%a") then
+      local s, e = src:find("^%a+", pos)
+      local name = src:sub(s, e); pos = e + 1
+      local fns = { sqrt = math.sqrt, abs = math.abs, floor = math.floor }
+      if name == "pi" then return math.pi end
+      if not fns[name] then fail("Unknown name '" .. name .. "'") end
+      if peek() ~= "(" then fail("Expected ( after " .. name) end
+      return fns[name](primary())
+    end
+    fail(c == "" and "Unexpected end" or ("Unexpected '" .. c .. "'"))
+  end
+  local function power()
+    local base = primary()
+    if peek() == "^" then pos = pos + 1; return base ^ power() end
+    return base
+  end
+  local function term()
+    local v = power()
+    while true do
+      local c = peek()
+      if c == "*" then pos = pos + 1; v = v * power()
+      elseif c == "/" then pos = pos + 1; v = v / power()
+      elseif c == "%" then pos = pos + 1; v = v % power()
+      else return v end
+    end
+  end
+  expr = function()
+    local v = term()
+    while true do
+      local c = peek()
+      if c == "+" then pos = pos + 1; v = v + term()
+      elseif c == "-" then pos = pos + 1; v = v - term()
+      else return v end
+    end
+  end
+  local v = expr()
+  if peek() ~= "" then fail("Trailing input") end
+  return { value = v, text = tostring(v) }
+end
+
+local function esc(s)
+  return (tostring(s):gsub("[&<>\"']", { ["&"] = "&amp;", ["<"] = "&lt;", [">"] = "&gt;", ['"'] = "&quot;", ["'"] = "&#39;" }))
+end
+
+local function inline(s)
+  s = esc(s)
+  s = s:gsub("`([^`]+)`", "<code>%1</code>")
+  s = s:gsub("%*%*(.-)%*%*", "<strong>%1</strong>")
+  s = s:gsub("%*([^%*]+)%*", "<em>%1</em>")
+  return s
+end
+
+-- Markdown-ish: # headings, - lists (nested by 2-space indent), paragraphs, inline code/strong/em.
+function render_md(src)
+  src = tostring(src or "")
+  local out, stack = {}, {}
+  local function close_to(level)
+    while #stack > level do out[#out + 1] = "</ul>"; table.remove(stack) end
+  end
+  for line in (src .. "\n"):gmatch("(.-)\r?\n") do
+    local h, text = line:match("^(#+)%s+(.*)$")
+    local indent, item = line:match("^(%s*)[-*]%s+(.*)$")
+    if h and #h <= 6 then
+      close_to(0)
+      out[#out + 1] = "<h" .. #h .. ">" .. inline(text) .. "</h" .. #h .. ">"
+    elseif item then
+      local level = math.floor(#indent / 2) + 1
+      if level > #stack + 1 then level = #stack + 1 end
+      while #stack < level do out[#out + 1] = "<ul>"; stack[#stack + 1] = true end
+      close_to(level)
+      out[#out + 1] = "<li>" .. inline(item) .. "</li>"
+    elseif line:match("^%s*$") then
+      close_to(0)
+    else
+      close_to(0)
+      out[#out + 1] = "<p>" .. inline(line) .. "</p>"
+    end
+  end
+  close_to(0)
+  return { html = table.concat(out) }
+end
+
+local function depth_of(v, d)
+  d = d or 0
+  if type(v) ~= "table" then return d end
+  local m = d + 1
+  for _, x in pairs(v) do
+    local k = depth_of(x, d + 1)
+    if k > m then m = k end
+  end
+  return m
+end
+
+local function utf8_len(s)
+  local _, n = s:gsub("[^\128-\191]", "")
+  return n
+end
+
+-- @route('POST', '/api/csv')
+-- @param req Request
+function api_csv(req)
+  return parse_csv(req.body)
+end
+
+-- @route('POST', '/api/expr')
+-- @param src string
+function api_expr(src)
+  return eval_expr(src)
+end
+
+-- @route('POST', '/api/md')
+-- @param src string
+function api_md(src)
+  return render_md(src)
+end
+
+-- @route('POST', '/api/json')
+-- @param req Request
+function api_json(req)
+  local ok, data = pcall(function() return req:json() end)
+  if not ok then RpcError.raise("Bad JSON: " .. tostring(data), 400) end
+  if data == nil then RpcError.raise("Body is not JSON", 400) end
+  local strings = {}
+  local function walk(v)
+    if type(v) == "string" then strings[#strings + 1] = { s = v, bytes = #v, chars = utf8_len(v) }
+    elseif type(v) == "table" then for _, x in pairs(v) do walk(x) end end
+  end
+  if depth_of(data) < 50 then walk(data) end
+  return { depth = depth_of(data), strings = strings, echo = depth_of(data) < 50 and data or nil, big = type(data) == "table" and data.big or nil, big_type = type(data) == "table" and type(data.big) or nil, big_str = type(data) == "table" and tostring(data.big) or nil }
+end
+
+-- @route('GET', '/api/query')
+-- @param req Request
+-- @param a ?string
+-- @param n ?int
+function api_query(req, a, n)
+  return { query = req.query, a = a, n = n, uri = req.uri, path = req.path }
+end
+
+-- @route('POST', '/api/form')
+-- @param req Request
+function api_form(req)
+  return { form = req.form, query = req.query, ctype = req:header("content-type") }
+end
+
+-- @route('POST', '/api/csv-count')
+-- @param req Request
+function api_csv_count(req)
+  local t0 = os.clock()
+  local r = parse_csv(req.body)
+  local t1 = os.clock()
+  return { count = r.count, parse_ms = math.floor((t1 - t0) * 1000) }
+end
+
+-- @route('GET', '/api/blob')
+-- @param n int = 1000
+function api_blob(n)
+  local rows = {}
+  for i = 1, math.min(n, 200000) do rows[i] = { i, "Name, " .. i, "He said \"hi\" " .. i, "line1\nline2 " .. i } end
+  return { rows = rows }
+end
+
+-- @route('POST', '/api/sink')
+-- @param req Request
+function api_sink(req)
+  return { bytes = #(req.body or "") }
+end
+
+-- @route('GET', '/api/limited')
+-- @rate_limit(2, 60)
+function api_limited()
+  return { ok = true }
+end

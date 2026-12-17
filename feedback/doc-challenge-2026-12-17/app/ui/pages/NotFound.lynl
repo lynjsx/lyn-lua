@@ -1,0 +1,10 @@
+function NotFound()
+  Page.title("Page Not Found")
+  return (
+    <section class="empty-state">
+      <h1>404 — Page Not Found</h1>
+      <p id="nf-path">No page at {Page.path()}</p>
+      <p><a href="/">Return Home</a></p>
+    </section>
+  )
+end

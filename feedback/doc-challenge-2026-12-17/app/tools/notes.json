@@ -1,0 +1,11 @@
+{"captureRequests": ["/_lyn/rpc"], "steps": [
+ {"goto": "http://127.0.0.1:9280/notes", "wait": 800},
+ {"eval": "document.querySelector('main main strong').textContent", "label": "remaining ssr"},
+ {"type": ["input[placeholder='Type a note...']", "héllo wörld"]},
+ {"eval": "document.querySelector('main main strong').textContent", "label": "remaining after typing 11 chars (13 bytes)"},
+ {"click": "main main button", "wait": 800},
+ {"eval": "document.querySelector('main main').innerText", "label": "after save"},
+ {"type": ["input[placeholder='Type a note...']", "x"]},
+ {"click": "main main button", "wait": 800},
+ {"eval": "document.querySelector('main main').innerText", "label": "after too-short"}
+]}

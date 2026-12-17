@@ -1,0 +1,4 @@
+function BadPage()
+  local x = 1 +
+  return <p>{x}</p>
+end

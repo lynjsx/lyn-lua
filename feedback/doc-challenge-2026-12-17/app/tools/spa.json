@@ -1,0 +1,22 @@
+{"captureRequests": ["127.0.0.1:9280/"], "steps": [
+ {"goto": "http://127.0.0.1:9280/render", "wait": 800},
+ {"click": "#theme", "wait": 200},
+ {"click": "#theme", "wait": 200},
+ {"click": "#theme", "wait": 200},
+ {"eval": "document.getElementById('theme').textContent + ' | ' + document.querySelector('.shell').className", "label": "layout after 3 clicks"},
+ {"eval": "(()=>{window.__marker='alive'; return 1})()", "label": "set window marker"},
+ {"click": "a[href='/table']", "wait": 1200},
+ {"eval": "location.pathname + ' | ' + window.__marker + ' | ' + document.getElementById('theme').textContent + ' | ' + document.title + ' | ' + (document.getElementById('count')||{}).textContent", "label": "after SPA nav to /table"},
+ {"click": "a[href='/editor']", "wait": 1200},
+ {"click": "#addgroup", "wait": 300},
+ {"eval": "location.pathname + ' | ' + window.__marker + ' | groups=' + document.querySelectorAll('section.group').length", "label": "editor hydrated after SPA nav"},
+ {"eval": "(()=>{const a=document.createElement('a'); a.href='/does-not-exist'; a.id='bad'; a.textContent='bad'; document.querySelector('#nav').appendChild(a); return 1})()", "label": "inject 404 link"},
+ {"click": "#bad", "wait": 1200},
+ {"eval": "location.pathname + ' | ' + window.__marker + ' | ' + document.title + ' | ' + document.querySelector('h1').textContent + ' | ' + document.getElementById('theme').textContent", "label": "SPA nav to 404"},
+ {"click": "a[href='/secure']", "wait": 1500},
+ {"eval": "location.pathname + ' | ' + window.__marker + ' | ' + document.title + ' | ' + document.querySelector('h1').textContent", "label": "SPA nav to @auth page as guest"},
+ {"eval": "history.back(); 1", "label": "back"},
+ {"sleep": 1200},
+ {"eval": "location.pathname + ' | ' + window.__marker + ' | ' + document.querySelector('h1').textContent", "label": "after back"},
+ {"eval": "document.querySelectorAll('nav a[aria-current=page]').length + ':' + [...document.querySelectorAll('a[aria-current]')].map(a=>a.getAttribute('href')).join(',')", "label": "aria-current"}
+]}

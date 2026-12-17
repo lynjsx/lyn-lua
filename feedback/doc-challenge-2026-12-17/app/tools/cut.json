@@ -1,0 +1,5 @@
+{"captureRequests": ["/_lyn/rpc"], "steps": [
+ {"goto": "http://127.0.0.1:9280/parity", "wait": 800},
+ {"click": "#cutemoji", "wait": 800},
+ {"eval": "document.getElementById('fetched').textContent", "label": "cut"}
+]}

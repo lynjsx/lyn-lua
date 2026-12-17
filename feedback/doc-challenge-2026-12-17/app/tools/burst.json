@@ -1,0 +1,5 @@
+{"captureRequests": ["/_lyn/rpc"], "steps": [
+ {"goto": "http://127.0.0.1:9280/parity", "wait": 800},
+ {"click": "#burst", "wait": 100},
+ {"eval": "(async()=>{for(let i=0;i<200;i++){await new Promise(r=>setTimeout(r,100)); if(document.getElementById('fetched').textContent.startsWith('BURST')) break;} return document.getElementById('fetched').textContent})()", "label": "burst result"}
+]}

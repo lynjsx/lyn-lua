@@ -1,0 +1,17 @@
+function Layout(children)
+  local theme = context("theme", "light")
+  local clicks = 0
+  return (
+    <div class={"shell theme-" .. tostring(theme)}>
+      <header>
+        <nav id="nav">
+          <a href="/">Home</a> <a href="/render">Render</a> <a href="/table">Table</a> <a href="/parity">Parity</a>
+          <a href="/editor">Editor</a> <a href="/wizard/step1">Wizard</a> <a href="/chat">Chat</a> <a href="/secure">Secure</a>
+          <a href="/hostile">Hostile</a>
+        </nav>
+        <button id="theme" type="button" onClick={function() theme = theme == "dark" and "light" or "dark"; clicks = clicks + 1 end}>theme {theme} ({clicks})</button>
+      </header>
+      <main>{children}</main>
+    </div>
+  )
+end

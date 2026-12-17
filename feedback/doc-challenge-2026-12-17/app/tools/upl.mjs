@@ -1,0 +1,18 @@
+const port = 9289; const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+const t = await (await fetch(`http://127.0.0.1:${port}/json/new?about:blank`, { method: 'PUT' })).json();
+const ws = new WebSocket(t.webSocketDebuggerUrl); await new Promise(r => ws.onopen = r);
+let id = 0; const p = new Map(); const events = [];
+ws.onmessage = (m) => { const d = JSON.parse(m.data); if (d.id && p.has(d.id)) { p.get(d.id)(d); p.delete(d.id); } else events.push(d); };
+const send = (method, params = {}) => new Promise(r => { const i = ++id; p.set(i, r); ws.send(JSON.stringify({ id: i, method, params })); });
+await send('Runtime.enable'); await send('Network.enable'); await send('DOM.enable'); await send('Page.enable');
+await send('Page.navigate', { url: 'http://127.0.0.1:9280/upload' }); await sleep(1500);
+const doc = await send('DOM.getDocument', {});
+const q = await send('DOM.querySelector', { nodeId: doc.result.root.nodeId, selector: 'input[type=file]' });
+await send('DOM.setFileInputFiles', { nodeId: q.result.nodeId, files: ['/private/tmp/claude-501/s/977337805110/scratchpad/a.png'] });
+await sleep(2500);
+const html = (await send('Runtime.evaluate', { expression: "document.querySelector('.upload-box').innerHTML", returnByValue: true })).result.result.value;
+const reqs = events.filter(e => e.method === 'Network.requestWillBeSent' && e.params.request.url.includes('/api/')).map(e => e.params.request.method + ' ' + e.params.request.url);
+const resps = events.filter(e => e.method === 'Network.responseReceived' && e.params.response.url.includes('/api/')).map(e => e.params.response.status);
+const cons = events.filter(e => e.method === 'Runtime.consoleAPICalled').map(e => e.params.args.map(a => a.value ?? a.description).join(' ').slice(0, 300));
+console.log(JSON.stringify({ html, reqs, resps, cons }, null, 1));
+await fetch(`http://127.0.0.1:${port}/json/close/${t.id}`); process.exit(0);

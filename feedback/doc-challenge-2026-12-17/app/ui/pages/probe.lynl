@@ -1,0 +1,74 @@
+-- Which documented browser helpers also exist during SSR?
+-- @route('/probe')
+function ProbePage()
+  local checks = {
+    { "len", type(len) },
+    { "count", type(count) },
+    { "strlen", type(strlen) },
+    { "strtolower", type(strtolower) },
+    { "strtoupper", type(strtoupper) },
+    { "sprintf", type(sprintf) },
+    { "trim", type(trim) },
+    { "ltrim", type(ltrim) },
+    { "rtrim", type(rtrim) },
+    { "str_contains", type(str_contains) },
+    { "str_starts_with", type(str_starts_with) },
+    { "str_ends_with", type(str_ends_with) },
+    { "str_replace", type(str_replace) },
+    { "split", type(split) },
+    { "explode", type(explode) },
+    { "implode", type(implode) },
+    { "substr", type(substr) },
+    { "urlencode", type(urlencode) },
+    { "rawurlencode", type(rawurlencode) },
+    { "http_build_query", type(http_build_query) },
+    { "escape_html", type(escape_html) },
+    { "htmlspecialchars", type(htmlspecialchars) },
+    { "nl2br", type(nl2br) },
+    { "slugify", type(slugify) },
+    { "humanize", type(humanize) },
+    { "number_format", type(number_format) },
+    { "table_map", type(table_map) },
+    { "table_filter", type(table_filter) },
+    { "table_reduce", type(table_reduce) },
+    { "table_find", type(table_find) },
+    { "table_contains", type(table_contains) },
+    { "in_array", type(in_array) },
+    { "table_slice", type(table_slice) },
+    { "table_merge", type(table_merge) },
+    { "table_reverse", type(table_reverse) },
+    { "table_unique", type(table_unique) },
+    { "table_sum", type(table_sum) },
+    { "array_sum", type(array_sum) },
+    { "table_keys", type(table_keys) },
+    { "table_values", type(table_values) },
+    { "table_count", type(table_count) },
+    { "round", type(round) },
+    { "abs", type(abs) },
+    { "floor", type(floor) },
+    { "ceil", type(ceil) },
+    { "time", type(time) },
+    { "json_encode", type(json_encode) },
+    { "json_decode", type(json_decode) },
+    { "z_index", type(z_index) },
+    { "z_index_next", type(z_index_next) },
+    { "z_index_current", type(z_index_current) },
+    { "z_index_release", type(z_index_release) },
+    { "is_allowed", type(is_allowed) },
+    { "isAllowed", type(isAllowed) },
+    { "navigate", type(navigate) },
+    { "env", type(env) },
+    { "config", type(config) },
+    { "math.round", type(math.round) }, { "math.clamp", type(math.clamp) }, { "math.pow", type(math.pow) },
+  }
+  local missing = {}
+  for _, c in ipairs(checks) do
+    if c[2] ~= "function" then missing[#missing + 1] = c[1] end
+  end
+  return (
+    <main>
+      <p id="missing">missing on server: {table.concat(missing, ",")}</p>
+      <p id="n">checked {#checks}</p>
+    </main>
+  )
+end

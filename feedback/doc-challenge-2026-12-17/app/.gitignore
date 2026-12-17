@@ -1,0 +1,22 @@
+# Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+# Local databases, uploads and other runtime data
+storage/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+*.db-*
+# Lyn caches
+.lyn/
+.lyn-cache/
+# Tooling
+node_modules/
+coverage/
+*.log
+.DS_Store

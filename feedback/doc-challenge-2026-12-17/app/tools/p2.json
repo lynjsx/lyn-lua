@@ -1,0 +1,7 @@
+{"captureRequests": ["/_lyn/rpc"], "steps": [
+ {"goto": "http://127.0.0.1:9280/parity", "wait": 800},
+ {"click": "#fetch", "wait": 800},
+ {"eval": "document.getElementById('fetched').textContent.split('\\n').pop()", "label": "server->browser"},
+ {"click": "#sendnums", "wait": 800},
+ {"eval": "document.getElementById('fetched').textContent", "label": "browser->server"}
+]}
