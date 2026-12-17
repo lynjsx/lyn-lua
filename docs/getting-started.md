@@ -296,7 +296,7 @@ Understanding the server/browser boundary is the single most important concept i
 | Line in `notes.lynl` | Runs on Server (SSR / RPC) | Runs in Browser (Compiled JS) |
 | --- | --- | --- |
 | `function save_note(text)` | Yes (only when called via `POST /_lyn/rpc`) | Never sent to browser |
-| `Page.title("Quick Notes — My App")` | Yes (sets `<title>`) | Only if title depends on reactive state |
+| `Page.title("Quick Notes — My App")` | Yes (sets `<title>`) | Only if the title, or an `if` around it, depends on reactive state |
 | `local draft = ""` | Yes (initial SSR value) | Yes (reactive island state) |
 | `local remaining = 120 - utf8_len(draft)` | Yes (initial render) | Yes (recomputed when `draft` changes) |
 | `local ok, res = pcall(save_note, draft)` | Server executes `save_note` | Browser sends JSON to `POST /_lyn/rpc` |
@@ -432,7 +432,7 @@ local per_page = config("app.pagination.per_page", 15)
 - **`luajit: command not found`**: Install LuaJIT via Homebrew (`brew install luajit`) or `apt install luajit`. Do not alias `lua` to `luajit` — PUC-Rio Lua lacks `ffi` and `bit`.
 - **HTML does not render or throws a syntax error near `<`**: Wrap multi-line JSX inside parentheses: `return (<main>...</main>)`. Also check that every opened tag is closed (self-closing tags need `/>`, such as `<input ... />`).
 - **Clicking a button does nothing**: Event handler props in JSX are camelCase (`onClick`, `onInput`, `onChange`, `onSubmit`), not lowercase (`onclick`). Also check that `<button type="button">` is used when the button is not meant to submit an HTML `<form>`.
-- **Variable does not update the page when changed**: Reactive state must be declared at the top level of the component function with `local`, not inside an `if` block or `for` loop, and not as a Lua global.
+- **Variable does not update the page when changed**: Reactive state must be declared at the top level of the component function with `local`, not inside an `if` block or `for` loop, and not as a Lua global. (Values computed from it in an `if` do update: see [Conditions: `if`](components.md#conditions-if).)
 - **`APP_KEY must be at least 32 bytes in production`** or **`APP_KEY is not set: production needs APP_KEY`**: When `APP_ENV=production` or `LYN_ENV=production`, generate a strong key with `openssl rand -hex 32` (or `./bin/lynlua service:keygen`; both print 64 random hex characters) and put it in the project's `.env` or the environment of the server process. If it is in both, the environment's value is used: check that an empty or old `APP_KEY` there isn't hiding the one in `.env` (see [Environment Variables Lyn Reads](#environment-variables-lyn-reads)).
 - **Upgrading an app built on an older Lyn Lua**: read [Upgrading an Existing App](upgrading.md) first.
 

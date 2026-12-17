@@ -67,6 +67,8 @@ JSX in Lyn Lua feels familiar if you have seen HTML or React, with Lua expressio
 {#items == 0 and <p>No items yet.</p> or <p>{#items} items found.</p>}
 ```
 
+  For more than a tag or two, use [`if` in the component's body](#conditions-if).
+
 - **Lists and `key={...}`**: use `table_map(list, function(item, i) ... end)` and always pass a unique `key={item.id}` on each returned root element so the DOM updater diffs items cleanly:
 
 ```lua
@@ -127,6 +129,112 @@ function CartSummary()
 end
 ```
 
+A local assigned in the branches of an `if` is a derived value too: see [Conditions: `if`](#conditions-if).
+
+### Conditions: `if`
+
+An `if` that reads state works the way it reads. Values assigned in its branches update in the browser, and so does
+the markup the component returns from them:
+
+```lua
+function Inbox(user)
+  local messages = load_messages(user)
+  local open = nil
+
+  local label = "No messages"
+  if #messages > 9 then
+    label = "Lots of messages"
+  elseif #messages > 0 then
+    label = #messages .. " messages"
+  end
+
+  if open then
+    return <article><button onClick={function() open = nil end}>Back</button><p>{open.body}</p></article>
+  end
+  return (
+    <section>
+      <h2>{label}</h2>
+      <ul>{table_map(messages, function(m)
+        return <li key={m.id} onClick={function() open = m end}>{m.subject}</li>
+      end)}</ul>
+    </section>
+  )
+end
+```
+
+When `open` changes, the browser renders the markup of the return that now applies, with its handlers; `return nil`
+(or a bare `return`) shows nothing. `elseif`, nested `if`s, `do ... end`, a `local label` without a value, loops that
+build a value and markup assigned in a branch (`panel = <div>...</div>`) work too. `Page.title()`, `Page.head()` and
+`Page.redirect()` follow the same paths: after `if open then return ... end`, a title applies only while that return
+doesn't.
+
+#### Branches for Some Visitors Only
+
+The server decides a condition that reads no state. The browser gets the answer, and the page carries nothing that
+only the other branch reads:
+
+```lua
+function Salaries(is_admin)
+  local open = state(false)
+  if not is_admin then
+    return <p onClick={function() open = not open end}>{open and "Ask your manager for access." or "Not for you"}</p>
+  end
+  local rows = db("staff"):select("name", "salary"):get()
+  if open then
+    return <ul>{table_map(rows, function(r) return <li key={r.name}>{r.name}: {r.salary}</li> end)}</ul>
+  end
+  return <button onClick={function() open = true end}>Show salaries</button>
+end
+```
+
+A visitor who isn't an admin gets no `rows`. The same goes for:
+
+- values assigned in branches (`if is_admin then label = secret end`), also after a return in the same branch;
+- the part of a condition that reads no state, in either order (`if open and is_admin then`), negated or not;
+- a local that holds such a condition, also one set in steps
+  (`local show = open; if not is_admin then show = false end; if show then ...`);
+- `and`/`or` in markup and in values (`{is_admin and secret or "hidden"}`, `"Cost: " .. (is_admin and cost or "?")`).
+
+Such a condition can use anything Lua can, as it never runs in the browser. The server decides it once, when it
+renders the page, also behind an `if` on state that the page doesn't show yet.
+
+It doesn't cover these:
+
+- The markup's own text and code, in every branch, is in the page's JavaScript. A secret doesn't belong in it as a
+  literal: data belongs in variables.
+- A function the browser runs (an event handler, a `local function`, the function given to `table_map`) gets every value
+  it reads, whatever conditions are inside it. So `if can_see(open) then`, with a local function, is one condition that
+  reads state, and `onClick={function() if is_admin then out = secret end end}` sends `secret` with the button. Put
+  `if is_admin then` around the markup. A comparison (`show == true`) is one condition too.
+- A table is sent whole when browser code reads a part of it. Leave out columns that not everyone may see.
+- The server doesn't relate two conditions on state: in `if open then ... end if open then ... end` it doesn't know
+  that both hold at the same time.
+
+#### What Can't Be Followed
+
+The browser never shows an old value in silence: what it can't recompute is a compile error with the file, the line and
+what to do, when browser code reads the value.
+
+| Code | Do this |
+| --- | --- |
+| State assigned in the body from state, or in an `if` on state (`if n > 3 then n = 3 end`) | Change it in the event handler, or give the computed value a local of its own. (An `if` that reads no state may give state its first value.) |
+| `state()` and the like, or a local that a handler changes, in a branch or after a return that depends on state | Declare it at the top of the component |
+| A value computed after a return that depends on state, in steps (`table.insert(list, x)`) | Compute it above that `if` |
+| A server function in a loop that depends on state, or called by a local function while markup renders | Let a server function return the finished value, or keep what it gives in state |
+| A `return` or `Page.*` in a loop, or a `goto`, when what the component returns depends on state | Find the value in the loop and return after it; use `if`/`else` |
+| A table from the server changed in place (`table.insert(rows, n)`) depending on state | `table_merge(rows, { n })`, or start from a new table |
+| Several results of a call in a branch on state (`a, b = pick()`) | Return a table and read its fields |
+| A component from another file with parts that change, in a return the browser renders | Keep it outside the choice: `local body ... return <Layout>{body}</Layout>` |
+| A handler that came in as a prop, in markup the browser renders | Write the handler in this component |
+
+For example:
+
+```text
+ui/pages/stock.lynl:8:5: 'n' is state (an event handler changes it, or it is declared with state()), and this assignment
+is in an `if` (or a loop) that depends on state. The body runs once, on the server, so the browser would not do this
+again when the state changes. Change it in the event handler, or give the computed value a local of its own
+```
+
 ### Local Handlers
 
 You can organize complex event logic using top-level `local function name(...) ... end` declarations (or compact arrow syntax `local inc = () => count = count + 1`). Local handlers are compiled into the component's browser JS and can mutate reactive state and call server RPCs cleanly. A `local function` is also kept in the server code, so markup can call it while rendering (`{label(status)}`); an arrow function exists in the browser only.
@@ -137,7 +245,7 @@ A component may be written on one line (`function Badge(text) return <span class
 
 ### Important Rule: Top-Level Declarations Only
 
-`state()`, `context()`, `live()`, and `call()` **must** be declared at the top level of a component function — never inside `if`, `for`, or `while` blocks. The compiler raises a `CompileError` if you nest them. Also, reactive variable names cannot collide with a component parameter name. A declaration may span several lines (an options table, say), in a page or in any other component.
+`state()`, `context()`, `live()`, and `call()` **must** be declared at the top level of a component function — never inside `if`, `for`, or `while` blocks, nor after a `return` that depends on state. The compiler raises a `CompileError` otherwise. (Reading state in an `if` is fine: see [Conditions: `if`](#conditions-if).) Also, reactive variable names cannot collide with a component parameter name. A declaration may span several lines (an options table, say), in a page or in any other component.
 
 ## Rule 4: Direct Server RPCs (Zero `async`/`await`)
 
@@ -408,7 +516,7 @@ The global `Page` object (`lyn.runtime.page`) lets any component set page-level 
 
 | Method | Purpose |
 | --- | --- |
-| `Page.title("My Page")` | Sets `<title>My Page</title>` (reactive if argument depends on state) |
+| `Page.title("My Page")` | Sets `<title>My Page</title>` (reactive if its argument, or an `if` or a return around it, depends on state) |
 | `Page.meta("description", "...")` | Emits an escaped `<meta name="..." content="...">` tag in `<head>` |
 | `Page.head('<link rel="stylesheet" href="/app.css">')` | Appends raw HTML into `<head>` |
 | `Page.path()` | Returns the current request URL path |
@@ -448,6 +556,7 @@ Always keep this security boundary in mind:
 | --- | --- | --- |
 | Lowercase server functions (`function save_note(...)`) | Yes (100%) | Never — only its function name for RPC |
 | Server-only locals used only to compute other server values | Yes | Never |
+| Values only a branch [the server rules out](#branches-for-some-visitors-only) reads (`if is_admin then ... end`) | Yes | Never — but the text and code written in the branch is in the page's JavaScript |
 | Reactive `local` variables, `state()`, `context()`, props read by JSX or handlers | Initialized on server | Serialized as JSON into the island's hydration data |
 | `db("users"):get()` rows assigned to a reactive variable | Queried on server | Every column in those rows is sent to the browser! |
 
@@ -460,6 +569,7 @@ Always keep this security boundary in mind:
 - **Concatenating strings with `+`**: In Lua, `+` is numeric addition and throws on strings. Concatenate strings with `..` (for example `class={"card " .. activeClass}`).
 - **Mutating an array in place (`table.insert(items, x)`) without reassigning**: Prefer `items = table_merge(items, { x })` or `items = table_filter(items, ...)` so the reactive setter fires cleanly.
 - **Recursion without an end**: a component (or function) that calls itself renders as deep as you need (more than 1,000 levels of nested components work). Past LuaJIT's stack limit, the request fails with a `stack overflow` error: a `500` for that request, logged with the `.lynl` line; other requests are not affected.
+- **`... is computed after a return that depends on state`, `... is state, and this assignment ...`**: see [What Can't Be Followed](#what-cant-be-followed).
 - **Putting `state()` inside an `if` branch**: Move all `state()`, `context()`, `live()`, and `call()` declarations to the top level of the component function.
 
 ## Try It Yourself

@@ -107,7 +107,8 @@ written as an escape (`"\ud800"`) reads as U+FFFD.
 
 ## Statements in Handlers
 
-Handlers, local functions and derived values compile statement by statement. All of Lua's statements compile:
+Handlers, local functions and derived values (with the `if`s and loops of the component's body that they come from, see
+[Conditions: `if`](components.md#conditions-if)) compile statement by statement. All of Lua's statements compile:
 `if`/`elseif`, numeric and generic `for` (`pairs`, `ipairs`, `string.gmatch`), `while`, `repeat ... until`,
 `do ... end`, `break`, `goto continue` with a `::continue::` label at the end of the loop body, `local a, b = f()`
 with functions that return several values (`string.find`, `string.match`, `string.gsub`, `string.byte`, `pcall`),
