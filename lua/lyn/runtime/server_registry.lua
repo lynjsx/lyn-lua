@@ -72,6 +72,11 @@ function M.register_symbol(fqn, fn, info)
   }
 end
 
+function M.is_exposed(fqn)
+  local sym = M.get_symbol(fqn)
+  return exposed_rpcs[fqn] == true or (sym ~= nil and sym.is_rpc == true)
+end
+
 function M.expose_rpc(fqn)
   exposed_rpcs[fqn] = true
   if symbols[fqn] then symbols[fqn].is_rpc = true end
@@ -207,6 +212,13 @@ local function normalize_host(host, origin)
   return host .. ":" .. ((scheme and scheme:lower() == "https") and "443" or "80")
 end
 
+-- The app-wide guard for server functions: anything but true refuses.
+function M.check_guard(fqn, raw_args, req)
+  if type(config.guard) == "function" and config.guard(fqn, raw_args, req) ~= true then
+    RpcError.raise("Forbidden", 403)
+  end
+end
+
 -- Invoke a single registered RPC function with full security, attributes, and Mesh checks.
 function M.invoke(fqn, raw_args, req)
   local Mesh = require("lyn.service.mesh")
@@ -224,10 +236,12 @@ function M.invoke(fqn, raw_args, req)
 
   if is_remote then
     -- The guard decides here too: the call leaves with this node's service token.
-    if type(config.guard) == "function" and config.guard(sym and sym.fqn or fqn, raw_args, req) ~= true then
-      RpcError.raise("Forbidden", 403)
-    end
-    return Mesh.call(target_svc, fqn, raw_args)
+    M.check_guard(sym and sym.fqn or fqn, raw_args, req)
+    -- So do the function's own annotations, when this node knows it: nothing is signed for a visitor they refuse, and
+    -- only here is the visitor's address known.
+    return Attributes.call_for_rpc(sym and sym.meta, req, function()
+      return Mesh.call(target_svc, fqn, raw_args)
+    end, sym and sym.fqn or fqn)
   end
 
   -- Isolated split node refuses functions belonging to other services
@@ -238,12 +252,7 @@ function M.invoke(fqn, raw_args, req)
     end
   end
 
-  if type(config.guard) == "function" then
-    local ok = config.guard(sym.fqn, raw_args, req)
-    if ok ~= true then
-      RpcError.raise("Forbidden", 403)
-    end
-  end
+  M.check_guard(sym.fqn, raw_args, req)
 
   local bound, n_args = M.bind_args(sym, raw_args, req)
   return Attributes.call_for_rpc(sym.meta, req, function()

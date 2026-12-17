@@ -10,6 +10,7 @@ local defined = {}        -- key -> { key, label, group, description }
 local resolvers = {}      -- list of fn(user) -> list of keys
 local grants = {}         -- key -> fn(user) -> bool
 local user_cache = {}     -- tostring(uid) -> effective set
+local request_rules = nil -- { grants, resolvers } added while a request is handled: they end with it
 local connection = "default"
 local tables_ready = {}
 -- Forget "tables ready" when the connection changes (B4): a fresh database must get its tables again.
@@ -19,6 +20,7 @@ Db.on_change(function(name)
 end)
 
 function M.is_active()
+  if request_rules and (#request_rules.resolvers > 0 or next(request_rules.grants) ~= nil) then return true end
   if next(defined) ~= nil or #resolvers > 0 or next(grants) ~= nil then return true end
   return tables_ready[connection] == true
 end
@@ -103,12 +105,38 @@ function M.define(key, opts)
   return rec
 end
 
+-- Rules added at startup (bootstrap.lua) hold for the process. One added by code that handles a request holds for that
+-- request only: it must not reach the next visitor.
 function M.resolve_using(fn)
-  resolvers[#resolvers + 1] = fn
+  local list = request_rules and request_rules.resolvers or resolvers
+  list[#list + 1] = fn
+  user_cache = {}
 end
 
 function M.grant(key, fn)
-  grants[key] = fn
+  local rules = request_rules and request_rules.grants or grants
+  rules[key] = fn
+end
+
+-- Runs fn as the handling of one request.
+function M.for_request(fn, ...)
+  local outer = request_rules
+  request_rules = { grants = {}, resolvers = {} }
+  local res = { pcall(fn, ...) }
+  request_rules = outer
+  user_cache = {}
+  if not res[1] then error(res[2], 0) end
+  return unpack(res, 2, 5)
+end
+
+-- Runs fn as part of startup, also when the first request triggers it (bootstrap.lua, loading .lynl files).
+function M.for_startup(fn, ...)
+  local outer = request_rules
+  request_rules = nil
+  local res = { pcall(fn, ...) }
+  request_rules = outer
+  if not res[1] then error(res[2], 0) end
+  return unpack(res, 2, 5)
 end
 
 function M.matches(granted_key, required_key)
@@ -153,10 +181,12 @@ function M.effective_permissions(user)
   end
 
   -- 1. Custom resolvers
-  for _, fn in ipairs(resolvers) do
-    local res = fn(user)
-    if type(res) == "table" then
-      for _, k in ipairs(res) do add(k) end
+  for _, from in ipairs({ resolvers, request_rules and request_rules.resolvers or {} }) do
+    for _, fn in ipairs(from) do
+      local res = fn(user)
+      if type(res) == "table" then
+        for _, k in ipairs(res) do add(k) end
+      end
     end
   end
 
@@ -187,9 +217,8 @@ function M.effective_permissions(user)
 end
 
 local function check_single(key, user, eff)
-  if grants[key] then
-    if grants[key](user) == true then return true end
-  end
+  local rule = request_rules and request_rules.grants[key] or grants[key]
+  if rule and rule(user) == true then return true end
   for _, g in ipairs(eff) do
     if M.matches(g, key) then return true end
   end
@@ -477,6 +506,7 @@ function M.reset()
   resolvers = {}
   grants = {}
   user_cache = {}
+  request_rules = nil
   tables_ready = {}
   connection = "default"
 end

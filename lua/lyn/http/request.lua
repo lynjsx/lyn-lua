@@ -43,6 +43,10 @@ function M.path_of(uri)
   local p = tostring(uri or "/"):match("^([^?#]*)") or "/"
   if p == "" then p = "/" end
   if p:sub(1, 1) ~= "/" then p = "/" .. p end
+  -- One spelling per path: the router takes "/admin/" for "/admin", so a middleware that
+  -- compares req.path must see the same. req.uri keeps what was sent.
+  p = str.rtrim_char(p, "/")
+  if p == "" then return "/" end
   return p
 end
 

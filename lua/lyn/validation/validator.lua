@@ -204,9 +204,12 @@ local function is_boolean_val(v)
   return false
 end
 
+-- Longest value the regex rule looks at. Lua patterns backtrack: "[a-z]+\\d" on 80 KB of letters took 16 seconds.
+local MAX_REGEX_INPUT = 4096
+
 -- Convert simple regex `/pattern/flags` to Lua pattern for common cases
 local function match_regex(value, param)
-  if type(value) ~= "string" then return false end
+  if type(value) ~= "string" or #value > MAX_REGEX_INPUT then return false end
   local pat = param or ""
   local case_i = false
   local first = pat:sub(1, 1)

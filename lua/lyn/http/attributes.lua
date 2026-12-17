@@ -92,11 +92,16 @@ function M.call_for_rpc(meta, req, fn, fqn)
   if #mws == 0 then
     return fn()
   end
-  local result = nil
-  Pipeline.run(req, mws, function()
+  local result, reached = nil, false
+  local res = Pipeline.run(req, mws, function()
+    reached = true
     result = fn()
     return Response.new(200, {}, "")
   end)
+  -- A middleware that answered with a refusal: the caller gets an error, not an empty success.
+  if not reached and Response.is_response(res) and res.status >= 400 then
+    RpcError.raise(res.status == 401 and "Unauthenticated" or "Forbidden", res.status)
+  end
   return result
 end
 

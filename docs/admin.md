@@ -272,6 +272,8 @@ Permissions.grant("tasks.delete", function(user)
 end)
 ```
 
+Rules added in `bootstrap.lua` hold for the whole process. `resolve_using` and `grant` called while a request is handled hold for that request only.
+
 ## Common Mistakes & Troubleshooting
 
 - **`Unguarded Lyn Admin cannot be enabled when APP_ENV/LYN_ENV is production`**: Pass `ability = "admin"`, `guard = fn`, `authenticate = fn`, or set `LYN_ADMIN_PASSWORD_HASH` in `.env` before deploying to production.

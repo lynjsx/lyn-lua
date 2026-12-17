@@ -187,8 +187,10 @@ function M:boot()
   if self.bootstrap_file and fs.is_file(self.bootstrap_file) then
     local chunk, err = loadfile(self.bootstrap_file, "t")
     if not chunk then error("Bootstrap syntax error (" .. self.bootstrap_file .. "): " .. tostring(err)) end
-    local ret = chunk(self)
-    if type(ret) == "function" then ret(self) end
+    require("lyn.permissions").for_startup(function()
+      local ret = chunk(self)
+      if type(ret) == "function" then ret(self) end
+    end)
   end
 end
 
@@ -409,6 +411,44 @@ function M:rebuild_routes()
 
   rt:finalize()
   self._routes = rt
+
+  -- @rate_limit, @middleware and @csrf apply to a request. On a component that no route leads to (a part of a page, a
+  -- layout, the 404 page) they would do nothing. Neither would @auth on a layout or the 404 page: the pages in a
+  -- layout are routes of their own.
+  local routed, wrapper = {}, {}
+  for _, p in ipairs(rt.pages) do routed[p.component] = true end
+  for _, fqn in pairs(layouts_by_dir) do wrapper[fqn] = true end
+  if rt.not_found then wrapper[rt.not_found.component] = true end
+  for _, abs in ipairs(self._files) do
+    local comp = self._compiled[abs]
+    for _, c in ipairs(comp and comp.components or {}) do
+      local m = c.meta or {}
+      local tag = (m.rate_limit and "@rate_limit") or (#(m.middlewares or {}) > 0 and "@middleware") or (m.csrf ~= nil and "@csrf")
+        or (m.auth and wrapper[c.fqn] and "@auth")
+      if tag and not routed[c.fqn] then
+        self._problems[#self._problems + 1] = CompileError.new(tag .. " has no effect on " .. c.name
+          .. ", which isn't a page: put it on the page, the endpoint or the server function", comp.path, c.line or 1, 1)
+      end
+    end
+  end
+end
+
+-- A guard decides about calls from outside: an endpoint, a call from the browser or another service, the console. On a
+-- function that only this app's own Lua code calls it never runs, so it would only look protected.
+function M:check_unreachable_guards()
+  for _, abs in ipairs(self._files) do
+    local comp = self._compiled[abs]
+    for _, f in ipairs(comp and comp.functions or {}) do
+      local m = f.meta or {}
+      local tag = (m.auth and "@auth") or (m.permissions and #m.permissions > 0 and "@permission")
+        or (m.rate_limit and "@rate_limit") or (m.middlewares and #m.middlewares > 0 and "@middleware")
+      if tag and #(m.routes or {}) == 0 and m.admin == nil and not m.service and not ServerRegistry.is_exposed(f.fqn) then
+        self._problems[#self._problems + 1] = CompileError.new(tag .. " has no effect on " .. f.name
+          .. "(): only this app's own code calls it, and guards check calls from outside. Put the guard on the page or "
+          .. "endpoint that uses it, or check Auth.can()/is_allowed() inside the function", comp.path, f.line or 1, 1)
+      end
+    end
+  end
 end
 
 function M:load_compiled(comp)
@@ -418,7 +458,7 @@ function M:load_compiled(comp)
     error("Compiled Lua load error in " .. comp.path .. ": " .. tostring(err))
   end
   -- Share globals for cross-file component/function calls inside the project
-  local exports = chunk()
+  local exports = require("lyn.permissions").for_startup(chunk)
   if type(exports) == "table" then
     for k, v in pairs(exports) do
       _G[k] = v
@@ -496,6 +536,7 @@ function M:refresh(force)
   end
 
   self:rebuild_routes()
+  self:check_unreachable_guards()
   return self._recompiled
 end
 

@@ -202,6 +202,8 @@ function M:serve_static(path)
   local pub = self.project:public_path()
   if not pub then return nil end
   if path:find("..", 1, true) or path:find("[%z\\]") then return nil end
+  -- "//reports/x.pdf" is not "/reports/x.pdf" to a middleware that checks the prefix
+  if path:find("//", 1, true) then return nil end
   local rel = path:gsub("^/+", "")
   if rel == "" then return nil end
   -- H-10: no dotfiles or dot-directories (.env, .git/...), except /.well-known/.
@@ -301,7 +303,11 @@ end
 
 -- Core request dispatcher: accepts Request object OR (method, uri, headers, body). Always returns a Response: an
 -- error outside the app's own pipeline (session store, Studio, Admin) is reported and answered with a plain 500.
-function M:handle(req_or_method, uri, headers, body)
+function M:handle(...)
+  return require("lyn.permissions").for_request(self.handle_request, self, ...)
+end
+
+function M:handle_request(req_or_method, uri, headers, body)
   local Db = require("lyn.db.db")
   local open = Db.open_transactions()
   local ok, res, req = pcall(self._handle, self, req_or_method, uri, headers, body)

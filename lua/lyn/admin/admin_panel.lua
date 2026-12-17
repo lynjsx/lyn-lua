@@ -834,6 +834,8 @@ function M:_api_invoke(req)
 
   local t0 = fs.hrtime_ms()
   local ok, res = pcall(function()
+    -- The app's own rule for server functions (ServerRegistry.configure({ guard = ... })) holds here too.
+    if not id:find("^endpoint:") and not id:find("^registered:") then ServerRegistry.check_guard(target.sym.fqn, args, req) end
     local bound, n_args = ServerRegistry.bind_args(target.sym, args, req)
     return Attributes.call_for_rpc(target.sym.meta, req, function()
       return target.fn(unpack(bound, 1, n_args))

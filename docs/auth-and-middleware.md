@@ -300,6 +300,23 @@ Options of `Lyn.App.new(project, opts)`, each with an environment variable:
 
 In production `APP_KEY` (32 bytes or more, for example from `openssl rand -hex 32`) is required: the app refuses to start without it.
 
+### Where the guard annotations work
+
+| Target | `@auth`, `@permission` | `@middleware`, `@rate_limit` |
+| --- | --- | --- |
+| Page, endpoint, RPC (also in a batch), admin function called from the console | refused with a redirect, `401`, `403` | refused, `429` |
+| Component inside a page | not rendered (a `@permission` fallback is shown) | compile error |
+| `Layout` | `@permission` hides the layout and the page in it; `@auth` is a compile error: put it on the pages | compile error |
+| `NotFound` | `@permission` hides it; `@auth` is a compile error | compile error |
+| A server function your own Lua code calls, also `live(get_orders())` while a page renders | runs: guards check calls from outside, so guard the page too | runs |
+| A server function only your own code can reach | compile error | compile error |
+
+An annotation that could not do anything is a **compile error**, so nothing is left open by accident: a misspelled one (`-- @atuh`), one separated from its function by a blank line or other code, one above a `local function`, `--- @auth`, unknown options, constants (`-- @auth(ADMIN)`), surplus arguments, or text after it (`-- @auth('admin') -- staff`).
+
+A component with a guard can't be used inside markup that changes in the browser (`{open and <Salaries /> or ...}`): its content would be part of the page's JavaScript, for everyone. Render it outside that expression, or fetch the data from a guarded server function.
+
+In middleware, `req.path` never ends in `/` (except `/` itself), the same as for the router; `req.uri` is what the browser sent.
+
 ---
 
 ## 5. Rate Limiting (`lyn.auth.rate_limiter`) & SSRF-Safe `Outbound` (`lyn.http.outbound`)

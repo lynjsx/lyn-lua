@@ -168,7 +168,7 @@ You can also call `local ok, result_or_errors = Validator.check(data, rules, mes
 | 14 | `alpha_num` | ASCII letters and digits only (`A-Z`, `a-z`, `0-9`). |
 | 15 | `slug` | Lowercase alphanumeric kebab slug (`"my-post-1"`, no `--` or trailing `-`). |
 | 16 | `date` | Valid calendar `YYYY-MM-DD` date (checks leap years and month lengths!). |
-| 17 | `regex:/pat/i` | Regex/pattern match (pipe-safe splitter so alternation inside `regex:` works cleanly). |
+| 17 | `regex:/pat/i` | Regex/pattern match on values up to 4096 bytes; longer ones don't match (pipe-safe splitter so alternation inside `regex:` works cleanly). |
 | 18 | `min:N` | Minimum numeric value (with numeric rule), string length, or table entry count. |
 | 19 | `max:N` | Maximum numeric value (with numeric rule), string length, or table entry count. |
 | 20 | `between:LO,HI` | Numeric value, string length, or table size in `[LO, HI]`. |

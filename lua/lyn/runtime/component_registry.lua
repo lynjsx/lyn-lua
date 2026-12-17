@@ -68,14 +68,17 @@ function M.used_js()
   return table.concat(chunks, "\n")
 end
 
-function M.render(fqn, props)
+-- What a visitor who may not see the component gets instead (@auth, @permission), or nil when they may see it.
+function M.refusal(fqn)
   local entry = M.get(fqn)
-  if not entry then
-    error("Unknown Lyn component: '" .. tostring(fqn) .. "'")
+  -- @auth on a component that isn't a page: guests, and users without the ability, get nothing. (A page's own @auth
+  -- has answered with a redirect or 403 before this.)
+  local auth = entry and entry.meta and entry.meta.auth
+  if auth then
+    local Auth = require("lyn.auth.auth")
+    if Auth.guest() or (auth.ability and not Auth.can(auth.ability)) then return RawHtml.new("") end
   end
-
-  -- Enforce @permission attributes on component
-  local perms = entry.meta and entry.meta.permissions
+  local perms = entry and entry.meta and entry.meta.permissions
   if perms and #perms > 0 then
     local Permissions = require("lyn.permissions")
     for _, perm in ipairs(perms) do
@@ -84,6 +87,17 @@ function M.render(fqn, props)
       end
     end
   end
+  return nil
+end
+
+function M.render(fqn, props)
+  local entry = M.get(fqn)
+  if not entry then
+    error("Unknown Lyn component: '" .. tostring(fqn) .. "'")
+  end
+
+  local refused = M.refusal(fqn)
+  if refused then return refused end
 
   if entry.interactive and not used_set[entry.fqn] then
     used_set[entry.fqn] = true
