@@ -248,7 +248,8 @@ function M.decode(str, opts)
       fail("malformed number '" .. raw .. "'")
     end
     local n = tonumber(raw)
-    if not n then fail("invalid number '" .. raw .. "'") end
+    if not n then fail("invalid number '" .. raw:sub(1, 40) .. "'") end
+    if n == math.huge or n == -math.huge then fail("number out of range") end
     pos = e + 1
     return n
   end

@@ -11,6 +11,7 @@ local Session = require("lyn.auth.session")
 local Permissions = require("lyn.permissions")
 local crypto = require("lyn.util.crypto")
 local json = require("lyn.util.json")
+local str = require("lyn.util.str")
 local fs = require("lyn.util.fs")
 
 local M = {}
@@ -19,10 +20,10 @@ local function coerce_param(val, pinfo)
   if val == nil then return pinfo.has_default and pinfo.default or nil end
   local t = (pinfo.type or "string"):lower()
   if t == "int" or t == "integer" then
-    local n = tonumber(val)
+    local n = str.decimal(val)
     return n and math.floor(n) or 0
   elseif t == "float" or t == "number" then
-    return tonumber(val) or 0
+    return str.decimal(val) or 0
   elseif t == "bool" or t == "boolean" then
     local low = tostring(val):lower()
     return low == "1" or low == "true" or low == "yes" or low == "on"
@@ -149,7 +150,7 @@ function M.render(project, route, route_params, req, opts)
   if opts.skip_attributes then
     return execute_render()
   end
-  return Attributes.wrap_http(route.meta, true, req, execute_render)
+  return Attributes.wrap_http(route.meta, true, req, execute_render, "page " .. tostring(route.path))
 end
 
 function M.render_not_found(project, req, opts)

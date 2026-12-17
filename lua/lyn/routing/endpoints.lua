@@ -6,6 +6,7 @@ local RpcError = require("lyn.runtime.rpc_error")
 local UploadedFile = require("lyn.http.uploaded_file")
 local Security = require("lyn.http.security")
 local json = require("lyn.util.json")
+local str = require("lyn.util.str")
 
 local M = {}
 
@@ -15,11 +16,11 @@ local function coerce_value(raw, p)
   end
   local t = (p.type or "mixed"):lower()
   if t == "int" or t == "integer" then
-    local n = tonumber(raw)
+    local n = str.decimal(raw)
     if not n then RpcError.raise("Parameter '" .. p.name .. "' must be an integer", 422) end
     return math.floor(n)
   elseif t == "float" or t == "number" then
-    local n = tonumber(raw)
+    local n = str.decimal(raw)
     if not n then RpcError.raise("Parameter '" .. p.name .. "' must be a number", 422) end
     return n
   elseif t == "bool" or t == "boolean" then
@@ -122,7 +123,7 @@ function M.dispatch(ep, route_params, req)
       return res
     end
     return Response.json(res, 200)
-  end)
+  end, ep.method .. " " .. ep.path)
 end
 
 return M

@@ -1,8 +1,21 @@
 -- String, HTML, URL, CSV, inflection, and table utilities shared across Lyn Lua.
 local M = {}
 
+-- Length of s without the trailing bytes that is_tail(byte) accepts. A backwards scan: gsub("%s+$", "") is quadratic
+-- on a long run of spaces that is not at the end.
+local function tail_len(s, is_tail)
+  local n = #s
+  while n > 0 and is_tail(s:byte(n)) do n = n - 1 end
+  return n
+end
+
+local function is_space(b) return b == 32 or (b >= 9 and b <= 13) end
+
 function M.trim(s)
-  return (tostring(s or ""):gsub("^%s+", ""):gsub("%s+$", ""))
+  s = tostring(s or "")
+  local first = s:find("%S")
+  if not first then return "" end
+  return s:sub(first, tail_len(s, is_space))
 end
 
 function M.ltrim(s)
@@ -10,7 +23,32 @@ function M.ltrim(s)
 end
 
 function M.rtrim(s)
-  return (tostring(s or ""):gsub("%s+$", ""))
+  s = tostring(s or "")
+  return s:sub(1, tail_len(s, is_space))
+end
+
+-- s without trailing occurrences of the one-byte string ch, in linear time.
+function M.rtrim_char(s, ch)
+  s = tostring(s or "")
+  local c = ch:byte()
+  return s:sub(1, tail_len(s, function(b) return b == c end))
+end
+
+-- A finite number from request input: a number, or a plain decimal string ("12", "-3.5", "1e3", spaces around).
+-- nil for everything else tonumber() takes: "nan", "inf", "0x1F", "0b1", "1e999".
+function M.decimal(v)
+  local n
+  if type(v) == "number" then
+    n = v
+  elseif type(v) == "string" and #v <= 400 then
+    local s = M.trim(v)
+    local mant, exp = s:match("^[+-]?([%d.]+)(.*)$")
+    if not mant or not (mant:find("^%d+%.?%d*$") or mant:find("^%.%d+$")) then return nil end
+    if exp ~= "" and not exp:find("^[eE][+-]?%d+$") then return nil end
+    n = tonumber(s)
+  end
+  if n == nil or n ~= n or n == math.huge or n == -math.huge then return nil end
+  return n
 end
 
 function M.starts_with(s, prefix)
@@ -74,6 +112,7 @@ local HTML_ENTITIES = {
 }
 
 local function utf8_char(cp)
+  if cp > 0x10FFFF or (cp >= 0xD800 and cp <= 0xDFFF) then return "\239\191\189" end -- U+FFFD
   if cp <= 0x7F then return string.char(cp)
   elseif cp <= 0x7FF then return string.char(0xC0 + math.floor(cp / 64), 0x80 + (cp % 64))
   elseif cp <= 0xFFFF then
@@ -81,6 +120,17 @@ local function utf8_char(cp)
   else
     return string.char(0xF0 + math.floor(cp / 262144), 0x80 + (math.floor(cp / 4096) % 64), 0x80 + (math.floor(cp / 64) % 64), 0x80 + (cp % 64))
   end
+end
+
+-- Text for one log entry (H-40): request data in it can't start a new line, move the cursor or colour the terminal.
+-- Line breaks become "\\n" (escaped), other control characters "\\xNN".
+function M.log_safe(v, max)
+  local s = tostring(v)
+  if max and #s > max then s = s:sub(1, max) .. "..." end
+  return (s:gsub("[%c\127]", function(c)
+    if c == "\n" then return "\\n" elseif c == "\t" then return " " end
+    return string.format("\\x%02x", c:byte())
+  end):gsub("\194[\128-\159]", function(c) return string.format("\\x%02x", c:byte(2)) end))
 end
 
 function M.decode_html_entities(s)
@@ -155,7 +205,7 @@ end
 
 function M.snake_case(s)
   local res = tostring(s or ""):gsub("([a-z0-9])([A-Z])", "%1_%2"):gsub("[%-%s]+", "_"):lower()
-  return (res:gsub("^_+", ""):gsub("_+$", ""))
+  return M.rtrim_char((res:gsub("^_+", "")), "_")
 end
 
 function M.pascal_case(s)

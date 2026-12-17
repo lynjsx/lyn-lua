@@ -104,7 +104,7 @@ function M:for_component(fqn)
 end
 
 local function norm_req_path(p)
-  local clean = tostring(p or "/"):gsub("/+$", "")
+  local clean = str.rtrim_char(p or "/", "/")
   return clean == "" and "/" or clean
 end
 
