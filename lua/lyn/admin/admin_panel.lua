@@ -11,6 +11,8 @@ local ValidationError = require("lyn.validation.validation_error")
 local Auth = require("lyn.auth.auth")
 local Session = require("lyn.auth.session")
 local RateLimiter = require("lyn.auth.rate_limiter")
+local Security = require("lyn.http.security")
+local Signing = require("lyn.auth.signing")
 local Permissions = require("lyn.permissions")
 local Db = require("lyn.db.db")
 local Schema = require("lyn.db.schema")
@@ -40,10 +42,27 @@ function M.has_env_credentials()
   return env_str("LYN_ADMIN_PASSWORD_HASH") ~= nil or env_str("LYN_ADMIN_PASSWORD") ~= nil
 end
 
-local function is_loopback(ip)
-  local low = str.trim(ip or ""):lower()
-  return low == "127.0.0.1" or low == "::1" or low == "localhost" or low == "::ffff:127.0.0.1"
+local function is_local(req, raw_peer)
+  return Security.is_local_request(req, raw_peer)
 end
+
+-- How the admin session was signed in, and for environment credentials a fingerprint of them.
+local SESSION_VIA = "_lyn_admin_via"
+local function env_fingerprint()
+  return "env:" .. Signing.mac("admin-env-login", table.concat({
+    env_str("LYN_ADMIN_EMAIL") or "", env_str("LYN_ADMIN_USER") or "",
+    env_str("LYN_ADMIN_PASSWORD_HASH") or env_str("LYN_ADMIN_PASSWORD") or "",
+  }, "\n"))
+end
+
+-- Sign-in attempts per account, from any address, besides the limit per address: guessing spread over many
+-- addresses stops here. Higher than the per-address limit, so one person's mistakes don't lock an account.
+M.MAX_LOGINS_PER_ADDRESS = 10 -- per minute
+M.MAX_LOGINS_PER_ACCOUNT = 30 -- per 5 minutes
+
+-- Who may change roles, groups and permissions: see M:_rbac_is_full() below.
+M.RBAC_ABILITY = "admin.rbac"
+local ADMIN_ROLES = { admin = true, super = true, superadmin = true, super_admin = true, owner = true }
 
 local function is_ip(s)
   local a, b, c, d = (s or ""):match("^(%d+)%.(%d+)%.(%d+)%.(%d+)$")
@@ -148,7 +167,16 @@ end
 
 function M:_admin_session_user()
   local v = Session.get(SESSION_KEY)
-  return type(v) == "table" and v or nil
+  if type(v) ~= "table" then return nil end
+  -- The sign-in holds only while what it was based on does: changed LYN_ADMIN_* credentials, or an account that was
+  -- deleted or got a new password, end it.
+  local via = Session.get(SESSION_VIA)
+  if via == "auth" then
+    if not Auth.check() then return nil end
+  elseif type(via) == "string" and via:sub(1, 4) == "env:" then
+    if not M.has_env_credentials() or not crypto.timing_safe_equal(via, env_fingerprint()) then return nil end
+  end
+  return v
 end
 
 function M:_active_admin_user()
@@ -193,7 +221,10 @@ function M:_require_admin_call(req)
     end
   end
   local origin = req:header("origin")
-  if origin and origin ~= "null" then
+  if origin == "null" then
+    return Response.json({ ok = false, error = "Null Origin is not allowed" }, 403)
+  end
+  if origin then
     local ohost = host_of(origin)
     local hhost = req:header("host") or ""
     if not ohost or hhost == "" or ohost ~= normalize_host(hhost, origin) then
@@ -205,7 +236,7 @@ end
 
 function M:_dev_admin_accounts(req, raw_peer)
   if Env.is_production() then return {} end
-  if not is_loopback(raw_peer or req.ip) then return {} end
+  if not is_local(req, raw_peer) then return {} end
   if not self:_has_db_users() then return {} end
   local cfg = Auth.config()
   local ok, rows = pcall(function()
@@ -335,7 +366,7 @@ function M:_access_error(req, is_api, raw_peer)
   end
 
   if self.allow_loopback_dev then
-    if not is_loopback(raw_peer or req.ip) then
+    if not is_local(req, raw_peer) then
       return Response.json({ ok = false, error = "Lyn Admin is restricted to localhost in dev mode" }, 403)
     end
     return nil
@@ -616,21 +647,26 @@ function M:_api_login(req)
   if req.method ~= "POST" then
     return Response.json({ ok = false, error = "Method Not Allowed" }, 405, { Allow = "POST" })
   end
-  local bucket = "lyn_admin_login:" .. (req.ip or "127.0.0.1")
-  if not RateLimiter.attempt(bucket, 10, 60) then
-    local retry = RateLimiter.available_in(bucket)
+  local function too_many(key)
+    local retry = RateLimiter.available_in(key)
     return Response.json({ ok = false, error = "Too many login attempts. Try again in " .. retry .. "s." }, 429, { ["Retry-After"] = tostring(retry) })
   end
+  local bucket = "lyn_admin_login:" .. Security.limit_key(req.ip or "127.0.0.1")
+  if not RateLimiter.attempt(bucket, M.MAX_LOGINS_PER_ADDRESS, 60) then return too_many(bucket) end
 
   local body = req:json() or {}
-  local identity = str.trim(body.email or body.username or "")
-  local password = tostring(body.password or "")
+  local identity, password = body.email or body.username, body.password
+  identity = type(identity) == "string" and str.trim(identity) or ""
+  password = (type(password) == "string" or type(password) == "number") and tostring(password) or ""
   if identity == "" or password == "" then
     return Response.json({ ok = false, error = "Email/username and password are required." }, 422)
   end
+  local account_bucket = "lyn_admin_login_account:" .. identity:lower():sub(1, 254)
+  if not RateLimiter.attempt(account_bucket, M.MAX_LOGINS_PER_ACCOUNT, 300) then return too_many(account_bucket) end
 
   self.project:boot()
   local user = nil
+  local via = "custom"
 
   if self.authenticate then
     local res = self.authenticate(identity, password, req)
@@ -638,7 +674,10 @@ function M:_api_login(req)
       user = { id = identity, name = identity, email = identity, role = "admin" }
     elseif type(res) == "table" then
       user = self:_normalize_user(res)
-      if res[Auth.config().id_column] ~= nil then Auth.login(res) end
+      if res[Auth.config().id_column] ~= nil then
+        Auth.login(res)
+        if Auth.check() then via = "auth" end
+      end
     end
   elseif M.has_env_credentials() then
     local env_email = env_str("LYN_ADMIN_EMAIL")
@@ -656,13 +695,17 @@ function M:_api_login(req)
     elseif env_pass then p_ok = crypto.timing_safe_equal(env_pass, password) end
     if u_ok and p_ok then
       user = { id = "env-admin", name = env_user or env_u, email = env_email or env_u, role = "admin" }
+      via = env_fingerprint()
     end
   elseif self:_has_db_users() then
     local row = Auth.attempt(identity, password)
     if not row and identity ~= identity:lower() then
       row = Auth.attempt(identity:lower(), password)
     end
-    if row then user = self:_normalize_user(row) end
+    if row then
+      user = self:_normalize_user(row)
+      via = "auth"
+    end
   end
 
   if not user then
@@ -675,7 +718,9 @@ function M:_api_login(req)
 
   Session.regenerate()
   Session.put(SESSION_KEY, user)
+  Session.put(SESSION_VIA, via)
   RateLimiter.clear(bucket)
+  RateLimiter.clear(account_bucket)
   return Response.json({ ok = true, user = user })
 end
 
@@ -683,19 +728,22 @@ function M:_api_dev_login(req, raw_peer)
   if req.method ~= "POST" then
     return Response.json({ ok = false, error = "Method Not Allowed" }, 405, { Allow = "POST" })
   end
-  if Env.is_production() or not is_loopback(raw_peer or req.ip) then
+  if Env.is_production() or not is_local(req, raw_peer) then
     return Response.json({ ok = false, error = "Dev quick sign-in is only available on localhost in development." }, 403)
   end
   self.project:boot()
   local body = req:json() or {}
   local id = body.id
-  if id == nil or id == "" then return Response.json({ ok = false, error = "Account id required" }, 400) end
+  if (type(id) ~= "string" and type(id) ~= "number") or id == "" then
+    return Response.json({ ok = false, error = "Account id required" }, 400)
+  end
   local cfg = Auth.config()
   local row = Db.table(cfg.table, cfg.connection):where(cfg.id_column, tonumber(id) or id):first()
   if not row then return Response.json({ ok = false, error = "Account not found" }, 404) end
   Auth.login(row)
   local user = self:_normalize_user(row)
   Session.put(SESSION_KEY, user)
+  Session.put(SESSION_VIA, "auth")
   return Response.json({ ok = true, user = user })
 end
 
@@ -704,12 +752,13 @@ function M:_api_logout(req)
     return Response.json({ ok = false, error = "Method Not Allowed" }, 405, { Allow = "POST" })
   end
   Session.forget(SESSION_KEY)
+  Session.forget(SESSION_VIA)
   Auth.logout()
   return Response.json({ ok = true })
 end
 
 function M:_api_schema()
-  local disc = self:discover(self.ability ~= nil or self.guard ~= nil)
+  local disc = self:discover(self.ability ~= nil or self.guard ~= nil or Auth.check())
   local by_type = {}
   local ep_c, rpc_c, adm_c = 0, 0, 0
   for _, it in ipairs(disc.items) do
@@ -804,6 +853,79 @@ function M:_api_invoke(req)
   return Response.json({ ok = false, status = 500, error = msg, durationMs = ms }, 500)
 end
 
+-- Being let into the console is not a right to change who may do what: the Access Control screens would otherwise be
+-- a way for anyone with an admin page to make themselves an administrator (H-45). Full control: an administrator
+-- (role column admin/super/superadmin/owner, the "admin" ability, or the "*" permission), a sign-in with
+-- LYN_ADMIN_* credentials, whoever authenticate = ... (with no ability) or guard = ... lets in, and the developer on
+-- their own machine.
+function M:_rbac_is_full()
+  local user = Auth.user()
+  if user then
+    if ADMIN_ROLES[str.trim(tostring(user.role or "")):lower()] then return true end
+    if Auth.can("admin") or Permissions.allowed("*", user) then return true end
+  end
+  if self:_admin_session_user() then
+    local via = Session.get(SESSION_VIA)
+    if type(via) == "string" and via:sub(1, 4) == "env:" then return true end
+    if self.authenticate ~= nil and self.ability == nil then return true end
+  end
+  if user then return false end
+  if self.guard ~= nil then return true end
+  return self.allow_loopback_dev and self.ability == nil and not self:_should_require_login()
+end
+
+-- nil when the request may manage access control at all: full control, or the admin.rbac permission.
+function M:_rbac_refusal()
+  if self:_rbac_is_full() or (Auth.check() and Auth.can(M.RBAC_ABILITY)) then return nil end
+  return Response.json({ ok = false, error = "Managing access control needs an admin role or the '" .. M.RBAC_ABILITY
+    .. "' permission" }, 403)
+end
+
+-- Someone with admin.rbac can hand out only what they hold themselves, and can't touch a role or group that holds
+-- more. Returns a 403 for the first key they don't hold, else nil.
+function M:_rbac_lacks(keys)
+  if self:_rbac_is_full() then return nil end
+  for _, key in ipairs(type(keys) == "table" and keys or {}) do
+    local ok = type(key) == "string" and #key <= 190 and key:find("^[%w*][%w._:*%-]*$") and Auth.can(key)
+    if not ok then
+      return Response.json({ ok = false, error = "You can't manage '" .. tostring(key):sub(1, 100)
+        .. "': you don't hold it yourself" }, 403)
+    end
+  end
+  return nil
+end
+
+local function role_keys(roles)
+  local keys = {}
+  for _, r in ipairs(roles) do
+    for _, k in ipairs(r.permissions or {}) do keys[#keys + 1] = k end
+  end
+  return keys
+end
+
+-- The roles among `ids`, or nil and a 404 response when one doesn't exist.
+local function find_roles(ids)
+  local by_id, out = {}, {}
+  for _, r in ipairs(Permissions.list_roles()) do by_id[tostring(r.id)] = r end
+  for _, id in ipairs(type(ids) == "table" and ids or {}) do
+    local r = by_id[tostring(id)]
+    if not r then return nil, Response.json({ ok = false, error = "Unknown role id " .. tostring(id):sub(1, 40) }, 404) end
+    out[#out + 1] = r
+  end
+  return out
+end
+
+local function find_group(id, slug)
+  for _, g in ipairs(Permissions.list_groups()) do
+    if (id and g.id == id) or (not id and g.slug == slug) then return g end
+  end
+  return nil
+end
+
+local function slug_of(b)
+  return str.slugify((type(b.slug) == "string" and b.slug ~= "") and b.slug or b.name)
+end
+
 function M:_rbac_users()
   if not self:_has_db_users() then return json.array({}) end
   local cfg = Auth.config()
@@ -877,6 +999,8 @@ function M:_api_rbac_permissions(req)
     local b = req:json() or {}
     local key = str.trim(b.key or "")
     if key == "" then return Response.json({ ok = false, error = "Permission key is required" }, 422) end
+    local lacks = self:_rbac_lacks({ key })
+    if lacks then return lacks end
     local saved = Permissions.define(key, {
       label = b.label, group = b.category or b.group, description = b.description, source = "custom",
     })
@@ -884,6 +1008,8 @@ function M:_api_rbac_permissions(req)
   elseif req.method == "DELETE" then
     local b = req:json() or {}
     local key = str.trim(b.key or req.query.key or "")
+    local lacks = self:_rbac_lacks({ key })
+    if lacks then return lacks end
     Permissions.delete_object(key)
     return Response.json({ ok = true, deleted = true })
   end
@@ -894,8 +1020,16 @@ function M:_api_rbac_roles(req)
   if req.method == "POST" then
     local b = req:json() or {}
     if str.trim(b.name or "") == "" then return Response.json({ ok = false, error = "Role name is required" }, 422) end
+    local id = tonumber(b.id)
+    local existing = nil
+    for _, r in ipairs(Permissions.list_roles()) do
+      if (id and r.id == id) or (not id and r.slug == slug_of(b)) then existing = r end
+    end
+    if id and not existing then return Response.json({ ok = false, error = "Unknown role" }, 404) end
+    local lacks = self:_rbac_lacks(b.permissions) or (existing and self:_rbac_lacks(existing.permissions))
+    if lacks then return lacks end
     local rid = Permissions.save_role({
-      id = tonumber(b.id), name = b.name, slug = b.slug,
+      id = id, name = b.name, slug = b.slug,
       description = b.description, permissions = b.permissions or {},
     })
     return Response.json({ ok = true, role = { id = rid, name = b.name } })
@@ -903,6 +1037,10 @@ function M:_api_rbac_roles(req)
     local b = req:json() or {}
     local id = tonumber(b.id or req.query.id) or 0
     if id <= 0 then return Response.json({ ok = false, error = "Role id is required" }, 400) end
+    local roles, missing = find_roles({ id })
+    if not roles then return missing end
+    local lacks = self:_rbac_lacks(role_keys(roles))
+    if lacks then return lacks end
     Permissions.delete_role(id)
     return Response.json({ ok = true, deleted = true })
   end
@@ -913,9 +1051,18 @@ function M:_api_rbac_groups(req)
   if req.method == "POST" then
     local b = req:json() or {}
     if str.trim(b.name or "") == "" then return Response.json({ ok = false, error = "Group name is required" }, 422) end
+    local id = tonumber(b.id)
+    local existing = find_group(id, slug_of(b))
+    if id and not existing then return Response.json({ ok = false, error = "Unknown group" }, 404) end
+    local role_ids = b.roleIds or b.role_ids or {}
+    local roles, missing = find_roles(role_ids)
+    if not roles then return missing end
+    local lacks = self:_rbac_lacks(role_keys(roles))
+      or (existing and self:_rbac_lacks(role_keys(find_roles(existing.role_ids) or {})))
+    if lacks then return lacks end
     local gid = Permissions.save_group({
-      id = tonumber(b.id), name = b.name, slug = b.slug,
-      description = b.description, role_ids = b.roleIds or b.role_ids or {},
+      id = id, name = b.name, slug = b.slug,
+      description = b.description, role_ids = role_ids,
       member_ids = b.memberIds or b.member_ids or {},
     })
     return Response.json({ ok = true, group = { id = gid, name = b.name } })
@@ -923,6 +1070,10 @@ function M:_api_rbac_groups(req)
     local b = req:json() or {}
     local id = tonumber(b.id or req.query.id) or 0
     if id <= 0 then return Response.json({ ok = false, error = "Group id is required" }, 400) end
+    local group = find_group(id)
+    if not group then return Response.json({ ok = false, error = "Unknown group" }, 404) end
+    local lacks = self:_rbac_lacks(role_keys(find_roles(group.role_ids) or {}))
+    if lacks then return lacks end
     Permissions.delete_group(id)
     return Response.json({ ok = true, deleted = true })
   end
@@ -963,7 +1114,7 @@ function M:handle(req, raw_peer)
   if herr then return with_security_headers(herr) end
 
   local is_loopback_mode = self.allow_loopback_dev and self.guard == nil and self.ability == nil and self.authenticate == nil and not M.has_env_credentials()
-  if is_loopback_mode and not is_loopback(raw_peer or req.ip) then
+  if is_loopback_mode and not is_local(req, raw_peer) then
     return with_security_headers(Response.json({ ok = false, error = "Lyn Admin is restricted to localhost in dev mode" }, 403))
   end
 
@@ -1000,6 +1151,10 @@ function M:handle(req, raw_peer)
     if cerr then return with_security_headers(cerr) end
     local action = sub:sub(6)
     local ok, res = pcall(function()
+      if action == "rbac" or str.starts_with(action, "rbac/") then
+        local refused = self:_rbac_refusal()
+        if refused then return refused end
+      end
       if action == "schema" then return self:_api_schema()
       elseif action == "invoke" then return self:_api_invoke(req)
       elseif action == "rbac" then return self:_api_rbac_state(req)
