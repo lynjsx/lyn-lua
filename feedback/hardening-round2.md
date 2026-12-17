@@ -64,6 +64,8 @@ Every fix marked with a test has one that fails on the code before it, unless it
 
 ## Left open
 
+See [hardening-round3.md](hardening-round3.md) for which of these were fixed afterwards and why the others stay open.
+
 - The shared browser runtime was audited in Lyn PHP, and its fixes are ported here; it wasn't audited a second time.
 - A guarded server function still runs when a page calls it itself while rendering, `live(fn())` included. This is the rule in
   every Lyn port, and documented: guard the page too.

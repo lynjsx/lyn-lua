@@ -99,7 +99,7 @@ Inspect the generated directory tree:
 
 ```text
 my-app/
-├── bootstrap.lua         # Runs once when the app boots: loads .env and connects SQLite
+├── bootstrap.lua         # Runs once when the app boots: connects SQLite (Lyn has loaded .env by then)
 ├── lyn.json              # Project config (sourceDir, publicDir, cacheDir, navigation)
 ├── public/
 │   └── style.css         # Static assets served directly at /style.css
@@ -132,6 +132,7 @@ Let's examine each generated file so nothing feels magical.
 | `cacheDir` | Where compiled Lua chunks and rate-limit buckets are stored; also accepts `cache` | `".lyn-cache"` |
 | `navigation` | `"spa"` for partial in-place navigation swaps, or `"mpa"` for full page loads | `"spa"` |
 | `bootstrap` | Lua script executed once on boot to configure DB, Auth, Storage, Queue, and Admin | `"bootstrap.lua"` |
+| `env` | The `.env` file Lyn loads before `App.new`'s checks and before `bootstrap.lua` (a path from the project root, or absolute); `false` loads none | `".env"` |
 
 ### What `public/` Serves
 
@@ -149,13 +150,14 @@ Keep secrets out of `public/` anyway, and remember `public/` is copied as-is: an
 local Lyn = require("lyn")
 local fs = require("lyn.util.fs")
 
+-- Lyn has loaded the project's .env before this runs (variables already set in the environment win).
 return function(project)
-  Lyn.Env.load(fs.join(project.root, ".env"))
   Lyn.Db.connect("sqlite:" .. fs.join(project.root, "storage", "app.sqlite"), { wal = true })
 end
 ```
 
-Notice two helpful details here:
+Notice three helpful details here:
+- Lyn loads `<root>/.env` itself, before `Lyn.App.new` checks `APP_KEY` and before `bootstrap.lua` runs, so every setting can live there (see [Environment Variables Lyn Reads](#environment-variables-lyn-reads)). Apps made with an older `lynlua new` call `Lyn.Env.load(...)` here too: that is harmless, and you can delete the line.
 - `project:boot()` automatically adds `<root>/?.lua`, `<root>/?/init.lua`, and `<root>/app/?.lua` to Lua's `package.path`, so you can `require("app.models")` or `require("app.board_engine")` from any `.lynl` file.
 - `Lyn.Db.connect("sqlite:...", { wal = true })` creates parent folders automatically (`storage/`), enables `PRAGMA foreign_keys = ON`, sets `busy_timeout = 5000`, and enables SQLite **WAL (Write-Ahead Logging)** mode so readers and writers do not block each other.
 
@@ -359,6 +361,7 @@ Lyn Lua's built-in `.env` loader (`lyn.config.env`) supports:
 - Variable interpolation: `${VAR}` and `${VAR:-fallback}`.
 - Automatic type coercion in `Env.get(key, default)`: `"true"` -> `true`, `"false"` -> `false`, `"null"` -> `nil`, `"empty"` -> `""`.
 - Non-overriding by default: real OS environment variables win unless you call `Env.load(path, true)`.
+- Loaded for you: `Lyn.App.new` (so `./bin/lynlua serve`, OpenResty, `--service` nodes and `AppTester`) and `project:boot()` (so `migrate`, `queue:work`, `schedule:run` and the other CLI commands) load `<root>/.env` first. To read another file, set `"env": "config/app.env"` in `lyn.json` (a path from the project root); `"env": false` turns it off. Loading the same file again changes nothing.
 
 Inside any `.lynl` file, `env(key, default)` is automatically in scope (no `require` needed):
 
@@ -378,7 +381,7 @@ Env.check_secret(key, "APP_KEY")            -- enforces >= 32 bytes when APP_ENV
 
 ### Environment Variables Lyn Reads
 
-Most settings can come from the environment. The **When** column matters: `Lyn.App.new` reads the first group **before** `bootstrap.lua` runs, so a `.env` file loaded by `bootstrap.lua` is too late for them. Put those in the real environment of the server process (`export`, systemd `Environment=`, `docker run -e`, `env` lines in `nginx.conf` for OpenResty), or load the file in your shell first: `set -a; . ./.env; set +a; ./bin/lynlua serve my-app`. The second group is read when it is used, so `.env` works for them.
+Every setting below can come from the project's `.env` or from the real environment of the server process (`export`, systemd `Environment=`, `docker run -e`, `env` lines in `nginx.conf` for OpenResty). When a variable is in both, **the real environment wins**: `.env` never overrides it. `Lyn.App.new` loads `.env` before it reads anything, so the **When** column only tells you when a change takes effect: the first group is read once, when the app is created (restart to change it); the second group each time it is used. Settings that `bootstrap.lua` changes itself (`Env.set`, `Env.load` of another file) come too late for the first group, except `APP_ENV`/`LYN_ENV`: `APP_KEY` is checked again after `bootstrap.lua`.
 
 | Variable | Default | Meaning | When |
 | --- | --- | --- | --- |
@@ -389,7 +392,7 @@ Most settings can come from the environment. The **When** column matters: `Lyn.A
 | `LYN_REDIRECT_HOSTS` | none | Hosts `redirect()` may send visitors to ([details](endpoints.md#redirects)) | at start |
 | `LYN_MAX_BODY_BYTES` | `10485760` (10 MiB) | Largest form or upload body ([details](endpoints.md#body-size-limits-413)) | at start |
 | `LYN_MAX_JSON_BYTES` | `1048576` (1 MiB) | Largest JSON / RPC body | at start |
-| `LYN_PBKDF2_ITERATIONS` | `600000` | Password hashing work factor ([details](auth-and-middleware.md#password-hashing-speed-libcrypto)) | at start |
+| `LYN_PBKDF2_ITERATIONS` | `600000` | Password hashing work factor, unless `Auth.configure({ pbkdf2_iterations = ... })` sets it ([details](auth-and-middleware.md#password-hashing-speed-libcrypto)) | when used |
 | `APP_URL` | none | Your site's URL; `https://...` makes the session cookie `Secure` | when used |
 | `LYN_HSTS` | off | `1` sends `Strict-Transport-Security` on HTTPS requests | when used |
 | `LYN_LIBCRYPTO` | search | Path to OpenSSL's libcrypto, or `none` for pure Lua | when used |
@@ -424,7 +427,7 @@ local per_page = config("app.pagination.per_page", 15)
 - **HTML does not render or throws a syntax error near `<`**: Wrap multi-line JSX inside parentheses: `return (<main>...</main>)`. Also check that every opened tag is closed (self-closing tags need `/>`, such as `<input ... />`).
 - **Clicking a button does nothing**: Event handler props in JSX are camelCase (`onClick`, `onInput`, `onChange`, `onSubmit`), not lowercase (`onclick`). Also check that `<button type="button">` is used when the button is not meant to submit an HTML `<form>`.
 - **Variable does not update the page when changed**: Reactive state must be declared at the top level of the component function with `local`, not inside an `if` block or `for` loop, and not as a Lua global.
-- **`APP_KEY must be at least 32 bytes in production`** or **`APP_KEY is not set: production needs APP_KEY`**: When `APP_ENV=production` or `LYN_ENV=production`, generate a strong key with `openssl rand -hex 32` (or `./bin/lynlua service:keygen`; both print 64 random hex characters) and set it in the environment of the server process. A key that only lives in a `.env` file loaded by `bootstrap.lua` arrives too late (see [Environment Variables Lyn Reads](#environment-variables-lyn-reads)).
+- **`APP_KEY must be at least 32 bytes in production`** or **`APP_KEY is not set: production needs APP_KEY`**: When `APP_ENV=production` or `LYN_ENV=production`, generate a strong key with `openssl rand -hex 32` (or `./bin/lynlua service:keygen`; both print 64 random hex characters) and put it in the project's `.env` or the environment of the server process. If it is in both, the environment's value is used: check that an empty or old `APP_KEY` there isn't hiding the one in `.env` (see [Environment Variables Lyn Reads](#environment-variables-lyn-reads)).
 - **Upgrading an app built on an older Lyn Lua**: read [Upgrading an Existing App](upgrading.md) first.
 
 ## Try It Yourself

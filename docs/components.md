@@ -58,6 +58,7 @@ JSX in Lyn Lua feels familiar if you have seen HTML or React, with Lua expressio
 
 - **Parentheses for multi-line JSX**: wrap multi-line JSX expressions in parentheses: `return (<section>...</section>)`.
 - **HTML escaping by default**: `{userInput}` automatically escapes `<`, `>`, `&`, `"`, and `'` to prevent Cross-Site Scripting (XSS).
+- **No values inside `<script>` (or `<style>`)**: escaping is for HTML, and inside `<script>` the browser reads JavaScript. Text and `{...}` there are HTML-escaped like anywhere else, which doesn't make a value safe JavaScript: `<script>var a = {x}</script>` runs whatever `x` says, and a `\` in a quoted value can end the string early. It also breaks your own code (`"` becomes `&quot;`, `&&` becomes `&amp;&amp;`). This is the same in every Lyn port. Hand data to a script through an attribute, which is escaped correctly, and keep the script itself constant: `<div id="cfg" data-user={user.name}></div>` read with `document.getElementById("cfg").dataset.user`, and the script from a file in `public/` or as `<script html={CONSTANT_JS}></script>`.
 - **Trusted raw HTML**: only when you explicitly have sanitized or trusted HTML (for example rendered Markdown), use `<div html={trustedHtml} />` or `RawHtml.new(str)`. Never pass untrusted user input into `html={...}`.
 - **Conditional rendering**: Lua has no `?:` ternary operator; use Lua's `cond and <Tag /> or nil` (or `or ""`):
 

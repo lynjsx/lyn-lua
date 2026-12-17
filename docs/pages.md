@@ -61,7 +61,7 @@ function SettingsPage()
 end
 ```
 
-When an unauthenticated user visits an `-- @auth`-protected page, Lyn Lua redirects them (`302`) to `Auth.login_redirect()` (default `/login`, or custom via `-- @auth(redirect='/signin')`). Use a local path there: like every redirect (below), an `https://...` target goes to `/` unless its host is in `redirect_hosts`.
+When an unauthenticated user visits an `-- @auth`-protected page, Lyn Lua redirects them (`302`) to `Auth.login_redirect()` (default `/login`, or custom via `-- @auth(redirect='/signin')`). The target must be a path on your site: `-- @auth(redirect='https://sso.example.com')` (or `//host`) is a compile error that `./bin/lynlua check` reports, because the redirect, like every redirect (below), would send guests to `/` instead. To sign in on another site, point `@auth` at a local page that calls `Page.redirect_external(...)`.
 
 ## Redirecting from a Page
 

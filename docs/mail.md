@@ -21,8 +21,7 @@ local Env = require("lyn.config.env")
 local fs = require("lyn.util.fs")
 
 return function(project)
-  Env.load(fs.join(project.root, ".env"))
-
+  -- .env is already loaded: Lyn reads it before App.new's checks and before this file runs
   Mailer.configure({
     from = { email = Env.get("MAIL_FROM", "noreply@example.com"), name = "SprintFlow" },
   })
