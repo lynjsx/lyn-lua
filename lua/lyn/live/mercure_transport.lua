@@ -26,17 +26,29 @@ function M.verify_jwt(token, secret)
   if not raw then return nil, "Invalid JWT payload encoding" end
   local claims, err = json.decode(raw)
   if err or type(claims) ~= "table" then return nil, "Invalid JWT claims" end
-  if claims.exp and claims.exp < os.time() then return nil, "JWT expired" end
+  if claims.exp ~= nil and (type(claims.exp) ~= "number" or claims.exp < os.time()) then return nil, "JWT expired" end
   return claims, nil
 end
 
+local DEV_SECRET = "lyn-mercure-secret"
+
+-- Updates are published as private ones (the hub then only sends them to subscribers whose token lists the topic);
+-- `private = false` publishes to everyone who asks the hub for the topic, whatever the channel guards say.
 function M.new(opts)
   opts = opts or {}
+  for _, k in ipairs({ "publisher_secret", "subscriber_secret" }) do
+    local secret = opts[k] or opts.jwt_secret
+    -- The development secret is in the source code: anyone could mint tokens for every channel with it.
+    if require("lyn.config.env").is_production() and (type(secret) ~= "string" or secret == DEV_SECRET or #secret < 32) then
+      error("MercureTransport: set " .. k .. " (or jwt_secret) to a random value of at least 32 bytes in production", 2)
+    end
+  end
   return setmetatable({
+    private_updates = opts.private ~= false,
     hub_url = opts.hub_url or "http://127.0.0.1:3000/.well-known/mercure",
     public_url = opts.public_url or opts.hub_url or "http://127.0.0.1:3000/.well-known/mercure",
-    publisher_secret = opts.publisher_secret or opts.jwt_secret or "lyn-mercure-secret",
-    subscriber_secret = opts.subscriber_secret or opts.jwt_secret or "lyn-mercure-secret",
+    publisher_secret = opts.publisher_secret or opts.jwt_secret or DEV_SECRET,
+    subscriber_secret = opts.subscriber_secret or opts.jwt_secret or DEV_SECRET,
     topic_prefix = opts.topic_prefix or "https://lyn.local/live/",
     sender = opts.sender,
     _ring = {},
@@ -90,6 +102,7 @@ function M:publish(channel, event)
     topic = self:topic(channel),
     data = json.encode(ev),
     id = tostring(ev.id),
+    private = self.private_updates and "on" or nil,
   })
   local headers = {
     ["Authorization"] = "Bearer " .. self:publisher_token({ self:topic(channel) }),

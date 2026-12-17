@@ -14,8 +14,16 @@ function M.encode_command(...)
   return table.concat(parts)
 end
 
-function M.decode_reply(buf, pos)
+local MAX_DEPTH, MAX_ELEMENTS, MAX_BULK = 16, 1048576, 512 * 1048576
+
+local function length_of(line, max)
+  local n = line:match("^%d+$") and #line <= 10 and tonumber(line)
+  return n and n <= max and n or nil
+end
+
+function M.decode_reply(buf, pos, depth)
   pos = pos or 1
+  depth = depth or 0
   local prefix = buf:sub(pos, pos)
   if prefix == "" then return nil, pos, "incomplete" end
   local crlf = buf:find("\r\n", pos + 1, true)
@@ -30,18 +38,21 @@ function M.decode_reply(buf, pos)
   elseif prefix == ":" then
     return tonumber(line), next_pos, nil
   elseif prefix == "$" then
-    local len = tonumber(line)
-    if len == -1 then return nil, next_pos, nil end
+    if line == "-1" then return nil, next_pos, nil end
+    local len = length_of(line, MAX_BULK)
+    if not len then return nil, next_pos, "invalid RESP length" end
     if #buf < next_pos + len + 1 then return nil, pos, "incomplete" end
     return buf:sub(next_pos, next_pos + len - 1), next_pos + len + 2, nil
   elseif prefix == "*" then
-    local count = tonumber(line)
-    if count == -1 then return nil, next_pos, nil end
+    if line == "-1" then return nil, next_pos, nil end
+    local count = length_of(line, MAX_ELEMENTS)
+    if not count or depth >= MAX_DEPTH then return nil, next_pos, "invalid RESP array" end
     local arr = {}
     local cur = next_pos
     for i = 1, count do
-      local v, np, err = M.decode_reply(buf, cur)
+      local v, np, err = M.decode_reply(buf, cur, depth + 1)
       if err == "incomplete" then return nil, pos, "incomplete" end
+      if err and err:find("^invalid RESP") then return nil, pos, err end
       arr[i] = v
       cur = np
     end
