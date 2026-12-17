@@ -564,4 +564,28 @@ end
   assert.equal(browser.$('[id="mix"]').textContent, '300 6');
 });
 
+// Runs a scenario of js/runtime_hardening.js in its own Node process (it builds its own pages)
+function runScenario(scenario) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lyn-runtime-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'pages.json'), '{}');
+    const out = spawnSync(process.execPath, [path.join(__dirname, 'js/runtime_hardening.js'), scenario, path.join(dir, 'pages.json'), path.join(root, 'runtime/dist')], { encoding: 'utf8', timeout: 30000 });
+    assert.equal((out.stdout || '').trim(), 'ok', scenario);
+  } finally {
+    fs.rmSync(dir, { recursive: true });
+  }
+}
+
+await test('14. A component script that throws during SPA navigation is reported once; the islands after it still work', () => {
+  runScenario('brokenScripts');
+});
+
+await test('15. A component script that throws during a hot reload is reported once; the islands after it still work', () => {
+  runScenario('brokenHotReload');
+});
+
+await test('16. __pe.h never makes a <script> or <base>, or anything for a non-tag name, from data; reported once each', () => {
+  runScenario('tagNames');
+});
+
 console.log(`ALL ${passed} BROWSER JS RUNTIME TESTS PASSED!`);

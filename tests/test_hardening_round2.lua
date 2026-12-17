@@ -708,6 +708,11 @@ T.test("H-48 attribute and tag names are validated", function()
   local out = tostring(Html.element("p", { ["x onmouseover=alert(1) y"] = "v", title = "t" }, {}))
   T.ok(not out:find("onmouseover", 1, true), out)
   T.err(function() Html.element("p onclick=alert(1)", {}, {}) end)
+  -- Compiled markup passes the tag names written in its source; anything else as a tag name would be markup
+  T.eq(tostring(Html.element("my-el_2", { a = 1 }, {})), '<my-el_2 a="1"></my-el_2>')
+  for _, tag in ipairs({ "img src=x onerror=alert(1)", "p><script>alert(1)</script", "", "1p", "p\n", "#node", 42 }) do
+    T.err(function() Html.element(tag, {}, { "x" }) end, "Invalid element name", "tag " .. json.encode(tag))
+  end
 end)
 
 T.test("H-43 generated CRUD pages don't show secret columns or take code as a field name", function()

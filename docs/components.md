@@ -341,7 +341,9 @@ A response that a newer `run()` replaced, or one cancelled because the island le
 Each island runs on its own. If one throws while it hydrates, updates or patches a block (a nil field, a browser API
 that isn't there), the error goes to the console and to a `lyn:error` event on `window`
 (`e.detail = { error, component, where }`); that island keeps what it showed, and every other island on the page
-still hydrates and updates. A child component or block that throws leaves its siblings working too.
+still hydrates and updates. A child component or block that throws leaves its siblings working too. The component
+code that SPA navigation or a hot reload brings in runs the same way: if it throws, that is reported once (`where` is
+`navigating` or `hot reload`), the new page stays in place, and its other scripts still run.
 
 ```js
 window.addEventListener('lyn:error', (e) => myErrorTracker.capture(e.detail.error, { component: e.detail.component }));
