@@ -57,7 +57,7 @@ Boolean flags (`--no-hot`, `--force`, `--virtual`, `--auth`, `--minimal`, `--api
 
 #### `lynlua new <dir> [--minimal|--api|--saas]`
 
-Creates a new project folder with `lyn.json`, `bootstrap.lua`, `public/style.css`, and starter files for the chosen preset.
+Creates a new project folder with `lyn.json`, `bootstrap.lua`, `public/style.css`, a `.gitignore` that keeps secrets (`.env`, keys), `storage/`, SQLite files and `.lyn/` caches out of git, and starter files for the chosen preset.
 
 ```bash
 ./bin/lynlua new billing-app --saas
@@ -88,6 +88,8 @@ Lyn Lua dev server listening on http://127.0.0.1:8000 (Studio: /_lyn/studio, Adm
 #### `lynlua check [dir]`
 
 Compiles every `.lynl` file in the project and reports any JSX, annotation, or Lua compilation problems. Exits with code `0` on success and `1` on errors (ideal for CI checks).
+
+It also reports every guard annotation that could not do anything: a misspelled `-- @atuh`, an annotation separated from its function, `@auth` on a layout, a guarded component inside reactive markup, and so on. Each one names the file and line. Run it after upgrading Lyn Lua: whatever it reports was not protected before (see [Upgrading](upgrading.md)).
 
 ```bash
 ./bin/lynlua check examples/kanban

@@ -183,10 +183,31 @@ function TodosPage()
 end
 ```
 
+### How RPC Arguments Are Checked
+
+The browser runtime sends your arguments as JSON, but anyone can post to `/_lyn/rpc` by hand. So before your function runs, Lyn Lua checks the arguments against the function itself:
+
+```lua
+-- @param qty int
+function set_quantity(qty)
+  return { qty = qty }
+end
+```
+
+| The call sends | Result |
+| --- | --- |
+| `{ 2 }` or `{ "2" }` | Runs with `qty = 2` (coerced to the `@param` type) |
+| `{ "two" }`, `{ 1.5 }` | `422` `Argument 'qty' must be an integer` |
+| `{ 1, 2 }` | `400` `Too many arguments: '...set_quantity' takes 1` |
+| `{ qty = 1, admin = true }` | `400` `Unknown argument 'admin' for '...set_quantity'` |
+
+`-- @param` types work as for [endpoints](endpoints.md#how-parameter-binding--coercion-work): `int`, `float`, `bool` (`true`/`false`/`1`/`0`), `string`, `table`. Numbers must be finite and decimal (`inf`, `nan` and `0x10` are refused). A parameter without `@param` is passed as it came; validate it yourself with `validate()`.
+
 ### Server RPC Limits & Error Masking
 
 `lyn.runtime.server_registry` enforces:
-- Maximum RPC request body size: `1 MiB` by default (`ServerRegistry.configure({ max_body_bytes = ... })`).
+- Maximum RPC request body size: `1 MiB` by default (`ServerRegistry.configure({ max_body_bytes = ... })`). RPC bodies are JSON, so the app's `max_json_bytes` (also 1 MiB, see [Body Size Limits](endpoints.md#body-size-limits-413)) must be raised too.
+- Each `-- @rate_limit` server function has its own counter per client address.
 - Batch RPC support up to `100` calls per request.
 - Error masking in production: `RpcError.raise("Not found", 404)` and `ValidationError` messages are sent cleanly to the browser, while unexpected internal Lua errors return a generic `"Internal server error"` unless debug mode is explicitly enabled in non-production.
 

@@ -48,12 +48,13 @@ end
   - `-- @auth` or `-- @auth('admin')`
   - `-- @permission('tasks.delete', label='Delete Tasks', group='Tasks')`
   - `-- @rate_limit(60, 60)`
-  - `-- @middleware('cors')`
+  - `-- @middleware('cors')` (must be registered: an unknown name is a `500`)
+  - `-- @csrf(false)` (endpoints only: turn off the cross-site check)
   - `-- @service('billing')`
   - `-- @admin(group="Ops", type="stats|table|chart|log|detail|form|import|action|custom", title="...", order=10)`
   - `-- @param name type [= default]`
 - **JSX rules**: camelCase events (`onClick`, `onInput`, `onChange`, `onSubmit`, `onDragStart`, `onDragOver`, `onDrop`), `{expr}` HTML-escaped interpolation, `key={id}` on list items, `permission="perm.key"` RBAC gating, `<div html={trusted} />` for raw HTML.
-- **Built-ins**: `context(name, init)`, `live(expr)` / `live(ch, init)`, `call(target, opts)`, `navigate(url, opts)`, `is_allowed(key)` / `isAllowed(key)`, `db(table)`, `validate(data, rules)`, `dispatch(job, payload)`, `z_index(layer)`, `Page.title/head/status/redirect/not_found`, `table_map`, `table_filter`, `table_merge`, `trim`.
+- **Built-ins**: `context(name, init)`, `live(expr)` / `live(ch, init)`, `call(target, opts)`, `navigate(url, opts)`, `is_allowed(key)` / `isAllowed(key)`, `db(table)`, `validate(data, rules)`, `dispatch(job, payload)`, `z_index(layer)`, `Page.title/head/status/redirect/redirect_external/not_found`, `table_map`, `table_filter`, `table_merge`, `trim`.
 - **Application Admin Console (`/_lyn/admin`) & Granular RBAC Permission Objects**:
   - Auto-discovers `-- @admin(...)` panels grouped into tabs with 9 typed renderers (`stats`, `table`, `chart`, `log`, `detail`, `form`, `import` CSV, `action`, `custom`), built-in Login + Localhost Dev Quick Admin Sign-In, CSV Import/Export, SVG-only icons, Tab Docs, and fixed 9-guide Documentation dock.
   - Define **Permission Objects** via `<button permission="tasks.delete">`, `<Panel permission="billing.view" />`, `-- @permission('tasks.delete')`, or `is_allowed('tasks.delete')` / `isAllowed('tasks.delete')` (enforced in SSR + `<meta name="lyn-permissions">` browser hydration; persisted to 7 `lyn_*` SQL RBAC tables).
@@ -65,10 +66,19 @@ end
   - `--split` Microservices `Mesh` + `ServiceAuth`, OpenResty / Nginx-Lua adapter (`handle_ngx`, `island`)
   - Instant push-first SSE + poll **HMR** (`/_lyn/hmr`), **Lyn Studio** (`/_lyn/studio`), LSP 3.17 (`lynlua lsp`), `AppTester` & `BrowserSession`
 
+## Secure Defaults
+
+- Production (`LYN_ENV=production`) refuses to start without `APP_KEY` >= 32 bytes in the process environment (`App.new` checks it before `bootstrap.lua` runs).
+- Endpoint `POST/PUT/PATCH/DELETE` from another site: `403`; opt out per function with `-- @csrf(false)` or allow callers with `LYN_ALLOWED_ORIGINS`.
+- `Response.redirect` / `Page.redirect` go to local paths only (else `/`); use `redirect_external(url)` or `LYN_REDIRECT_HOSTS`.
+- Bodies: 10 MiB forms, 1 MiB JSON/RPC (`413`); set `LYN_TRUSTED_PROXIES` behind a proxy; `Outbound` needs `allow_private = true` for internal hosts.
+- Upgrade notes for every changed default: [Upgrading](docs/upgrading.md).
+
 ## Docs
 
 - **Getting Started**: [Documentation Index](docs/README.md) · [Getting Started](docs/getting-started.md) · [Snippets & Cookbook](docs/snippets.md) · [CLI Reference](docs/cli.md)
 - **Frontend & UI**: [Components & State](docs/components.md) · [Pages & SPA Nav](docs/pages.md) · [Shared Context](docs/context.md) · [Lua in the Browser](docs/browser-stdlib.md) · [UI Kit & Scaffolding](docs/ui-components.md)
 - **Backend & Data**: [Endpoints & Validation](docs/endpoints.md) · [Database & ORM](docs/database.md) · [Caching Patterns](docs/cache.md) · [Uploads & Cloud Storage](docs/uploads-and-storage.md) · [Mail & Notifications](docs/mail.md) · [Auth & Middleware](docs/auth-and-middleware.md)
 - **Realtime & Scale**: [Realtime `live()`](docs/live.md) · [Background Job Queue](docs/queue.md) · [Scheduled Tasks](docs/schedule.md) · [Microservices & `--split`](docs/microservices.md) · [OpenResty & Nginx-Lua](docs/openresty.md)
+- **Production**: [Upgrading & Security Defaults](docs/upgrading.md)
 - **Developer Experience**: [Hot Reloading (HMR)](docs/hot-reloading.md) · [Lyn Studio](docs/studio.md) · [Editors & LSP 3.17](docs/editors.md) · [Testing & Coverage](docs/testing.md) · [Admin Console & Granular RBAC](docs/admin.md)

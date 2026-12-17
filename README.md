@@ -11,6 +11,10 @@ Full-stack **LuaJIT + JSX** web framework with zero LuaRocks dependencies — a 
 - **Instant HMR (`GET /_lyn/hmr`)**: Push-first SSE + JSON polling fallback with state-preserving component hot swaps, live CSS reload, and Ignition-style Dev ErrorPage.
 - **Full-Stack Batteries**: SQLite FFI `Db` + `Query` + `Schema` + `Migrator` + ActiveRecord `Model`, `Auth` + `Session` + `OAuth` PKCE + `RateLimiter` + `Permissions` (7 RBAC tables), 27-rule `Validator`, Local/S3 SigV4 `Storage`, RFC 5322 `Mailer` (SMTP/Resend/Postmark/Mailgun/Log/Array/Queue), SQL `Queue` + Progress, Cron `Schedule`, Realtime `Live` (SQL/SSE/Redis/Mercure), `--split` Microservices `Mesh` + `ServiceAuth`, `ZIndex` Layer Manager, LSP 3.17, and OpenResty adapter.
 
+## Secure Defaults & Upgrading
+
+Production needs an `APP_KEY` of at least 32 bytes (`openssl rand -hex 32`). Endpoints refuse cross-site writes, redirects stay on your site unless you use `redirect_external`, request bodies are limited (10 MiB, 1 MiB for JSON), outbound HTTP refuses private addresses, and passwords use 600k-iteration PBKDF2. Upgrading an existing app? Read [docs/upgrading.md](docs/upgrading.md). To report a vulnerability, see [SECURITY.md](SECURITY.md).
+
 ## Quick Start
 
 ```bash

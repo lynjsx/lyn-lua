@@ -112,7 +112,38 @@ end
 
 You do not need to register a channel rule for `"job:{id}"`! `Live.can_subscribe` automatically delegates `"job:<id>"` authorization to `Queue.can_view_job(progress_row, user)` so only the user who dispatched the job (or an admin allowed by `Queue.job_guard`) can watch its live progress. Jobs without an owner can't be watched unless `Queue.job_guard` allows it.
 
-Table events carry the names of the filtered columns (`ctx.columns`), never their values.
+### Publishing Inside a Transaction
+
+An event must never announce a change that didn't happen. So when you call `Live.publish` inside a transaction (`Db.transaction(...)`, or a raw `BEGIN`), Lyn Lua holds the event until the outermost `COMMIT`, and drops it if the transaction rolls back:
+
+```lua
+local Db = require("lyn.db.db")
+local Live = require("lyn.live.live")
+
+-- @auth
+function transfer(to_id, cents)
+  Db.transaction(function()
+    db("wallets"):where("user_id", Auth.id()):decrement("cents", cents)
+    db("wallets"):where("user_id", to_id):increment("cents", cents)
+    local r = Live.publish("wallet:" .. tostring(to_id), { received = cents })
+    -- r == { pending = true, channel = "wallet:...", payload = {...} }: nothing sent yet
+  end)
+  -- the COMMIT has happened: subscribers of "wallet:<to_id>" get the event now
+  return { ok = true }
+end
+```
+
+Outside a transaction, `Live.publish` sends at once and returns the event (with its `id`). Inside one, the return value has `pending = true` and no `id`, so don't rely on it there.
+
+### What Table Events Contain
+
+A `table:<name>` channel reaches every subscriber of that table, so its events say **which** columns a write filtered on, never the values (which could be an email address, a token or another user's id):
+
+```json
+{ "table": "wallets", "op": "update", "ctx": { "affected": 1, "columns": ["user_id"] } }
+```
+
+Builds before v0.1.0 sent `ctx.where` with the values; read `ctx.columns` instead. If subscribers need the new data, let `live(get_wallet())` fetch it again through your guarded server function (the auto mode does this for you).
 
 ---
 

@@ -61,7 +61,28 @@ function SettingsPage()
 end
 ```
 
-When an unauthenticated user visits an `-- @auth`-protected page, Lyn Lua redirects them (`302`) to `Auth.login_redirect()` (default `/login`, or custom via `-- @auth(redirect='/signin')`).
+When an unauthenticated user visits an `-- @auth`-protected page, Lyn Lua redirects them (`302`) to `Auth.login_redirect()` (default `/login`, or custom via `-- @auth(redirect='/signin')`). Use a local path there: like every redirect (below), an `https://...` target goes to `/` unless its host is in `redirect_hosts`.
+
+## Redirecting from a Page
+
+`Page.redirect(url, status)` stops rendering and answers with a redirect (`302` unless you pass another status). It only goes to **paths on your own site**. Anything else, such as `https://other.site`, `//other.site` or a path with a backslash, is replaced by `/` and logged. That protects you from *open redirects*: a login page that does `Page.redirect(next_url)` can't be turned into a link that ends on a phishing site.
+
+When you do mean to send the visitor to another site (a payment provider, a docs site), say so with `Page.redirect_external(url)`. It accepts absolute `http`/`https` URLs without credentials, and raises an error for anything else (`javascript:...`):
+
+```lua
+-- ui/pages/upgrade.lynl
+local Auth = require("lyn.auth.auth")
+
+-- @route('/upgrade')
+function UpgradePage()
+  if not Auth.user() then
+    Page.redirect("/login")                                  -- local path: fine
+  end
+  Page.redirect_external("https://billing.example.com/plans") -- leaving the site on purpose
+end
+```
+
+To let `Page.redirect` reach a few fixed hosts without `redirect_external`, list them in `LYN_REDIRECT_HOSTS` (or `redirect_hosts` in `Lyn.App.new`). JSON endpoints have the same pair, `Response.redirect` and `Response.redirect_external` (see [Endpoints](endpoints.md#redirects)).
 
 ## Persistent Layouts (`Layout.lynl`)
 
@@ -156,7 +177,9 @@ navigate("/products?sort=price&q=" .. urlencode(query), {
 })
 ```
 
-On the server side, calling `navigate(url)` falls back to `Page.redirect(url)`.
+On the server side, calling `navigate(url)` falls back to `Page.redirect(url)`, so it follows the same local-paths-only rule.
+
+In SPA mode, the browser runtime swaps in only real pages of your app. A link to a download, an uploaded file or any response that isn't a Lyn page loads normally, and scripts in a swapped-in page run only when they carry that page's CSP nonce.
 
 ### Browser Lifecycle Custom Events
 
