@@ -302,7 +302,14 @@ end
 -- Core request dispatcher: accepts Request object OR (method, uri, headers, body). Always returns a Response: an
 -- error outside the app's own pipeline (session store, Studio, Admin) is reported and answered with a plain 500.
 function M:handle(req_or_method, uri, headers, body)
+  local Db = require("lyn.db.db")
+  local open = Db.open_transactions()
   local ok, res, req = pcall(self._handle, self, req_or_method, uri, headers, body)
+  local left = Db.rollback_leftover(open)
+  if #left > 0 then
+    ServerRegistry.report("a transaction was left open and has been rolled back (" .. table.concat(left, ", ") .. ")",
+      "request handling")
+  end
   if ok then return guard_caching(res, req) end
   ServerRegistry.report(res, "request handling")
   return plain_500()

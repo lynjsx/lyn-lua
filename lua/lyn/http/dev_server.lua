@@ -120,6 +120,7 @@ M.MAX_HEADERS = 100
 M.MAX_TARGET_BYTES = 8192     -- the request target (path and query)
 M.MAX_CONNECTIONS = 200       -- all client connections together (macOS gives a process 256 files by default)
 M.MAX_SSE_CLIENTS = 100       -- live and HMR streams together
+M.MAX_SSE_PER_ADDRESS = 50   -- of those, for one client address (IPv6: one /64)
 M.MAX_STREAM_BACKLOG = 1048576 -- unsent bytes a stream may have before it is dropped
 M.IDLE_TIMEOUT_MS = 2000      -- a connection that sent nothing (browser preconnects)
 M.HEADER_TIMEOUT_MS = 10000   -- the whole request head
@@ -316,8 +317,18 @@ function M:connection_count()
   return n
 end
 
-function M:streams_full()
-  return count(self.sse_clients) + count(self.live_sse_clients) >= M.MAX_SSE_CLIENTS
+-- Whether a stream for client address `ip` must wait: all slots taken, or the address has its share of them. This
+-- machine is not counted per address (a proxy that isn't in trusted proxies makes every visitor look local).
+function M:streams_full(ip)
+  if count(self.sse_clients) + count(self.live_sse_clients) >= M.MAX_SSE_CLIENTS then return true end
+  if not ip or Security.is_loopback(ip) then return false end
+  local key, n = Security.limit_key(ip), 0
+  for _, set in ipairs({ self.sse_clients, self.live_sse_clients }) do
+    for _, cl in pairs(set) do
+      if cl.ip and Security.limit_key(cl.ip) == key then n = n + 1 end
+    end
+  end
+  return n >= M.MAX_SSE_PER_ADDRESS
 end
 
 function M:broadcast_live(ev)
@@ -387,7 +398,7 @@ function M:dispatch_request(cfd, req)
   if hmr and req.method == "GET" and req.path == "/_lyn/hmr" and req:is_sse() then
     local studio = self.app:studio_panel()
     local refused = studio and (studio:refuse_request(req) or studio:refuse_peer(req))
-    if not refused and self:streams_full() then refused = full_response() end
+    if not refused and self:streams_full(req.ip) then refused = full_response() end
     if refused then
       self:write(cfd, refused:to_http_bytes(false), true)
       return
@@ -402,7 +413,7 @@ function M:dispatch_request(cfd, req)
       .. "Connection: close\r\n\r\n"
       .. "retry: 1000\ndata: " .. json.encode(fp) .. "\n\n"
     if self:write(cfd, init_hdr) then
-      self.sse_clients[cfd] = { fd = cfd, last_ping_ms = fs.hrtime_ms() }
+      self.sse_clients[cfd] = { fd = cfd, ip = req.ip, last_ping_ms = fs.hrtime_ms() }
     end
     return
   end
@@ -429,7 +440,7 @@ function M:dispatch_request(cfd, req)
       self:write(cfd, Response.json({ ok = false, error = "Forbidden channel: " .. denied }, 403):to_http_bytes(false), true)
       return
     end
-    if self:streams_full() then
+    if self:streams_full(req.ip) then
       self:write(cfd, full_response():to_http_bytes(false), true)
       return
     end
@@ -452,7 +463,7 @@ function M:dispatch_request(cfd, req)
       end
     end
     if self:write(cfd, table.concat(chunks)) then
-      self.live_sse_clients[cfd] = { fd = cfd, channels = ch_set, names = channels, req = req, last_ping_ms = fs.hrtime_ms() }
+      self.live_sse_clients[cfd] = { fd = cfd, channels = ch_set, names = channels, req = req, ip = req.ip, last_ping_ms = fs.hrtime_ms() }
     end
     return
   end

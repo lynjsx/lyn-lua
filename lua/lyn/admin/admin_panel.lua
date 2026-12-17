@@ -209,6 +209,20 @@ function M:_host_error(req)
   return Response.json({ ok = false, error = "Lyn Admin doesn't answer to host '" .. tostring(name or raw) .. "'" }, 403)
 end
 
+-- The quick sign-in asks for no password, so being on this machine must mean the developer, not a website whose
+-- domain was pointed at 127.0.0.1 (DNS rebinding): only local names, IP addresses and allowed_hosts count.
+function M:_is_quick_login_host(req)
+  local raw = req:header("host")
+  if not raw or str.trim(raw) == "" then return true end -- not a browser
+  local name = host_name(raw)
+  if not name then return false end
+  if name == "localhost" or str.ends_with(name, ".localhost") or is_ip(name) then return true end
+  for _, h in ipairs(self.allowed_hosts) do
+    if host_name(h) == name then return true end
+  end
+  return false
+end
+
 function M:_require_admin_call(req)
   if req:header(M.HEADER) ~= "1" then
     return Response.json({ ok = false, error = "Missing " .. M.HEADER .. " header" }, 403)
@@ -236,7 +250,7 @@ end
 
 function M:_dev_admin_accounts(req, raw_peer)
   if Env.is_production() then return {} end
-  if not is_local(req, raw_peer) then return {} end
+  if not is_local(req, raw_peer) or not self:_is_quick_login_host(req) then return {} end
   if not self:_has_db_users() then return {} end
   local cfg = Auth.config()
   local ok, rows = pcall(function()
@@ -728,7 +742,7 @@ function M:_api_dev_login(req, raw_peer)
   if req.method ~= "POST" then
     return Response.json({ ok = false, error = "Method Not Allowed" }, 405, { Allow = "POST" })
   end
-  if Env.is_production() or not is_local(req, raw_peer) then
+  if Env.is_production() or not is_local(req, raw_peer) or not self:_is_quick_login_host(req) then
     return Response.json({ ok = false, error = "Dev quick sign-in is only available on localhost in development." }, 403)
   end
   self.project:boot()
