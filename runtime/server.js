@@ -35,8 +35,28 @@ __lyn.extend('server', ({ lyn, php, rpcUrl, report }) => {
     return {};
   }
 
+  // A page view doesn't start a session, so a visitor's first RPC response may be the one that sets its cookie.
+  // Calls made while that first one is on its way wait for it, so they carry the cookie and share one session
+  // (otherwise each would start its own and the updates of all but one would be lost).
+  let first = null;
+
   // POSTs a request to the RPC endpoint; resolves with its JSON body (null when it isn't JSON) and the response
   async function post(name, body) {
+    if (first) {
+      await first;
+    } else {
+      let done;
+      first = new Promise((resolve) => { done = resolve; });
+      try {
+        return await send(name, body);
+      } finally {
+        done();
+      }
+    }
+    return send(name, body);
+  }
+
+  async function send(name, body) {
     let res;
     try {
       res = await fetch(rpcUrl(), {

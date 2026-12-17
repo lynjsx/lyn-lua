@@ -301,7 +301,12 @@ local function guard_caching(res, req)
   return res
 end
 
-local function plain_500()
+-- The 500 a visitor gets for an unexpected error: JSON for an endpoint, an RPC or a client that asked for JSON
+-- (DC-13), a page for the rest
+local function plain_500(req, kind)
+  if kind == "endpoint" or kind == "rpc" or (req and type(req.expects_json) == "function" and req:expects_json()) then
+    return Response.json({ ok = false, error = "Internal Server Error" }, 500, { ["Cache-Control"] = "no-store" })
+  end
   return Response.html("<!doctype html><html><head><meta charset=\"utf-8\"><title>Server Error</title></head><body><h1>500 — Something went wrong</h1></body></html>", 500, { ["Cache-Control"] = "no-store" })
 end
 
@@ -322,7 +327,8 @@ function M:handle_request(req_or_method, uri, headers, body)
   end
   if ok then return guard_caching(res, req) end
   ServerRegistry.report(res, "request handling")
-  return plain_500()
+  local r = type(req_or_method) == "table" and req_or_method.is_lyn_request and req_or_method or nil
+  return plain_500(r)
 end
 
 function M:_handle(req_or_method, uri, headers, body)
@@ -377,6 +383,12 @@ function M:_handle(req_or_method, uri, headers, body)
     local status = req.body_error:find("Too many multipart parts", 1, true) and 413 or 400
     return self:apply_security_headers(Response.json({ ok = false, error = req.body_error }, status), req), req
   end
+  -- A JSON body that isn't valid JSON (or nests deeper than lyn.util.json's MAX_DEPTH) is refused here, for every
+  -- endpoint, RPC and page alike, rather than read as no body at all (DC-13)
+  local json_err = req:json_error()
+  if json_err then
+    return self:apply_security_headers(Response.json({ ok = false, error = "Invalid JSON payload: " .. json_err }, 400), req), req
+  end
 
   -- Main pipeline with optional Profiler & Dev ErrorPage
   local Db = require("lyn.db.db")
@@ -384,7 +396,8 @@ function M:_handle(req_or_method, uri, headers, body)
   if self._profiler then Db.flush_query_log() end
   local route_info = { kind = "none", pattern = path, handler = "" }
 
-  local ok, res = pcall(function()
+  local err_traceback
+  local ok, res = xpcall(function()
     return Pipeline.run(req, self.middlewares, function(r)
       -- 5. RPC endpoint
       if r.path == self.rpc_path then
@@ -453,6 +466,9 @@ function M:_handle(req_or_method, uri, headers, body)
         lang = self.lang,
       })
     end)
+  end, function(e)
+    err_traceback = debug.traceback(type(e) == "string" and e or tostring(e), 2)
+    return e
   end)
 
   local err_msg = nil
@@ -461,10 +477,11 @@ function M:_handle(req_or_method, uri, headers, body)
     -- The dev error page shows source, SQL and headers: with hot reloading on, only to this machine.
     if ServerRegistry.is_debug() or (self._hmr and Security.is_local_request(req)) then
       local ErrorPage = require("lyn.dev.error_page")
-      res = ErrorPage.render(res, self.project, req, Db.query_log())
+      res = ErrorPage.render(res, self.project, req, Db.query_log(), err_traceback,
+        route_info.kind == "endpoint" or route_info.kind == "rpc")
     else
       ServerRegistry.report(res, req.method .. " " .. req.path)
-      res = plain_500()
+      res = plain_500(req, route_info.kind)
     end
   end
 
@@ -474,7 +491,8 @@ function M:_handle(req_or_method, uri, headers, body)
 
   if self._profiler then
     local dur = math.floor((fs.hrtime_ms() - t0) * 100) / 100
-    self._profiler:record(req, res, route_info, Db.query_log(), dur, err_msg)
+    local rec_ok, rec_err = pcall(self._profiler.record, self._profiler, req, res, route_info, Db.query_log(), dur, err_msg)
+    if not rec_ok then ServerRegistry.report(rec_err, "profiler") end
   end
 
   return res, req

@@ -30,7 +30,10 @@ local function code_snippet(file_path, target_line, radius)
   return table.concat(out)
 end
 
-function M.render(err_obj, project, req, queries)
+-- traceback: the stack where the error was raised (App catches it with xpcall); the compiled Lua is named after
+-- the .lynl file and keeps its lines, so its frames and the error's file:line are the source's.
+-- json: answer JSON whatever the request accepts (an endpoint or RPC failed)
+function M.render(err_obj, project, req, queries, traceback, json_only)
   queries = queries or {}
   local err_class = CompileError.is_error(err_obj) and "Lyn.Compiler.CompileError" or "LuaError"
   local msg = CompileError.is_error(err_obj) and err_obj.message or tostring(err_obj or "Internal Error")
@@ -51,9 +54,14 @@ function M.render(err_obj, project, req, queries)
       line = tonumber(l) or 1
     end
   end
+  if file ~= "" and not fs.is_file(file) and project then
+    local candidate = fs.join(project:base_dir(), file)
+    if fs.is_file(candidate) then file = candidate end
+  end
 
-  if req and req:expects_json() then
+  if json_only or (req and req:expects_json()) then
     return Response.json({
+      ok = false,
       error = msg,
       exception = err_class,
       file = file,
@@ -62,7 +70,7 @@ function M.render(err_obj, project, req, queries)
   end
 
   local snippet = code_snippet(file, line, 8)
-  local tb = debug.traceback(tostring(err_obj), 2)
+  local tb = traceback or debug.traceback(tostring(err_obj), 2)
   local frames = {}
   local fidx = 0
   for fline in tb:gmatch("[^\r\n]+") do

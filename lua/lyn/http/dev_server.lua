@@ -543,6 +543,11 @@ function M:read_pending(cfd)
             return self:reject(cfd, 413, "Payload Too Large")
           end
           cl.need = hdr_end + 3 + parsed.body_len
+          -- A client that asked whether to send its body (curl does past 1 MiB) gets its answer now rather than
+          -- waiting a second for it (RFC 9110 10.1.1). A small interim response: whatever the socket takes now.
+          if cl.total < cl.need and (parsed.headers["expect"] or ""):lower() == "100-continue" then
+            send_some(cfd, "HTTP/1.1 100 Continue\r\n\r\n", 0)
+          end
         elseif head:find("\n\r?\n", scan_from) then
           return self:reject(cfd, 400, "Bare CR or LF in request head")
         end
@@ -653,6 +658,10 @@ function M:step(timeout_ms)
   end
 
   self:expire_clients()
+
+  -- Profiler entries not yet written to disk (it writes at most once a second)
+  local profiler = self.app and self.app.profiler and self.app:profiler()
+  if profiler and profiler.flush then pcall(profiler.flush, profiler) end
 
   -- Every 15s: a keepalive for Live streams, and a fresh look at whether their user may still read the channels
   -- (logged out, deleted, permission taken away).

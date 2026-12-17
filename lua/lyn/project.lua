@@ -477,11 +477,25 @@ function M:check_unreachable_guards()
   end
 end
 
+-- A Lua error message from a compiled file ("ui/pages/x.lynl:12: msg") as a CompileError at that line of the .lynl
+-- file: each line of the compiled Lua is the same line of the source (FileCompiler)
+local function lua_error_at(comp, err)
+  local msg = tostring(err)
+  local p = comp.path:gsub("([%^%$%(%)%%%.%[%]%*%+%-%?])", "%%%1")
+  local line, rest = msg:match("^" .. p .. ":(%d+):%s*(.*)$")
+  if line then return CompileError.new(rest, comp.path, tonumber(line), 1) end
+  return CompileError.new(msg, comp.path, 1, 1)
+end
+M.lua_error_at = lua_error_at
+
 function M:load_compiled(comp)
   if not comp or not comp.cache_path then return end
-  local chunk, err = loadfile(comp.cache_path, "t") -- text only: bytecode can crash the VM
+  local code = fs.read_file(comp.cache_path) or ""
+  -- Named after the .lynl file (and text only: bytecode can crash the VM), so Lua's errors and tracebacks point at
+  -- the source, not at the cache
+  local chunk, err = load(code, "@" .. comp.path, "t")
   if not chunk then
-    error("Compiled Lua load error in " .. comp.path .. ": " .. tostring(err))
+    error(lua_error_at(comp, err), 0)
   end
   -- Share globals for cross-file component/function calls inside the project
   local exports = require("lyn.permissions").for_startup(chunk)
@@ -508,22 +522,50 @@ function M:refresh(force)
   local global_comps = {}
   local need_compile = {}
 
+  -- What each file declares, kept while its mtime and size stay the same (DC-23: reading and hashing every file on
+  -- every request was most of a dev-mode request). It is trusted only when it was read at least 2 s after its
+  -- mtime: a write in the same second as the read could keep both.
+  self._scan = self._scan or {}
+  local now = os.time()
+  local changed = force or #files ~= #(self._scanned_files or {})
   for _, abs in ipairs(files) do
     local st = fs.stat(abs)
-    local src = fs.read_file(abs) or ""
-    local sig = (st and (tostring(st.mtime) .. ":" .. tostring(st.size)) or "0:0") .. ":" .. crypto.sha256(src):sub(1, 12)
-    local prefix = self:module_prefix_for(abs)
-    for fn_name in src:gmatch("\n?function%s+([A-Za-z_][A-Za-z0-9_]*)%s*%(") do
-      local fqn = prefix .. "." .. fn_name
+    local stat_sig = st and (tostring(st.mtime) .. ":" .. tostring(st.size)) or "0:0"
+    local scan = self._scan[abs]
+    if force or not scan or scan.stat_sig ~= stat_sig or not st or scan.read_at - st.mtime < 2 then
+      local src = fs.read_file(abs) or ""
+      local prefix = scan and scan.prefix or self:module_prefix_for(abs)
+      local decls = {}
+      for fn_name in src:gmatch("\n?function%s+([A-Za-z_][A-Za-z0-9_]*)%s*%(") do
+        decls[#decls + 1] = fn_name
+      end
+      scan = { stat_sig = stat_sig, read_at = now, prefix = prefix, decls = decls,
+        sig = stat_sig .. ":" .. crypto.sha256(src):sub(1, 12) }
+      self._scan[abs] = scan
+    end
+    for _, fn_name in ipairs(scan.decls) do
+      local fqn = scan.prefix .. "." .. fn_name
       if fn_name:sub(1, 1):match("[A-Z]") then
         global_comps[fn_name] = fqn
       else
         global_fns[fn_name] = fqn
       end
     end
-    if force or self._mtimes[abs] ~= sig or not self._compiled[abs] then
-      need_compile[abs] = sig
+    if force or self._mtimes[abs] ~= scan.sig or not self._compiled[abs] then
+      need_compile[abs] = scan.sig
+      changed = true
     end
+  end
+  for i, abs in ipairs(files) do
+    if not changed and (self._scanned_files or {})[i] ~= abs then changed = true end
+  end
+  self._scanned_files = files
+  for abs in pairs(self._scan) do
+    if not need_compile[abs] and not self._compiled[abs] then self._scan[abs] = nil end
+  end
+  -- Nothing new, gone or edited: the routes and server functions are the ones already registered
+  if not changed and self._routes_built then
+    return self._recompiled
   end
 
   -- Remove deleted files from cache
@@ -544,13 +586,21 @@ function M:refresh(force)
         self._compiled[abs] = res
         self._mtimes[abs] = need_compile[abs]
         self._recompiled[#self._recompiled + 1] = abs
-        self:load_compiled(res)
+        local lok, lerr = pcall(self.load_compiled, self, res)
+        if not lok then
+          self._compiled[abs] = nil
+          self._mtimes[abs] = nil
+          self._problems[#self._problems + 1] = CompileError.is_error(lerr) and lerr or lua_error_at(res, lerr)
+        end
       else
         local err = CompileError.is_error(res) and res or CompileError.new(tostring(res), self:display(abs), 1, 1)
         self._problems[#self._problems + 1] = err
       end
     elseif self._compiled[abs] and not self._loaded_chunks[abs] then
-      self:load_compiled(self._compiled[abs])
+      local lok, lerr = pcall(self.load_compiled, self, self._compiled[abs])
+      if not lok then
+        self._problems[#self._problems + 1] = CompileError.is_error(lerr) and lerr or lua_error_at(self._compiled[abs], lerr)
+      end
     end
   end
 
@@ -563,6 +613,7 @@ function M:refresh(force)
 
   self:rebuild_routes()
   self:check_unreachable_guards()
+  self._routes_built = true
   return self._recompiled
 end
 
@@ -574,9 +625,9 @@ function M:check()
   for _, abs in ipairs(self._files) do
     local c = self._compiled[abs]
     if c and c.lua_code then
-      local fn, err = load(c.lua_code, c.path, "t")
+      local fn, err = load(c.lua_code, "@" .. c.path, "t")
       if not fn then
-        problems[#problems + 1] = CompileError.new("Generated Lua error: " .. tostring(err), c.path, 1, 1)
+        problems[#problems + 1] = lua_error_at(c, err)
       end
     end
   end
@@ -605,6 +656,8 @@ function M:clear()
   self._frozen = false
   self._compiled = {}
   self._mtimes = {}
+  self._scan = {}
+  self._routes_built = false
   self._loaded_chunks = {}
   fs.rm_rf(self.cache_dir)
 end

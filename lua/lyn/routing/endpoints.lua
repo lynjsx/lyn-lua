@@ -11,14 +11,17 @@ local str = require("lyn.util.str")
 local M = {}
 
 local function coerce_value(raw, p)
-  if raw == nil or json.is_null(raw) then
-    return p.has_default and p.default or nil
-  end
   local t = (p.type or "mixed"):lower()
+  -- An empty value ("?n=") of an optional typed parameter counts as absent: its default, or nil
+  local typed = t ~= "mixed" and t ~= "string" and t ~= "any"
+  if raw == nil or json.is_null(raw) or (raw == "" and typed and (p.optional or p.nullable or p.has_default)) then
+    if p.has_default then return p.default end
+    return nil
+  end
   if t == "int" or t == "integer" then
-    local n = str.decimal(raw)
+    local n = str.integer(raw)
     if not n then RpcError.raise("Parameter '" .. p.name .. "' must be an integer", 422) end
-    return math.floor(n)
+    return n
   elseif t == "float" or t == "number" then
     local n = str.decimal(raw)
     if not n then RpcError.raise("Parameter '" .. p.name .. "' must be a number", 422) end
