@@ -138,8 +138,8 @@ Even without explicit `-- @admin(...)` options, `admin_panel.lua` can discover f
 
 When your database has a `users` table (or `LYN_ADMIN_PASSWORD` / `LYN_ADMIN_PASSWORD_HASH` / `authenticate` is configured), visiting `/_lyn/admin` renders a clean built-in Login screen:
 
-- **Email + Password Login**: Rate-limited via `RateLimiter`, verified against `Auth.attempt(...)`, custom `authenticate(email, password)`, or `LYN_ADMIN_PASSWORD_HASH` (PBKDF2) / `LYN_ADMIN_PASSWORD`.
-- **Localhost Dev Quick Admin Sign-In**: Strictly in **non-production** (`not Env.is_production()`) AND strictly from **loopback** (`127.0.0.1` / `::1` / `localhost`), the login page displays a **Localhost Dev — Quick Admin Sign-In** picker listing seeded admin/lead accounts so you can sign in with one click while developing. In production or from any non-loopback IP, this picker is completely omitted from both HTML and backend APIs!
+- **Email + Password Login**: Rate-limited via `RateLimiter` (10 per address a minute, an IPv6 `/64` counting as one address, and 30 per account in 5 minutes), verified against `Auth.attempt(...)`, custom `authenticate(email, password)`, or `LYN_ADMIN_PASSWORD_HASH` (PBKDF2) / `LYN_ADMIN_PASSWORD`.
+- **Localhost Dev Quick Admin Sign-In**: Strictly in **non-production** (`not Env.is_production()`) AND strictly from **loopback** (the connection itself, with no forwarded visitor behind it) under a local host name (`localhost`, `*.localhost`, an IP address or one of `allowed_hosts`), the login page displays a **Localhost Dev — Quick Admin Sign-In** picker listing seeded admin/lead accounts so you can sign in with one click while developing. In production or from any non-loopback IP, this picker is completely omitted from both HTML and backend APIs!
 
 ### Enabling Lyn Admin Safely in Production (Fail-Closed!)
 
@@ -156,7 +156,7 @@ app:admin({
 })
 
 -- Option B: Dedicated environment password hash (generate hash via Auth.hash("..."))
--- .env: LYN_ADMIN_PASSWORD_HASH=pbkdf2$...
+-- .env: LYN_ADMIN_PASSWORD_HASH=$lyn$pbkdf2-sha256$...
 -- .env: LYN_ADMIN_HOSTS=admin.example.com
 app:admin({
   title = "Ops Admin",
@@ -173,6 +173,9 @@ app:admin({
 ```
 
 ### Additional Security Controls Built Into `AdminPanel`
+
+- **Sign-ins follow the credentials**: a changed `LYN_ADMIN_*` password, or a new password or deletion of the database account, ends its admin sessions.
+- **Access Control needs more than being let in**: managing permission objects, roles and groups takes an administrator (a `role` of `admin`, `super`, `superadmin`, `super_admin` or `owner`, the `"admin"` ability, or the `"*"` permission; a `LYN_ADMIN_*` or `authenticate` sign-in without `ability`, or a `guard`) or the **`admin.rbac`** permission. Someone with `admin.rbac` can only grant, change or delete what they hold themselves.
 
 - **Security headers on every Admin response**: `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`.
 - **CSRF & Same-Origin**: Every Admin API call requires header `X-Lyn-Admin: 1`, rejects `Sec-Fetch-Site` other than `same-origin`/`none`, and verifies `Origin` matches `Host`.
@@ -274,6 +277,7 @@ end)
 - **`Unguarded Lyn Admin cannot be enabled when APP_ENV/LYN_ENV is production`**: Pass `ability = "admin"`, `guard = fn`, `authenticate = fn`, or set `LYN_ADMIN_PASSWORD_HASH` in `.env` before deploying to production.
 - **Button disappears even for an admin user**: Check that the admin user either has a role granting `"*"` (or the matching permission key) in `lyn_user_roles` / `lyn_group_roles`, OR a `Permissions.resolve_using(...)` callback in `bootstrap.lua`. Use **Admin -> Access Control -> User Inspector** to see the user's exact effective permissions in 2 seconds!
 - **Adding `permission="..."` in JSX but forgetting `-- @permission(...)` on the RPC**: Hiding a button in HTML is UX, not security. Always annotate the backend function with `-- @permission('...')` so unauthorized API/RPC calls receive HTTP `403 Forbidden`.
+- **`403 Managing access control needs an admin role ...`**: the account may open the console but not change who may do what. Give it an admin role, or a role with `admin.rbac`.
 - **Table panel says empty or fails to render columns**: Return `{ items = rows }` (an array table inside the `items` key) from `type="table"` and `type="log"` functions.
 
 ## Try It Yourself

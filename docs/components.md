@@ -282,7 +282,8 @@ The global `Page` object (`lyn.runtime.page`) lets any component set page-level 
 | `Page.head('<link rel="stylesheet" href="/app.css">')` | Appends raw HTML into `<head>` |
 | `Page.path()` | Returns the current request URL path |
 | `Page.status(404)` | Sets the HTTP status code of the rendered page |
-| `Page.redirect("/login", 302)` | Aborts rendering and sends an HTTP redirect |
+| `Page.redirect("/login", 302)` | Aborts rendering and sends an HTTP redirect to a path on this site (other URLs go to `/`) |
+| `Page.redirect_external(url)` | The same, to another site |
 | `Page.not_found()` | Aborts rendering and renders `NotFound.lynl` with HTTP `404` |
 
 ## Semantic Layer Stacking (`z_index`)

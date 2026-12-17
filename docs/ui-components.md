@@ -185,10 +185,10 @@ Any other Lyn Lua project can install that file in one command:
 
 ## GitHub Remote Component Registry (`lyn.ui.remote_registry`)
 
-Lyn Studio's **UI & Generator** tab (`/_lyn/studio`) includes an **Online Component Explorer** powered by `lyn.ui.remote_registry` (default repository `lyn-framework/components`, branch `main`). It lets you:
+Lyn Studio's **UI & Generator** tab (`/_lyn/studio`) includes an **Online Component Explorer** powered by `lyn.ui.remote_registry` (default repository `lynjsx/lua-component`, branch `main`). It lets you:
 - Browse categorized components from any GitHub `owner/repo` hosting a `registry.json`.
 - Preview component source code, documentation markdown, and demo snippets before installing.
-- Pin installs to a specific commit SHA for reproducible builds.
+- Pin installs to a specific commit SHA for reproducible builds. An installed component is code that runs on your server: read it first, and install only from repositories you trust.
 - Path-validate repository names, git refs, and file paths to block path traversal (`..`).
 
 ## Generating Full CRUD Pages (`make:crud`)

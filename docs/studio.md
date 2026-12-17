@@ -50,9 +50,9 @@ Instead of switching terminals to craft `curl` commands with JSON quotes and CSR
 
 When building multi-role apps with Granular RBAC (admin, tech lead, regular member), logging in and out manually slows you down:
 - Open **Auth & Middleware** in Lyn Studio.
-- Studio lists accounts via `Auth.impersonatable_accounts(50)` (automatically removing `password_hash` and any field containing `password` or `secret`).
+- Studio lists accounts via `Auth.impersonatable_accounts(50)` (automatically removing the password column and any field whose name contains `password`, `secret`, `token`, `api_key` or `private_key`).
 - Click **Impersonate** beside any account (for example `Linus Torvalds` in `examples/kanban`). Studio calls `Auth.impersonate(id)` while saving your original user in `_auth_impersonator`.
-- Switch back to your app tab (`/`), reload, and verify that restricted UI elements (`permission="tasks.delete"`) and protected RPCs behave accurately for that role. Click **Stop Impersonating** in Studio whenever you want to return.
+- Switch back to your app tab (`/`), reload, and verify that restricted UI elements (`permission="tasks.delete"`) and protected RPCs behave accurately for that role. Click **Stop Impersonating** in Studio whenever you want to return. Impersonation belongs to your browser session only, and in production `Auth.impersonate` raises and an impersonated session is a guest.
 
 ### 3. Inspecting Database Tables, Migrations & Queue Jobs
 
@@ -94,13 +94,16 @@ app:studio({
 })
 ```
 
+The profiler file is readable by your user only, and passwords and tokens in headers, forms, JSON and URLs are masked.
+
 ## Security Architecture (Strictly Development-Only)
 
 Unlike the [Application Admin Console (`/_lyn/admin`)](admin.md), which is built for both development and production, **Lyn Studio is strictly development-only**:
 
 1. **Production refusal**: Calling `app:studio()` or `app:hot()` when `APP_ENV=production` or `LYN_ENV=production` immediately throws an error and refuses to boot.
 2. **DNS-rebinding protection**: Studio only answers requests whose `Host` header is `localhost`, `*.localhost`, a literal IP (`127.0.0.1`, `::1`), or explicitly listed in `LYN_STUDIO_HOSTS` / `allowed_hosts`. All other hostnames receive HTTP `403`.
-3. **CSRF & Same-Origin protection**: Every Studio API endpoint requires the custom header `X-Lyn-Studio: 1`, rejects `Sec-Fetch-Site: cross-site`, checks `Origin` against `Host`, and requires `POST` for every mutating action (SQL runner, migrations, queue actions, cache clear, impersonation, UI installs, CRUD generation).
+3. **Your machine only**: the connection must come from loopback, and a request a proxy forwarded for someone else (`X-Forwarded-For` and the like with another address) is refused, unless your `guard` allows it.
+4. **CSRF & Same-Origin protection**: Every Studio API endpoint requires the custom header `X-Lyn-Studio: 1`, rejects `Sec-Fetch-Site: cross-site`, checks `Origin` against `Host`, and requires `POST` for every mutating action (SQL runner, migrations, queue actions, cache clear, impersonation, UI installs, CRUD generation).
 
 ## Common Mistakes & Troubleshooting
 

@@ -90,6 +90,10 @@ local due_now = expr:is_due(os.time())
 local next_ts = expr:next_run_date(os.time()) -- scans up to 1 year ahead
 ```
 
+### Time Zone, Daylight Saving and the Day Rule
+
+Times are in the process's zone unless you set one: `Schedule.timezone("Europe/Berlin")`, `:timezone(...)` on a task, or `LYN_SCHEDULE_TZ`. As in Vixie cron, a fixed-time task doesn't run twice in a repeated hour and runs right after a skipped one, and when day-of-month and day-of-week are both restricted, it runs when **either** matches.
+
 ## Step 2: Inspect & Run Scheduled Tasks via CLI
 
 List every registered task:

@@ -153,7 +153,7 @@ Compiles a single `.lynl` file and prints both byte sizes (Lua SSR output and br
 - `lynlua make <Name> [--force]`: creates `ui/components/<PascalName>.lynl`.
 - `lynlua make:model <Name> [--force]`: creates `app/models/<snake_name>.lua` with `Model.define(...)`.
 - `lynlua make:migration <name>`: creates `database/migrations/<YYYYMMDD_HHMMSS>_<name>.lua`.
-- `lynlua make:crud <ModelOrTable> [--fields=name:string,price:float] [--auth] [--force]`: introspects existing SQLite columns (or parses `--fields`) and writes a ready-to-run CRUD page in `ui/pages/<PascalName>Page.lynl`.
+- `lynlua make:crud <ModelOrTable> [--fields=name:string,price:float] [--auth] [--force]`: introspects existing SQLite columns (or parses `--fields`) and writes (without columns that look like passwords or tokens; without `--auth` **everyone** can list, create and delete the rows) a ready-to-run CRUD page in `ui/pages/<PascalName>Page.lynl`.
 
 ```bash
 ./bin/lynlua make TaskBadge --dir=my-app

@@ -42,16 +42,14 @@ Queue.register("export_sprint_report", function(payload, ctx)
   local tasks = Db.table("tasks"):where("sprint_id", payload.sprint_id or 1):get()
 
   ctx.progress(50, "Formatting " .. tostring(#tasks) .. " rows to CSV")
-  local lines = { "id,title,status,priority,points" }
-  for _, t in ipairs(tasks) do
-    lines[#lines + 1] = string.format("%d,%q,%s,%s,%d", t.id, t.title, t.status, t.priority, t.points or 0)
-  end
+  -- csv_encode quotes the cells and keeps spreadsheets from running one that starts with = + - or @
+  local csv = require("lyn.util.str").csv_encode({ "id", "title", "status", "priority", "points" }, tasks)
 
   -- For long jobs, extend the visibility lease before it expires:
   ctx.extend(120)
 
   local path = "exports/sprint_" .. tostring(payload.sprint_id or 1) .. ".csv"
-  Storage.put(path, table.concat(lines, "\n"))
+  Storage.put(path, csv)
   ctx.progress(100, "Export saved to " .. path)
 
   -- Any returned Lua table is saved as JSON in `_lyn_job_progress.result`!
@@ -144,12 +142,15 @@ You can also inspect queue depth, recent progress, and click **Work Next** or **
 When a job handler raises an error:
 1. If `job.attempts < job.max_attempts`, Lyn Lua computes exponential backoff `backoff = math.min(3600, 2 ^ job.attempts)` seconds (`2s`, `4s`, `8s`, ...), clears `reserved_until`, sets `available_at = now + backoff`, and marks `_lyn_job_progress.status = 'retrying'`.
 2. If `job.attempts >= job.max_attempts`, Lyn Lua deletes the job from `_lyn_jobs`, releases any `unique_key`, inserts a permanent record into `_lyn_failed_jobs`, and marks `_lyn_job_progress.status = 'failed'`.
+3. A worker that lost its lease to another one changes nothing any more (`status = "superseded"`), and a job that takes its worker down each time is given up after `max_attempts`.
+
+In production, `error` and `message` in `_lyn_job_progress` (what the job's owner sees) say only `Job failed`, unless the handler raised an `RpcError`. The full error is in `_lyn_failed_jobs`.
 
 Programmatic dead-letter helpers: `Queue.failed(limit)`, `Queue.retry(failed_id)`, `Queue.retry_all()`, `Queue.forget(failed_id)`, `Queue.flush_failed()`, and `Queue.prune_progress(86400)`.
 
 ## Security: `owner_id` & `Queue.job_guard`
 
-When `dispatch()` runs during an authenticated request, Lyn Lua automatically records `owner_id = tostring(Auth.id())` on `_lyn_job_progress`. By default, `Queue.can_view_job(progress_row, user)` allows viewing `"job:<id>"` live progress only if `user.id == progress_row.owner_id` (or if the job has no owner). Customize that rule in `bootstrap.lua` so admins can monitor everyone's jobs:
+When `dispatch()` runs during an authenticated request, Lyn Lua automatically records `owner_id = tostring(Auth.id())` on `_lyn_job_progress`. By default, `Queue.can_view_job(progress_row, user)` allows viewing `"job:<id>"` live progress only if `user.id == progress_row.owner_id`. A job without an owner (dispatched by a guest or the scheduler) is visible to nobody: job ids are easy to guess. Customize that rule in `bootstrap.lua` so admins can monitor everyone's jobs:
 
 ```lua
 Queue.job_guard(function(progress_row, user)

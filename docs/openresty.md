@@ -98,10 +98,18 @@ http {
 
 ### What `OpenResty.handle_ngx(app, ngx)` Does Internally
 
-1. Calls `ngx.req.read_body()` so POST JSON and multipart bodies are loaded.
+1. Calls `ngx.req.read_body()` so POST JSON and multipart bodies are loaded (also from the temporary file nginx writes large ones to).
 2. Reads `ngx.req.get_method()`, `ngx.var.request_uri`, `ngx.req.get_headers()`, `ngx.req.get_body_data()`, and `ngx.var.remote_addr`.
 3. Constructs a `lyn.http.request` (`Request.new(...)`) and runs `app:handle(req)`.
-4. Copies `res.status`, `res.headers`, multi-value `res.cookies` (`Set-Cookie`), and prints `res.body` via `ngx.print` (skipping body on `HEAD` requests).
+4. Refuses ambiguous requests: more than 100 headers (`431`), or a second `Host`, `Origin`, `Authorization` and the like (`400`).
+5. Copies `res.status`, `res.headers`, multi-value `res.cookies` (`Set-Cookie`), and prints `res.body` via `ngx.print` (skipping body on `HEAD` requests).
+
+### One Request at a Time per Worker
+
+Lyn keeps the current request (session, signed-in user, permissions, page state) in module variables. If a handler waits (a cosocket, `ngx.sleep`, a subrequest), nginx starts another request in the same worker, which would replace them. `handle_ngx` therefore runs one request at a time per worker; others wait, and get a `503` after `OpenResty.LOCK_TIMEOUT` (10) seconds. Two consequences:
+
+- Set `worker_processes` for the number of requests you want in parallel, and move slow calls to the [queue](queue.md).
+- Don't call `ngx.exit()` inside a handler: it skips the code that ends the turn, and the worker then answers nobody for up to `OpenResty.LOCK_EXPIRY` (60) seconds. Return a `Response` instead.
 
 ## Embedding Single Reactive Islands (`OpenResty.island`)
 
@@ -125,7 +133,8 @@ Then output `widget_html` unescaped inside your host template (`<%- widget_html 
 2. **Never call `app:hot()` or `app:studio()` in production** — Lyn Lua explicitly refuses both when `APP_ENV=production` or `LYN_ENV=production`.
 3. **Configure persistent sessions**: Set `Session.configure({ directory = ... })` in `bootstrap.lua` (otherwise in-memory sessions will not be shared across multiple Nginx worker processes!).
 4. **Enable SQLite WAL mode**: `Db.connect("sqlite:...", { wal = true })` allows multiple Nginx workers to read concurrently while writes serialize cleanly via `BEGIN IMMEDIATE` + `busy_timeout = 5000`.
-5. **Handle large upload bodies**: Set `lua_need_request_body on;` or ensure `client_body_buffer_size` matches `client_max_body_size` so `ngx.req.get_body_data()` keeps uploaded files in memory rather than spilling to a temp file.
+5. **Connect to SQLite after the fork**: use `Db.register(...)` (it connects at the first query), not `Db.connect(...)`, in anything `init_by_lua_block` runs. A SQLite connection must not be shared by several processes.
+6. **Large upload bodies** are read from nginx's temp file; keep `client_max_body_size` near your `max_body_bytes`.
 
 ## Common Mistakes & Troubleshooting
 

@@ -12,7 +12,7 @@ Alongside HTML pages and internal UI RPCs, Lyn Lua lets you expose clean REST JS
 ## Mental Model: Endpoints vs RPCs
 
 - **RPCs (`POST /_lyn/rpc`)**: Lowercase functions called from inside your own `.lynl` components. They are same-origin CSRF-protected and meant for your web UI.
-- **HTTP Endpoints (`-- @route(...)`)**: Lowercase functions explicitly mounted at public REST URLs like `GET /api/tasks` or `POST /api/tasks/{id}/attachments`. Any HTTP client (`curl`, mobile app, webhook) can call them, and returning any Lua table automatically serializes to JSON with `Content-Type: application/json`.
+- **HTTP Endpoints (`-- @route(...)`)**: Lowercase functions explicitly mounted at public REST URLs like `GET /api/tasks` or `POST /api/tasks/{id}/attachments`. Any HTTP client (`curl`, mobile app, webhook) can call them (a browser on another site can't send `POST`, `PUT`, `PATCH` or `DELETE`: see below), and returning any Lua table automatically serializes to JSON with `Content-Type: application/json`.
 
 ## Defining JSON Endpoints (`-- @route` & `-- @param`)
 
@@ -107,6 +107,20 @@ Supported `-- @param` types:
 | `= default` | Uses literal default when omitted (e.g. `-- @param page int = 1`) |
 
 If a client hits a valid path with the wrong HTTP verb (for example `DELETE /api/tasks` when only `GET` and `POST` exist), Lyn Lua automatically responds with HTTP `405 Method Not Allowed` and an `Allow:` header!
+
+### Cross-Site Requests
+
+State-changing requests a browser sends from another site get `403` before the function runs (`Sec-Fetch-Site`, `Origin` or `Referer` says so). Same-origin pages, clients without browser headers, and Bearer-only requests without cookies aren't affected. For an API that other sites call, list them in `Lyn.App.new(project, { allowed_origins = { "https://partner.example" } })` / `LYN_ALLOWED_ORIGINS`, or turn the check off for one function that has its own (Bearer tokens, a webhook signature):
+
+```lua
+-- @csrf(false)
+-- @route('POST', '/api/webhooks/stripe')
+function stripe_webhook(req) ... end
+```
+
+### Redirects
+
+`Response.redirect(url)` goes to paths on this site only; anything else goes to `/` and is logged. Use `Response.redirect_external(url)` to leave the site on purpose, or allow a host with `redirect_hosts`.
 
 ## Raising Structured Errors (`RpcError`)
 
