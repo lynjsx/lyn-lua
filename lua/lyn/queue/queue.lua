@@ -154,6 +154,45 @@ function M.dispatch_after(delay_seconds, name, payload, opts)
   return M.dispatch(name, payload, opts)
 end
 
+-- What a job's owner sees when it failed. Raw errors carry SQL, paths and upstream answers: in production only an
+-- RpcError's message is shown; the full text stays in _lyn_failed_jobs and the log (H-40).
+local function public_error(err)
+  if require("lyn.runtime.rpc_error").is_error(err) then return tostring(err.message or "Job failed") end
+  if require("lyn.config.env").is_production() then return "Job failed" end
+  return tostring(err)
+end
+
+-- Ends a job for good: removes it (only while this worker's reservation, identified by `attempts`, still holds),
+-- frees its unique key, and records the outcome. Returns false when another worker has taken the job over.
+local function finish(job, conn, record)
+  return Db.transaction(function()
+    local n = Db.execute("DELETE FROM _lyn_jobs WHERE id = ? AND attempts = ?", { job.id, job.attempts }, conn)
+    if n == 0 then return false end
+    if job.unique_key then
+      Db.execute("DELETE FROM _lyn_job_unique_keys WHERE unique_key = ? AND job_id = ?", { job.unique_key, job.id }, conn)
+    end
+    record()
+    return true
+  end, conn)
+end
+
+local function fail_job(job, conn, err)
+  local now = os.time()
+  local shown = public_error(err)
+  return finish(job, conn, function()
+    Db.execute(
+      "INSERT INTO _lyn_failed_jobs (queue, name, payload, error, attempts, failed_at) VALUES (?, ?, ?, ?, ?, ?)",
+      { job.queue, job.name, job.payload, tostring(err), job.attempts, now },
+      conn
+    )
+    Db.execute(
+      "UPDATE _lyn_job_progress SET status = 'failed', error = ?, message = ?, updated_at = ? WHERE job_id = ?",
+      { shown, shown, now, job.id },
+      conn
+    )
+  end)
+end
+
 function M.reserve(queue, lease_seconds, connection)
   queue = queue or "default"
   lease_seconds = tonumber(lease_seconds) or 60
@@ -188,9 +227,14 @@ function M.reserve(queue, lease_seconds, connection)
   return job
 end
 
-function M.extend_lease(job_id, extra_seconds, connection)
+-- attempts (optional): only extend while that reservation still holds.
+function M.extend_lease(job_id, extra_seconds, connection, attempts)
   connection = connection or "default"
   local until_ts = os.time() + (tonumber(extra_seconds) or 60)
+  if attempts then
+    return Db.execute("UPDATE _lyn_jobs SET reserved_until = ? WHERE id = ? AND attempts = ?",
+      { until_ts, job_id, attempts }, connection)
+  end
   return Db.execute("UPDATE _lyn_jobs SET reserved_until = ? WHERE id = ?", { until_ts, job_id }, connection)
 end
 
@@ -232,6 +276,14 @@ function M.work_next(opts)
   local job = M.reserve(queue, lease, conn)
   if not job then return nil end
 
+  -- A job that kills its worker never reaches the failure path below: without this check it is reserved again after
+  -- every lease and takes a worker down each time, for ever.
+  if job.attempts > job.max_attempts then
+    local err = "Gave up after " .. job.max_attempts .. " attempts (the worker stopped or the lease ran out each time)"
+    fail_job(job, conn, err)
+    return { id = job.id, name = job.name, status = "failed", error = err }
+  end
+
   local handler = handlers[job.name]
   local payload = json.decode(job.payload or "{}") or {}
   local prev = current_job
@@ -245,7 +297,7 @@ function M.work_next(opts)
       queue = job.queue,
       attempts = job.attempts,
       progress = function(pct, msg) M.report_progress(job.id, pct, msg, nil, conn) end,
-      extend = function(sec) M.extend_lease(job.id, sec, conn) end,
+      extend = function(sec) return M.extend_lease(job.id, sec, conn, job.attempts) end,
     }
     return handler(payload, ctx)
   end)
@@ -254,17 +306,17 @@ function M.work_next(opts)
   local now = os.time()
 
   if ok then
-    Db.transaction(function()
-      Db.execute("DELETE FROM _lyn_jobs WHERE id = ?", { job.id }, conn)
-      if job.unique_key then
-        Db.execute("DELETE FROM _lyn_job_unique_keys WHERE unique_key = ?", { job.unique_key }, conn)
-      end
+    -- The job did its work: a result that can't be stored must not make it run again.
+    local eok, encoded = pcall(json.encode, result)
+    if not eok then encoded, result = "null", nil end
+    local mine = finish(job, conn, function()
       Db.execute(
         "UPDATE _lyn_job_progress SET status = 'completed', progress = 100, message = 'Completed', result = ?, updated_at = ? WHERE job_id = ?",
-        { json.encode(result), now, job.id },
+        { encoded, now, job.id },
         conn
       )
-    end, conn)
+    end)
+    if not mine then return { id = job.id, name = job.name, status = "superseded" } end
     local ok_live, Live = pcall(require, "lyn.live.live")
     if ok_live then
       pcall(Live.publish, "job:" .. tostring(job.id), { job_id = job.id, status = "completed", progress = 100, result = result })
@@ -274,35 +326,21 @@ function M.work_next(opts)
 
   local err_str = tostring(result)
   if job.attempts >= job.max_attempts then
-    Db.transaction(function()
-      Db.execute("DELETE FROM _lyn_jobs WHERE id = ?", { job.id }, conn)
-      if job.unique_key then
-        Db.execute("DELETE FROM _lyn_job_unique_keys WHERE unique_key = ?", { job.unique_key }, conn)
-      end
-      Db.execute(
-        "INSERT INTO _lyn_failed_jobs (queue, name, payload, error, attempts, failed_at) VALUES (?, ?, ?, ?, ?, ?)",
-        { job.queue, job.name, job.payload, err_str, job.attempts, now },
-        conn
-      )
-      Db.execute(
-        "UPDATE _lyn_job_progress SET status = 'failed', error = ?, message = ?, updated_at = ? WHERE job_id = ?",
-        { err_str, err_str, now, job.id },
-        conn
-      )
-    end, conn)
+    if not fail_job(job, conn, result) then return { id = job.id, name = job.name, status = "superseded", error = err_str } end
     return { id = job.id, name = job.name, status = "failed", error = err_str }
   end
 
   -- Exponential backoff retry
   local backoff = math.min(3600, math.floor(2 ^ job.attempts))
-  Db.execute(
-    "UPDATE _lyn_jobs SET reserved_at = NULL, reserved_until = NULL, available_at = ? WHERE id = ?",
-    { now + backoff, job.id },
+  local released = Db.execute(
+    "UPDATE _lyn_jobs SET reserved_at = NULL, reserved_until = NULL, available_at = ? WHERE id = ? AND attempts = ?",
+    { now + backoff, job.id, job.attempts },
     conn
   )
+  if released == 0 then return { id = job.id, name = job.name, status = "superseded", error = err_str } end
   Db.execute(
     "UPDATE _lyn_job_progress SET status = 'retrying', error = ?, message = ?, updated_at = ? WHERE job_id = ?",
-    { err_str, "Retry in " .. backoff .. "s", now, job.id },
+    { public_error(result), "Retry in " .. backoff .. "s", now, job.id },
     conn
   )
   return { id = job.id, name = job.name, status = "retrying", error = err_str, backoff = backoff }
@@ -355,12 +393,14 @@ end
 function M.retry(failed_id, connection)
   connection = connection or "default"
   M.ensure_tables(connection)
-  local row = Db.select_one("SELECT * FROM _lyn_failed_jobs WHERE id = ?", { failed_id }, connection)
-  if not row then return nil end
-  local payload = json.decode(row.payload or "{}") or {}
-  local new_id = M.dispatch(row.name, payload, { queue = row.queue, connection = connection })
-  Db.execute("DELETE FROM _lyn_failed_jobs WHERE id = ?", { failed_id }, connection)
-  return new_id
+  -- One transaction, deleting first: two people pressing Retry must not queue the job twice.
+  return Db.transaction(function()
+    local row = Db.select_one("SELECT * FROM _lyn_failed_jobs WHERE id = ?", { failed_id }, connection)
+    if not row then return nil end
+    if Db.execute("DELETE FROM _lyn_failed_jobs WHERE id = ?", { failed_id }, connection) == 0 then return nil end
+    local payload = json.decode(row.payload or "{}") or {}
+    return M.dispatch(row.name, payload, { queue = row.queue, connection = connection })
+  end, connection)
 end
 
 function M.retry_all(connection)
