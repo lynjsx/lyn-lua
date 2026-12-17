@@ -574,7 +574,9 @@ T.test("H-28 SMTP: no AUTH over plain text to a remote host; STARTTLS is used wh
   T.ok(Transports.SmtpTransport.new({ host = "smtp.example.test", username = "u", password = "p", stream_factory = function() return s3 end }):send(msg).ok)
   local s4 = fake_smtp()
   T.err(function() Transports.SmtpTransport.new({ host = "smtp.example.test", require_tls = true, stream_factory = function() return s4 end }):send(msg) end, "require_tls")
-  local bad = Lyn.Message.new():from("app@example.test"):to("u@example.test> NOTIFY=NEVER"):subject("s"):text("b")
+  T.err(function() Lyn.Message.new():to("u@example.test> NOTIFY=NEVER") end, "Invalid email address")
+  local bad = Lyn.Message.new():from("app@example.test"):to("u@example.test"):subject("s"):text("b")
+  bad._to[1].email = "u@example.test> NOTIFY=NEVER" -- e.g. from an old queue payload: the transport checks again
   local s5 = fake_smtp({ tls = true })
   T.err(function() Transports.SmtpTransport.new({ host = "h", stream_factory = function() return s5 end }):send(bad) end, "Invalid SMTP address")
 end)

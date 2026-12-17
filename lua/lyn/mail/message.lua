@@ -20,16 +20,52 @@ local function encode_header_word(s)
   return "=?UTF-8?B?" .. crypto.base64_encode(s) .. "?="
 end
 
-local function format_address(addr)
-  if type(addr) == "string" then
-    return assert_safe_header(addr, "address")
+-- One mailbox: no separators or brackets, at most one "@". A comma in an address from a form would otherwise add
+-- recipients in the To header and in the Postmark / Mailgun recipient lists.
+local function check_email(v, label)
+  local s = str.trim(assert_safe_header(v, label))
+  local _, ats = s:gsub("@", "")
+  if s == "" or s:find('[%s%c,;<>()"\\]') or ats > 1 then
+    error("Invalid email address in '" .. tostring(label) .. "'", 0)
   end
-  local email = assert_safe_header(addr.email or addr[1] or "", "address")
+  return s
+end
+
+-- "a@b.c", or the single mailbox form "Name <a@b.c>". Returns { email =, name = }.
+local function mailbox(v, name, label)
+  local s = assert_safe_header(v, label)
+  local shown, email = s:match("^([^<>]*)<([^<>]+)>%s*$")
+  if shown then
+    shown = str.trim(shown):gsub('^"(.*)"$', "%1")
+    return { email = check_email(email, label), name = name or (shown ~= "" and shown or nil) }
+  end
+  return { email = check_email(s, label), name = name }
+end
+
+-- A display name as a phrase: anything but plain words is quoted, so it can't add an address of its own.
+local function quote_phrase(s)
+  if s:match("^[%w !#$%%&'*+/=?^_`{|}~-]*$") then return s end
+  return '"' .. s:gsub('[\\"]', "\\%0") .. '"'
+end
+
+local function format_address(addr, raw_utf8)
+  if type(addr) == "string" then addr = mailbox(addr, nil, "address") end
+  local email = check_email(addr.email or addr[1] or "", "address")
   local name = addr.name or addr[2]
   if name and name ~= "" then
-    return encode_header_word(name) .. " <" .. email .. ">"
+    name = assert_safe_header(name, "name")
+    if raw_utf8 or name:match("^[%g ]*$") then
+      name = quote_phrase(name)
+    else
+      name = encode_header_word(name)
+    end
+    return name .. " <" .. email .. ">"
   end
   return email
+end
+-- For JSON / form APIs: like a header, but with the name in plain UTF-8.
+function M.api_address(addr)
+  return format_address(addr, true)
 end
 
 local function strip_html(html)
@@ -38,22 +74,22 @@ local function strip_html(html)
   s = s:gsub("<br%s*/?>", "\n"):gsub("</p>", "\n\n"):gsub("</div>", "\n")
   s = s:gsub("<[^>]+>", "")
   s = str.decode_html_entities(s)
-  s = s:gsub("[ \t]+\n", "\n"):gsub("\n\n\n+", "\n\n")
+  s = s:gsub("[^\n]+", str.rtrim):gsub("\n\n\n+", "\n\n") -- "[ \t]+\n" was quadratic in runs of spaces
   return str.trim(s)
 end
 
 local function normalize_list(val, name)
   if type(val) == "string" then
-    return { { email = assert_safe_header(val, "address"), name = name } }
+    return { mailbox(val, name, "address") }
   end
   if type(val) == "table" then
-    if val.email then return { { email = assert_safe_header(val.email, "address"), name = val.name } } end
+    if val.email then return { mailbox(val.email, val.name, "address") } end
     local out = {}
     for _, item in ipairs(val) do
       if type(item) == "string" then
-        out[#out + 1] = { email = assert_safe_header(item, "address") }
+        out[#out + 1] = mailbox(item, nil, "address")
       elseif type(item) == "table" then
-        out[#out + 1] = { email = assert_safe_header(item.email or item[1], "address"), name = item.name or item[2] }
+        out[#out + 1] = mailbox(item.email or item[1], item.name or item[2], "address")
       end
     end
     return out
@@ -77,7 +113,7 @@ function M.new()
 end
 
 function M:from(email, name)
-  self._from = { email = assert_safe_header(email, "from"), name = name and assert_safe_header(name, "from_name") or nil }
+  self._from = mailbox(email, name and assert_safe_header(name, "from_name") or nil, "from")
   return self
 end
 
@@ -97,7 +133,7 @@ function M:bcc(addr, name)
 end
 
 function M:reply_to(email, name)
-  self._reply_to = { email = assert_safe_header(email, "reply_to"), name = name and assert_safe_header(name, "reply_to") or nil }
+  self._reply_to = mailbox(email, name and assert_safe_header(name, "reply_to") or nil, "reply_to")
   return self
 end
 
