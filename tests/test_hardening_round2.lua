@@ -1,5 +1,5 @@
 -- Regression tests for the second hardening round (H-36..H-53). Each test is named after the item it covers; see
--- feedback/hardening-round2.md. Every one of them fails on v0.2.0.
+-- feedback/hardening-round2.md. They fail on v0.2.0.
 local T = require("harness")
 local Lyn = require("lyn")
 local ffi = require("ffi")
@@ -225,6 +225,38 @@ T.test("H-36 a component registry or annotation can't hang the compiler", functi
   T.err(function() FileCompiler.compile('-- @auth({ ability = ("x"):rep(10) })\n' .. page, "a.lynl") end, "plain values")
   T.err(function() FileCompiler.compile("-- @auth((function() return 1 end)())\n" .. page, "a.lynl") end, "plain values")
   T.ok(FileCompiler.compile('-- @auth({ ability = "a (b) -- c", redirect = \'/x\' })\n' .. page, "a.lynl"))
+end)
+
+-- Seeded, so a failure repeats. Any parser that raises a plain Lua error (they carry a file path) or takes long fails.
+T.test("H-36 mutated input never makes a parser raise an internal error", function()
+  local Redis = require("lyn.live.redis_transport")
+  local corpora = {
+    { '{"a":[1,2.5e3,"\\u00e9",null,true],"b":{"c":"x"}}', function(v) json.decode(v) end },
+    { '--B\r\nContent-Disposition: form-data; name="a"\r\n\r\nx\r\n--B\r\nContent-Disposition: form-data; name="a[]"; filename="f"\r\n\r\ny\r\n--B--',
+      function(v)
+        local r = Request.new({ method = "POST", uri = "/", body = v, headers = { ["content-type"] = "multipart/form-data; boundary=B" } })
+        T.ok(not tostring(r.body_error):find(".lua", 1, true), r.body_error)
+      end },
+    { "GET /a?b=c HTTP/1.1\r\nHost: localhost:80\r\nContent-Length: 5\r\nCookie: a=b; c=d\r\n\r\nhello", DevServer.parse_http_request },
+    { "*2\r\n$3\r\nfoo\r\n*1\r\n:42\r\n", function(v) Redis.decode_reply(v) end },
+    { "http://[::ffff:1.2.3.4]:80/a?b#c", function(v) Outbound.parse_url(v); Outbound.is_private_ip(v) end },
+  }
+  local bits = { "\0", "\r\n", "\n", " ", '"', "{", "[", "%", ":", ";", "=", "-", "$", "\255", "1e999", "nan", "0x10", "-1", "99999999999999999999" }
+  math.randomseed(36)
+  local t0 = os.clock()
+  for _, c in ipairs(corpora) do
+    for _ = 1, 1500 do
+      local v = c[1]
+      for _ = 1, math.random(3) do
+        local p = math.random(0, #v)
+        local q = math.min(#v, p + math.random(0, 6))
+        v = v:sub(1, p) .. (math.random(2) == 1 and bits[math.random(#bits)] or v:sub(p + 1, q):rep(math.random(0, 9))) .. v:sub(q + 1)
+      end
+      local ok, err = pcall(c[2], v)
+      if not ok then error(string.format("%s for %q", tostring(err), v), 0) end
+    end
+  end
+  T.ok(os.clock() - t0 < 10, "too slow")
 end)
 
 -- ---------------------------------------------------------------------------------------------------------------

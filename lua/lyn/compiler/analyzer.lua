@@ -31,6 +31,16 @@ local function is_plain_data(code)
   return true
 end
 
+local function has_infinite(v)
+  if type(v) == "number" then return v ~= v or v == math.huge or v == -math.huge end
+  if type(v) == "table" then
+    for k, x in pairs(v) do
+      if has_infinite(k) or has_infinite(x) then return true end
+    end
+  end
+  return false
+end
+
 local function eval_annotation_args(raw_args, src, offset, path)
   local trimmed = str.trim(raw_args or "")
   if trimmed == "" then return {} end
@@ -49,6 +59,7 @@ local function eval_annotation_args(raw_args, src, offset, path)
   if not ok then
     CompileError.raise("Failed to evaluate annotation: " .. tostring(res), src, offset, path)
   end
+  if has_infinite(res) then CompileError.raise("Number out of range in annotation", src, offset, path) end
   return res
 end
 
