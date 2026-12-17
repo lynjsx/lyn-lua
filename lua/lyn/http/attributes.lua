@@ -3,6 +3,7 @@ local RpcError = require("lyn.runtime.rpc_error")
 local Response = require("lyn.http.response")
 local Pipeline = require("lyn.http.pipeline")
 local Security = require("lyn.http.security")
+local str = require("lyn.util.str")
 
 local M = {}
 
@@ -39,6 +40,24 @@ end
 
 function M.has_middleware(name)
   return named_middlewares[name] ~= nil
+end
+
+local function refusal_message(res)
+  local default = res.status == 401 and "Unauthenticated" or (res.status == 403 and "Forbidden")
+    or Response.STATUS_TEXT[res.status] or "Forbidden"
+  local body = type(res.body) == "string" and res.body or ""
+  local ctype = ""
+  for k, v in pairs(res.headers or {}) do
+    if tostring(k):lower() == "content-type" then ctype = tostring(v):lower() end
+  end
+  if body == "" or #body > 2000 then return default end
+  if ctype:find("json", 1, true) then
+    local decoded = require("lyn.util.json").decode(body)
+    if type(decoded) == "table" and type(decoded.error) == "string" and decoded.error ~= "" then return decoded.error end
+    return default
+  end
+  if ctype == "" or ctype:find("^text/plain") then return str.trim(body) ~= "" and str.trim(body) or default end
+  return default
 end
 
 -- Unknown @middleware names fail closed (H-13): the request is refused with an error naming the middleware,
@@ -98,9 +117,10 @@ function M.call_for_rpc(meta, req, fn, fqn)
     result = fn()
     return Response.new(200, {}, "")
   end)
-  -- A middleware that answered with a refusal: the caller gets an error, not an empty success.
+  -- A middleware that answered with a refusal: the caller gets an error, not an empty success, with the
+  -- middleware's own message (its JSON "error", or a plain-text body), as in the other Lyn ports.
   if not reached and Response.is_response(res) and res.status >= 400 then
-    RpcError.raise(res.status == 401 and "Unauthenticated" or "Forbidden", res.status)
+    RpcError.raise(refusal_message(res), res.status <= 599 and res.status or 403)
   end
   return result
 end

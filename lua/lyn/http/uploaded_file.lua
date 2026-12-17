@@ -144,13 +144,15 @@ function M:validate(opts)
     end
   end
   if opts.allowed_mimes and #opts.allowed_mimes > 0 then
+    -- The type from the content (safe_content_type), never the one the client sent: that is only a label, and an
+    -- HTML page can arrive as "image/png". Parameters such as "; charset=utf-8" in the list are ignored.
     local ok = false
-    local low = self.mime_type:lower()
+    local sniffed = self:safe_content_type()
     for _, m in ipairs(opts.allowed_mimes) do
-      if low == tostring(m):lower() then ok = true; break end
+      if sniffed == str.trim((tostring(m):lower():gsub(";.*$", ""))) then ok = true; break end
     end
     if not ok then
-      errs[#errs + 1] = "MIME type '" .. self.mime_type .. "' is not allowed"
+      errs[#errs + 1] = "File type '" .. sniffed .. "' is not allowed"
     end
   end
   if opts.image then
@@ -169,6 +171,11 @@ local SAFE_TYPES = {
   png = "image/png", jpg = "image/jpeg", gif = "image/gif", webp = "image/webp", pdf = "application/pdf",
   zip = "application/zip", txt = "text/plain", log = "text/plain", md = "text/plain", csv = "text/csv",
   tsv = "text/tab-separated-values", json = "application/json",
+  docx = "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  xlsx = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  pptx = "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  odt = "application/vnd.oasis.opendocument.text", ods = "application/vnd.oasis.opendocument.spreadsheet",
+  odp = "application/vnd.oasis.opendocument.presentation", epub = "application/epub+zip",
 }
 
 -- The type to serve the file as, from its content (H-29): never the client's, which can say text/html.

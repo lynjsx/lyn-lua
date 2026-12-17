@@ -15,6 +15,13 @@ Db.on_change(function(name)
 end)
 local current_job = nil
 
+local FAILED_JOB_COLUMNS = {
+  { "owner_id", "TEXT" },
+  { "unique_key", "TEXT" },
+  { "priority", "INTEGER NOT NULL DEFAULT 0" },
+  { "max_attempts", "INTEGER NOT NULL DEFAULT 3" },
+}
+
 function M.ensure_tables(connection)
   connection = connection or "default"
   if tables_ready[connection] then return true end
@@ -47,7 +54,11 @@ function M.ensure_tables(connection)
       payload TEXT NOT NULL,
       error TEXT NOT NULL,
       attempts INTEGER NOT NULL,
-      failed_at INTEGER NOT NULL
+      failed_at INTEGER NOT NULL,
+      owner_id TEXT,
+      unique_key TEXT,
+      priority INTEGER NOT NULL DEFAULT 0,
+      max_attempts INTEGER NOT NULL DEFAULT 3
     )]],
     [[CREATE TABLE IF NOT EXISTS _lyn_job_progress (
       job_id INTEGER PRIMARY KEY,
@@ -64,6 +75,12 @@ function M.ensure_tables(connection)
   }
   for _, sql in ipairs(stmts) do
     Db.execute(sql, nil, connection)
+  end
+  -- Tables made before these columns existed: add them, so a retried job keeps its owner, unique key and settings.
+  for _, col in ipairs(FAILED_JOB_COLUMNS) do
+    if not pcall(Db.select, "SELECT " .. col[1] .. " FROM _lyn_failed_jobs LIMIT 0", nil, connection) then
+      Db.execute("ALTER TABLE _lyn_failed_jobs ADD COLUMN " .. col[1] .. " " .. col[2], nil, connection)
+    end
   end
   tables_ready[connection] = true
   return true
@@ -106,7 +123,9 @@ function M.dispatch(name, payload, opts)
   local unique_key = opts.unique_key
   local owner_id = opts.owner_id
 
-  if owner_id == nil then
+  if owner_id == false then
+    owner_id = nil -- no owner on purpose (Queue.retry of a job that had none): not whoever is signed in now
+  elseif owner_id == nil then
     local Auth = require("lyn.auth.auth")
     local uid = Auth.id()
     if uid ~= nil then owner_id = tostring(uid) end
@@ -180,9 +199,12 @@ local function fail_job(job, conn, err)
   local now = os.time()
   local shown = public_error(err)
   return finish(job, conn, function()
+    local owner = Db.select_one("SELECT owner_id FROM _lyn_job_progress WHERE job_id = ?", { job.id }, conn)
     Db.execute(
-      "INSERT INTO _lyn_failed_jobs (queue, name, payload, error, attempts, failed_at) VALUES (?, ?, ?, ?, ?, ?)",
-      { job.queue, job.name, job.payload, tostring(err), job.attempts, now },
+      [[INSERT INTO _lyn_failed_jobs (queue, name, payload, error, attempts, failed_at, owner_id, unique_key, priority,
+          max_attempts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)]],
+      { job.queue, job.name, job.payload, tostring(err), job.attempts, now, owner and owner.owner_id or json.null,
+        job.unique_key or json.null, tonumber(job.priority) or 0, tonumber(job.max_attempts) or 3 },
       conn
     )
     Db.execute(
@@ -399,7 +421,14 @@ function M.retry(failed_id, connection)
     if not row then return nil end
     if Db.execute("DELETE FROM _lyn_failed_jobs WHERE id = ?", { failed_id }, connection) == 0 then return nil end
     local payload = json.decode(row.payload or "{}") or {}
-    return M.dispatch(row.name, payload, { queue = row.queue, connection = connection })
+    -- The new job is the old one again: same owner (not whoever pressed Retry), unique key, priority and attempts.
+    -- With its unique key, a copy that is already queued again is returned instead of a second one.
+    local owner = row.owner_id
+    if owner == nil or owner == "" then owner = false end
+    return M.dispatch(row.name, payload, {
+      queue = row.queue, connection = connection, owner_id = owner, unique_key = row.unique_key,
+      priority = row.priority, max_attempts = row.max_attempts,
+    })
   end, connection)
 end
 

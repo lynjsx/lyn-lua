@@ -194,3 +194,194 @@ T.test("R3 a bad trusted proxy entry leaves the list in force as it was", functi
   end)
 end)
 
+-- ---------------------------------------------------------------------------------------------------------------
+-- Queue: a retried job is the same job again
+-- ---------------------------------------------------------------------------------------------------------------
+
+T.test("R3 a retried failed job keeps its owner, unique key, priority and attempts", function()
+  Lyn.reset_all()
+  Db.connect("sqlite::memory:")
+  Queue.register("boom", function() error("down") end)
+  local id = Queue.dispatch("boom", { n = 1 }, { owner_id = "7", unique_key = "report:7", priority = 5, max_attempts = 1 })
+  T.eq(Queue.work_next().status, "failed")
+  local failed = Queue.failed()[1]
+  T.eq(failed.owner_id, "7")
+  T.eq(failed.unique_key, "report:7")
+  -- The person who presses Retry (signed in as 9) doesn't become the owner
+  Auth.set_propagated_user({ id = 9 })
+  local nid = Queue.retry(failed.id)
+  Auth.clear_propagated_user()
+  T.ok(nid and nid ~= id)
+  local p = Queue.progress(nid)
+  T.eq(p.owner_id, "7")
+  T.ok(Queue.can_view_job(p, { id = 7 }))
+  local job = Queue.list()[1]
+  T.eq(job.unique_key, "report:7")
+  T.eq(job.priority, 5)
+  T.eq(job.max_attempts, 1)
+  T.eq(Queue.dispatch("boom", {}, { unique_key = "report:7" }), nid, "the unique key holds again")
+
+  -- No owner stays no owner
+  Db.execute("DELETE FROM _lyn_jobs")
+  Db.execute("DELETE FROM _lyn_job_unique_keys")
+  Queue.dispatch("boom", {}, { owner_id = false, max_attempts = 1 })
+  Queue.work_next()
+  Auth.set_propagated_user({ id = 9 })
+  local orphan = Queue.retry(Queue.failed()[1].id)
+  Auth.clear_propagated_user()
+  T.eq(Queue.progress(orphan).owner_id, nil)
+end)
+
+T.test("R3 a failed-jobs table from an older version gets the new columns (check only)", function()
+  Lyn.reset_all()
+  Db.connect("sqlite::memory:")
+  Db.execute([[CREATE TABLE _lyn_failed_jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, queue TEXT NOT NULL, name TEXT NOT NULL,
+    payload TEXT NOT NULL, error TEXT NOT NULL, attempts INTEGER NOT NULL, failed_at INTEGER NOT NULL)]])
+  Db.execute("INSERT INTO _lyn_failed_jobs (queue, name, payload, error, attempts, failed_at) VALUES ('default', 'old', '{}', 'x', 3, 1)")
+  Queue.ensure_tables()
+  local nid = Queue.retry(Queue.failed()[1].id)
+  T.ok(nid)
+  T.eq(Queue.list()[1].max_attempts, 3)
+end)
+
+-- ---------------------------------------------------------------------------------------------------------------
+-- Live: _lyn_live_events stays bounded without a scheduled Live.prune
+-- ---------------------------------------------------------------------------------------------------------------
+
+T.test("R3 published live events are pruned automatically, by count and by age", function()
+  Lyn.reset_all()
+  Db.connect("sqlite::memory:")
+  local function count() return Db.select_one("SELECT COUNT(*) AS c FROM _lyn_live_events").c end
+  T.eq(Live.retention().max_events, 100000)
+  Live.retention({ max_events = 20, every = 10 })
+  for i = 1, 105 do Live.publish("feed", { i = i }) end
+  T.ok(count() <= 30, "kept " .. count() .. " events")
+  local last = Live.since({ "feed" }, 0, 100)
+  T.eq(last.events[#last.events].payload.i, 105, "the newest event is kept")
+
+  Db.execute("UPDATE _lyn_live_events SET created_at = created_at - 7200")
+  Live.retention({ max_age = 3600, max_events = false, every = 1 })
+  Live.publish("feed", { i = 106 })
+  T.eq(count(), 1, "events older than max_age")
+
+  Live.retention({ every = 0 })
+  for i = 1, 30 do Live.publish("feed", { i = i }) end
+  T.eq(count(), 31, "every = 0 turns it off")
+  T.ok(not pcall(Live.retention, { max_eventz = 1 }), "a misspelled option")
+  T.ok(not pcall(Live.retention, { max_age = "1h" }), "not a number")
+  Lyn.reset_all()
+  T.eq(Live.retention().every, 1000, "reset_all restores the defaults")
+end)
+
+-- ---------------------------------------------------------------------------------------------------------------
+-- Uploads: allowed_mimes compares the type of the content
+-- ---------------------------------------------------------------------------------------------------------------
+
+T.test("R3 allowed_mimes checks the type found in the content, not the one the client sent", function()
+  local html = UploadedFile.new({ name = "photo.png", data = "<html><script>alert(1)</script>", mime_type = "image/png" })
+  local ok, err = pcall(html.validate, html, { allowed_mimes = { "image/png", "image/jpeg" } })
+  T.ok(not ok, "an HTML page labelled image/png")
+  T.contains(json.encode(err.errors or err), "application/octet-stream")
+  local png = UploadedFile.new({ name = "x", data = "\137PNG\r\n\26\n....", mime_type = "application/octet-stream" })
+  T.ok(png:validate({ allowed_mimes = { "image/png" } }), "a PNG the client didn't label")
+  local csv = UploadedFile.new({ name = "list.csv", data = "a,b\n1,2\n", mime_type = "application/vnd.ms-excel" })
+  T.ok(csv:validate({ allowed_mimes = { "text/csv; charset=utf-8" } }))
+  local docx = UploadedFile.new({ name = "cv.docx", data = "PK\3\4rest", mime_type = "application/zip" })
+  T.ok(docx:validate({ allowed_mimes = { "application/vnd.openxmlformats-officedocument.wordprocessingml.document" } }))
+end)
+
+-- ---------------------------------------------------------------------------------------------------------------
+-- Admin console: the per-account limit can't lock the administrator out of a device they used before
+-- ---------------------------------------------------------------------------------------------------------------
+
+local AH = { ["X-Lyn-Admin"] = "1", Origin = "http://localhost:8000", ["Sec-Fetch-Site"] = "same-origin",
+  Host = "localhost:8000", ["Content-Type"] = "application/json" }
+
+local function login(t, email, password, ip)
+  return t:request("POST", "/_lyn/admin/api/login", {
+    body = json.encode({ email = email, password = password }), headers = AH, ip = ip, raw_peer = ip,
+  })
+end
+
+T.test("R3 admin sign-in: guessing from many addresses doesn't lock the administrator's own device", function()
+  clean_env(function()
+    for _, k in ipairs({ "USER", "EMAIL", "PASSWORD", "PASSWORD_HASH" }) do Env.unset("LYN_ADMIN_" .. k) end
+    local app = Lyn.App.new((make_project()))
+    Db.connect("sqlite::memory:")
+    Db.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, email TEXT, password_hash TEXT, role TEXT)")
+    Auth.configure({ pbkdf2_iterations = 1000 })
+    Db.execute("INSERT INTO users (id, name, email, password_hash, role) VALUES (1, 'Root', 'u1@t.io', ?, 'admin')", { Auth.hash("rootpw") })
+    app:admin({ ability = "console" })
+    Permissions.assign_role_to_user(1, Permissions.save_role({ name = "Console", permissions = { "console" } }))
+
+    local mine = AppTester.new(app)
+    login(mine, "u1@t.io", "rootpw", "192.0.2.10"):assert_ok()
+    T.ok(mine.cookies.lyn_admin_device, "the device is remembered")
+
+    local attacker = AppTester.new(app)
+    local last
+    for i = 1, 40 do
+      last = login(attacker, "u1@t.io", "guess" .. i, "198.51.100." .. i).status
+      if last == 429 then break end
+    end
+    T.eq(last, 429, "guessing spread over many addresses is still limited")
+    T.eq(login(AppTester.new(app), "u1@t.io", "rootpw", "203.0.113.5").status, 429, "a new device waits")
+    login(mine, "u1@t.io", "rootpw", "192.0.2.10"):assert_ok()
+
+    -- The device has a limit of its own, and its cookie is worth nothing for another account
+    for i = 1, 10 do T.eq(login(mine, "u1@t.io", "typo" .. i, "192.0.2." .. (20 + i)).status, 401) end
+    T.eq(login(mine, "u1@t.io", "rootpw", "192.0.2.40").status, 429)
+    local stolen = AppTester.new(app)
+    stolen.cookies.lyn_admin_device = mine.cookies.lyn_admin_device
+    T.eq(login(stolen, "U1@t.io", "x", "198.51.100.200").status, 429, "same account, any spelling: shared limit")
+  end)
+end)
+
+-- ---------------------------------------------------------------------------------------------------------------
+-- RPC: a middleware's refusal keeps its text
+-- ---------------------------------------------------------------------------------------------------------------
+
+T.test("R3 a middleware that refuses an RPC is heard: its status and its message", function()
+  clean_env(function()
+    local app = Lyn.App.new((make_project({ ["ui/api/acts.lynl"] = [[
+-- @middleware('plan')
+function export_all()
+  return { ok = true }
+end
+
+-- @middleware('busy')
+function busy_one()
+  return { ok = true }
+end
+
+-- @middleware('page')
+function html_one()
+  return { ok = true }
+end
+]], ["ui/pages/acts.lynl"] = [[
+-- @route('/acts')
+function ActsPage()
+  local msg = ""
+  local function go()
+    msg = tostring(export_all()) .. tostring(busy_one()) .. tostring(html_one())
+  end
+  return (<div><button onClick={go}>go</button>{msg}</div>)
+end
+]] })))
+    local Attributes = require("lyn.http.attributes")
+    Attributes.register_middleware("plan", function() return Response.json({ error = "Upgrade to export" }, 402) end)
+    Attributes.register_middleware("busy", function() return Response.text("Slow down", 429) end)
+    Attributes.register_middleware("page", function() return Response.html("<h1>no</h1>", 403) end)
+    local t = AppTester.new(app)
+    local r = t:rpc("ui.api.acts.export_all", {})
+    T.eq(r.status, 402)
+    T.contains(r.body, "Upgrade to export")
+    r = t:rpc("ui.api.acts.busy_one", {})
+    T.eq(r.status, 429)
+    T.contains(r.body, "Slow down")
+    r = t:rpc("ui.api.acts.html_one", {})
+    T.eq(r.status, 403)
+    T.contains(r.body, "Forbidden")
+    T.ok(not r.body:find("<h1>", 1, true), "HTML isn't a message")
+  end)
+end)
