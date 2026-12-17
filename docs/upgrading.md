@@ -23,7 +23,8 @@ The **Since** column says when a change arrived:
 
 - **v0.1.0**: the first hardening round (`H-01` to `H-35`), released in v0.1.0.
 - **v0.3.0**: the second round (`H-36` to `H-53`) and its follow-ups (round 3), released in v0.3.0.
-- **next**: the release after this page was written.
+- **v0.4.0**: the documentation review's changes.
+- **v0.5.0**: reactive `if`s, and conditions the server decides.
 
 ---
 
@@ -239,13 +240,13 @@ say, or makes the server and the browser agree.
 
 | Change | Since | What you do |
 | --- | --- | --- |
-| **An `if`/`elseif`/`else` in a component's body is reactive**: locals assigned in its branches, the return it picks and `Page.title/head/redirect` in it follow the state in the browser (they kept the value of the first render). | next | Remove workarounds. ([Conditions: `if`](components.md#conditions-if)) |
-| **What the browser can't recompute is a compile error** with its line, where the page used to show an old value: state assigned in the body from state or under an `if` on state, state declared after a return that depends on state, a server table changed in place, a handler prop or another file's component in a return the browser renders. | next | Run `lynlua check`, and see [What Can't Be Followed](components.md#what-cant-be-followed). |
-| **The server decides conditions that read no state**, also in `and`/`or`: values that only a branch it rules out reads are no longer in the page. A handler's code still gets all it reads. | next | Nothing. |
-| **A loop that depends on state runs in the browser** and gets the tables it reads. | next | Select only the columns a visitor may see. |
-| **The rows of a list whose handlers read them are sent to the browser**: such handlers did nothing before when the rows came from the server. | next | Select only the columns you need. |
-| **`DataTable` sends only the cells it shows**, and its search works in the browser. | next | Nothing; `ui:add DataTable --force` if you copied it into your app. |
-| **A server function in an `and`/`or` in a handler works** (`ok and save(x)`): it broke the component's JavaScript. | next | Nothing. |
+| **An `if`/`elseif`/`else` in a component's body is reactive**: locals assigned in its branches, the return it picks and `Page.title/head/redirect` in it follow the state in the browser (they kept the value of the first render). | v0.5.0 | Remove workarounds. ([Conditions: `if`](components.md#conditions-if)) |
+| **What the browser can't recompute is a compile error** with its line, where the page used to show an old value: state assigned in the body from state or under an `if` on state, state declared after a return that depends on state, a server table changed in place, a handler prop or another file's component in a return the browser renders. | v0.5.0 | Run `lynlua check`, and see [What Can't Be Followed](components.md#what-cant-be-followed). |
+| **The server decides conditions that read no state**, also in `and`/`or`: values that only a branch it rules out reads are no longer in the page. A handler's code still gets all it reads. | v0.5.0 | Nothing. |
+| **A loop that depends on state runs in the browser** and gets the tables it reads. | v0.5.0 | Select only the columns a visitor may see. |
+| **The rows of a list whose handlers read them are sent to the browser**: such handlers did nothing before when the rows came from the server. | v0.5.0 | Select only the columns you need. |
+| **`DataTable` sends only the cells it shows**, and its search works in the browser. | v0.5.0 | Nothing; `ui:add DataTable --force` if you copied it into your app. |
+| **A server function in an `and`/`or` in a handler works** (`ok and save(x)`): it broke the component's JavaScript. | v0.5.0 | Nothing. |
 
 ---
 
