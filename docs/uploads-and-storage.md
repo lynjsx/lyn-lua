@@ -153,7 +153,7 @@ UploadedFile.new({ name = "people.csv", data = "a,b\n1,2\n" }):safe_content_type
 
 `allowed_mimes` in `validate()` compares the type found in the content, `file:safe_content_type()`: an HTML page sent as `image/png` is `application/octet-stream` there and is refused, and a real PNG the browser labelled `application/octet-stream` passes. The types it can find are `image/png`, `image/jpeg`, `image/gif`, `image/webp`, `application/pdf`, `application/zip`, the Office and OpenDocument types (`application/vnd.openxmlformats-officedocument.wordprocessingml.document`, ...; from a zip with that extension), `application/epub+zip`, `text/plain`, `text/csv`, `text/tab-separated-values`, `application/json` (from a text file with that extension that doesn't look like markup), and `application/octet-stream` for everything else. The type the client sent stays in `file.mime_type`, as a label only.
 
-In a multipart form, repeated `tags[]` fields arrive as one list (`tags`), and a plain `tags` field sent before them becomes the list's first value.
+In a multipart form, as in a urlencoded form or a query string, repeated `tags[]` fields arrive as one list (`tags`), and a plain `tags` field sent before them becomes the list's first value. A repeated field without `[]` keeps its last value.
 
 ## Step 3: Reactive 0-100% Upload Progress with `call()`
 
@@ -222,13 +222,13 @@ local put_url = Storage.disk("s3"):temporary_url("videos/demo.mp4", 900, "PUT")
 
 ### Serving Signed `LocalDisk` Downloads Safely
 
-Never expose raw private upload directories directly under `public/`. Instead, store private files under `storage/uploads` and verify signed URLs in a dedicated download route:
+Never expose raw private upload directories directly under `public/`. Instead, store private files under `storage/uploads` and verify signed URLs in a dedicated download route. Stored paths have slashes (`attachments/task_7/<name>.csv`), so the route takes the rest of the URL with a catch-all `{path*}` parameter (`{path}` matches one segment only):
 
 ```lua
 local Storage = require("lyn.storage.storage")
 local Response = require("lyn.http.response")
 
--- @route('GET', '/storage/{path}')
+-- @route('GET', '/storage/{path*}')
 -- @param path string
 -- @param req Request
 function download_signed_file(path, req)
@@ -273,7 +273,7 @@ For `S3Disk`, pass a custom `sender = function(method, url, headers, body) retur
 ## Common Mistakes & Troubleshooting
 
 - **`Storage disk 'local' is not configured`**: Make sure `Storage.configure(...)` is called inside `bootstrap.lua`.
-- **Uploading files using `e.target.files[0]` instead of `e.target.files[1]`**: Remember Lua is 1-indexed! `e.target.files[1]` compiles to JS index `0` cleanly.
+- **Uploading files using `e.target.files[0]` instead of `e.target.files[1]`**: Remember Lua is 1-indexed! `e.target.files[1]` is the first file of the input's `FileList` in the browser.
 - **An uploaded file was stored as `.bin`**: its content isn't one of the recognised types (or a text file contains markup). That is the protection working: serve it as a download. If you accept a type Lyn doesn't sniff, validate it yourself and pass a `custom_name`.
 - **`Invalid storage key (empty, '.' or '..' segment)`** from `S3Disk`: keys can't contain `..`, `.` or empty segments (`a//b`), backslashes or control characters. Build keys from clean parts, for example `"avatars/" .. user.id .. ".png"`.
 - **nginx returns `403` for files written by `LocalDisk`**: they are `0600`. Pass `file_mode` / `dir_mode` (see [File Permissions](#file-permissions-on-localdisk)).

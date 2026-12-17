@@ -241,4 +241,127 @@ end
   }
 });
 
+await test('8. call(): slots update, credentials default, 422 errors, server functions, pcall and files[1] (DC-07..DC-10)', async () => {
+  const html = renderCompiledPage(`
+-- @route('/')
+function Index()
+  local gdata, gstatus, gerr = call("/api/query?a=1")
+  local d, st, err, loading, run = call("/api/expr", {
+    method = "POST",
+    lazy = true,
+  })
+  local sd, sst, serr, _, check = call(check_name, { lazy = true })
+  local picked = ""
+  local msg = ""
+  return (
+    <main>
+      <p id="g">{gstatus}|{gdata and gdata.n}|{gerr}</p>
+      <p id="p">{st}|{d}|{err}</p>
+      <p id="s">{sst}|{sd}|{serr}</p>
+      <button id="post" onClick={function() run({ x = 1 }) end}>p</button>
+      <button id="chk" onClick={function() check("bob") end}>c</button>
+      <button id="save" onClick={function()
+        local ok, e = pcall(check_name, "")
+        if not ok then msg = e.status .. ":" .. e.errors.name[1] end
+      end}>s</button>
+      <span id="msg">{msg}</span>
+      <input id="f" type="file" onChange={function(e) picked = e.target.files[1].name end} />
+      <span id="picked">{picked}</span>
+    </main>
+  )
+end
+
+function check_name(name)
+  validate({ name = name }, { name = "required" })
+  return "ok:" .. name
+end
+`);
+  const json = (status, body) => ({ status, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const rpc = [
+    json(200, { ok: true, result: 'ok:bob' }),
+    json(422, { ok: false, error: 'The name field is required.', errors: { name: ['The name field is required.'] }, data: { errors: { name: ['The name field is required.'] } } }),
+  ];
+  for (const k of Object.keys(require.cache)) {
+    if (k.includes('/runtime/dist/')) delete require.cache[k];
+  }
+  const { installBrowser, settle } = require('./js/fake-browser.js');
+  const browser = installBrowser({
+    '/': { status: 200, headers: { 'Content-Type': 'text/html' }, body: html },
+    '/api/query?a=1': json(200, { n: 5 }),
+    '/api/expr': json(422, { ok: false, error: 'x is too big', errors: { x: ['x is too big'] } }),
+    get '/_lyn/rpc'() { return rpc.shift(); },
+  }, '/');
+  const realFetch = global.fetch;
+  const seen = [];
+  global.fetch = (url, opts) => { seen.push({ url, opts }); return realFetch(url, opts); };
+  browser.start(runtimeLynPath);
+  try {
+    await settle(20);
+    // the GET runs on mount with fetch's default credentials, and every slot it binds updates
+    assert.equal(browser.$('[id="g"]').textContent, 'success|5|');
+    assert.equal(seen[0].opts.credentials, 'same-origin');
+    // a lazy POST: an error response's message lands in the error slot
+    assert.equal(browser.$('[id="p"]').textContent, 'idle||');
+    browser.$('[id="post"]').dispatchEvent({ type: 'click' });
+    await settle(20);
+    assert.equal(seen[1].opts.method, 'POST');
+    assert.equal(seen[1].opts.body, '{"x":1}');
+    assert.equal(browser.$('[id="p"]').textContent, 'error||x is too big');
+    // a server function as the target: run(...) calls it
+    browser.$('[id="chk"]').dispatchEvent({ type: 'click' });
+    await settle(20);
+    assert.equal(browser.$('[id="s"]').textContent, 'success|ok:bob|');
+    // pcall() of a server function gives its validation errors
+    browser.$('[id="save"]').dispatchEvent({ type: 'click' });
+    await settle(20);
+    assert.equal(browser.$('[id="msg"]').textContent, '422:The name field is required.');
+    // e.target.files[1] is the first file of a FileList
+    class FileList { constructor(files) { files.forEach((f, i) => { this[i] = f; }); this.length = files.length; } item(i) { return this[i] || null; } }
+    const input = browser.$('[id="f"]');
+    input.dispatchEvent({ type: 'change', target: { files: new FileList([{ name: 'a.png' }]) } });
+    await settle(20);
+    assert.equal(browser.$('[id="picked"]').textContent, 'a.png');
+    assert.deepEqual(browser.errors.filter((e) => !/x is too big/.test(String(e && (e.message || e.error || JSON.stringify(e))))), []);
+  } finally {
+    global.fetch = realFetch;
+  }
+});
+
+await test('9. A first visit\'s RPCs wait for the first one, so they share the session it starts (DC-21)', async () => {
+  const html = renderCompiledPage(`
+-- @route('/')
+function Clicks()
+  local n = 0
+  return <main><button id="b" onClick={function() n = bump() end}>{n}</button></main>
+end
+
+function bump()
+  return 1
+end
+`);
+  for (const k of Object.keys(require.cache)) {
+    if (k.includes('/runtime/dist/')) delete require.cache[k];
+  }
+  const { installBrowser, settle } = require('./js/fake-browser.js');
+  const browser = installBrowser({ '/': { status: 200, headers: { 'Content-Type': 'text/html' }, body: html } }, '/');
+  const log = [];
+  let inFlight = 0;
+  global.fetch = async (url) => {
+    inFlight++;
+    log.push('start:' + inFlight);
+    await new Promise((r) => setTimeout(r, 15));
+    inFlight--;
+    log.push('end');
+    return { ok: true, status: 200, headers: { get: () => 'application/json' }, text: async () => '{"ok":true,"result":1}' };
+  };
+  browser.start(runtimeLynPath);
+  const b = browser.$('[id="b"]');
+  for (let i = 0; i < 4; i++) b.dispatchEvent({ type: 'click' });
+  await settle(120);
+  // the first request runs alone; the three after it may run together
+  assert.deepEqual(log.slice(0, 2), ['start:1', 'end']);
+  assert.equal(log.filter((e) => e.startsWith('start')).length, 4);
+  assert.equal(b.textContent, '1');
+});
+
 console.log(`ALL ${passed} BROWSER JS RUNTIME TESTS PASSED!`);

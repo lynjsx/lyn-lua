@@ -13,4 +13,5 @@ return {
   "test_common_hardening",
   "test_hardening_round2",
   "test_hardening_round3",
+  "test_doc_challenge",
 }

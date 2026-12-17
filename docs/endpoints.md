@@ -98,13 +98,57 @@ Supported `-- @param` types:
 
 | Type Hint | Coercion Behavior |
 | --- | --- |
-| `int` / `integer` | Decimal number, then `math.floor`; HTTP `422` otherwise (`inf`, `nan` and hex like `0x10` are refused) |
+| `int` / `integer` | A whole number (`"42"`, `"-7"`, `"1e3"`) up to ±2^53; HTTP `422` otherwise (`"1.5"`, `inf`, `nan` and hex like `0x10` are refused) |
 | `float` / `number` | Finite decimal number; HTTP `422` otherwise |
 | `bool` / `boolean` | `"1"`, `"true"`, `"yes"`, `"on"` -> `true`; `"0"`, `"false"`, `"no"`, `"off"`, `""` -> `false` |
 | `string` | `tostring(raw)` |
 | `table` / `array` | Passes Lua tables through or decodes JSON string |
-| `?type` | Marks parameter nullable & optional (`nil` allowed without error) |
+| `?type` | Marks parameter nullable & optional: `nil` when it is missing or empty (`?n=` gives `nil` for `?int`) |
 | `= default` | Uses literal default when omitted (e.g. `-- @param page int = 1`) |
+
+A value that doesn't fit its type is a `422` (`Parameter 'n' must be an integer`). An empty value of a typed parameter with `?` or a default counts as missing.
+
+Repeated keys in a query string or a form body (`application/x-www-form-urlencoded` or `multipart/form-data`) keep the last value (`?a=1&a=2` gives `"2"`); keys ending in `[]` collect their values, in order, in a list under the name without `[]`:
+
+```lua
+-- GET /api/search?tag[]=lua&tag[]=web&page=2
+-- @route('GET', '/api/search')
+-- @param req Request
+function api_search(req)
+  return { tags = req.query.tag, page = req.query.page } -- { tags = { "lua", "web" }, page = "2" }
+end
+```
+
+`req.query` and `req.form` are always tables (`{}` in JSON when empty).
+
+### Catch-All Path Parameters
+
+`{name}` matches one path segment. `{name*}` matches the rest of the path, slashes included, so one route can serve nested paths:
+
+```lua
+-- GET /files/reports/2026/q4.csv -> path = "reports/2026/q4.csv"
+-- @route('GET', '/files/{path*}')
+-- @param path string
+function api_file(path)
+  return { path = path }
+end
+```
+
+A route with fixed segments wins over one with placeholders, and both win over a catch-all.
+
+### JSON Limits
+
+| Limit | What happens |
+| --- | --- |
+| Request JSON nested deeper than 128 levels | `400 { "ok": false, "error": "Invalid JSON payload: at byte N: nested deeper than 128 levels" }`, for endpoints and RPCs alike; the handler doesn't run |
+| Request JSON that doesn't parse, or isn't valid UTF-8 | `400 { "ok": false, "error": "Invalid JSON payload: ..." }` (when the body says `Content-Type: application/json`) |
+| A lone UTF-16 surrogate escape (`"\ud800"`) | Read as U+FFFD (`�`) |
+| Response nested deeper than 256 levels, or holding a function or a cycle | A JSON `500` (`{ "ok": false, "error": "Internal Server Error" }`); the error is logged |
+| `NaN`, `inf`, `-inf` in a response | Written as `null` |
+| Numbers in a response | The shortest text that reads back as the same double: integers are exact up to 2^53 (9007199254740992); beyond that a number is the nearest double |
+| Invalid UTF-8 in a response string | Each bad byte sequence becomes U+FFFD, so the response is always valid UTF-8 |
+
+Size limits are in [Body Size Limits](#body-size-limits-413). A request that fails without a response of its own (a Lua error) gets a JSON `500` when it was a JSON request, an RPC, or an endpoint; HTML pages get the HTML error page.
 
 If a client hits a valid path with the wrong HTTP verb (for example `DELETE /api/tasks` when only `GET` and `POST` exist), Lyn Lua automatically responds with HTTP `405 Method Not Allowed` and an `Allow:` header!
 
@@ -117,6 +161,8 @@ If a client hits a valid path with the wrong HTTP verb (for example `DELETE /api
 ```json
 { "ok": false, "error": "Cross-site request refused" }
 ```
+
+The `error` says which header refused it: `Cross-site request refused` (`Sec-Fetch-Site: cross-site` or `same-site`), `Cross-origin request refused` (an `Origin` or `Referer` of another site), or `Null Origin refused` (`Origin: null`, as sandboxed frames and some redirects send). RPCs (`/_lyn/rpc`) answer `Cross-site RPC requests are not allowed`, `Cross-origin RPC requests are not allowed` or `Null Origin is not allowed`. All are `403`.
 
 These requests pass:
 
@@ -250,9 +296,16 @@ You can also call `local ok, result_or_errors = Validator.check(data, rules, mes
 | 15 | `slug` | Lowercase alphanumeric kebab slug (`"my-post-1"`, no `--` or trailing `-`). |
 | 16 | `date` | Valid calendar `YYYY-MM-DD` date (checks leap years and month lengths!). |
 | 17 | `regex:/pat/i` | Regex/pattern match on values up to 4096 bytes; longer ones don't match (pipe-safe splitter so alternation inside `regex:` works cleanly). |
-| 18 | `min:N` | Minimum numeric value (with numeric rule), string length, or table entry count. |
-| 19 | `max:N` | Maximum numeric value (with numeric rule), string length, or table entry count. |
-| 20 | `between:LO,HI` | Numeric value, string length, or table size in `[LO, HI]`. |
+| 18 | `min:N` | Minimum numeric value (with numeric rule), string length in characters, or table entry count. |
+| 19 | `max:N` | Maximum numeric value (with numeric rule), string length in characters, or table entry count. |
+| 20 | `between:LO,HI` | Numeric value, string length in characters, or table size in `[LO, HI]`. |
+
+String lengths count characters (Unicode code points, as PHP's `mb_strlen`), not bytes: `max:120` takes 120 `é` (240 bytes) and refuses 121. An emoji built from several code points (👩‍👩‍👧 is 5) counts each of them. In the browser, `utf8_len(s)` counts the same way (`#s` counts bytes):
+
+```lua
+-- "Characters remaining" that agrees with max:120
+local remaining = 120 - utf8_len(draft)
+```
 | 21 | `in:a,b,c` | Value matches one of the comma-separated allowed literals. |
 | 22 | `not_in:a,b,c` | Value must NOT match any of the comma-separated banned literals. |
 | 23 | `confirmed` | Must equal `data[field .. "_confirmation"]` (great for passwords). |
@@ -289,7 +342,7 @@ local clean = validate(payload, {
 
 ### Exact HTTP `422` Validation Error Response Shape
 
-When `validate(...)` fails inside an endpoint or RPC, Lyn Lua responds with HTTP `422` and this predictable JSON payload:
+When `validate(...)` fails inside an endpoint or RPC, Lyn Lua responds with HTTP `422` and this predictable JSON payload (an RPC's also has the same `errors` under `data`, which is what `pcall` in a handler gives as `err.errors`):
 
 ```json
 {
