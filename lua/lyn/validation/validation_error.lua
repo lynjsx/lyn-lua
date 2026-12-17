@@ -28,7 +28,7 @@ function M.raise(errors, message)
 end
 
 function M.is_validation_error(err)
-  return type(err) == "table" and err.is_validation_error == true
+  return RpcError.is_error(err) and err.is_validation_error == true
 end
 
 function M:first_by_field()

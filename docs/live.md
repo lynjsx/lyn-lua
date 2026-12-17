@@ -110,7 +110,9 @@ end
 
 ### Built-In Job Progress Channels (`job:{id}`)
 
-You do not need to register a channel rule for `"job:{id}"`! `Live.can_subscribe` automatically delegates `"job:<id>"` authorization to `Queue.can_view_job(progress_row, user)` so only the user who dispatched the job (or an admin allowed by `Queue.job_guard`) can watch its live progress!
+You do not need to register a channel rule for `"job:{id}"`! `Live.can_subscribe` automatically delegates `"job:<id>"` authorization to `Queue.can_view_job(progress_row, user)` so only the user who dispatched the job (or an admin allowed by `Queue.job_guard`) can watch its live progress. Jobs without an owner can't be watched unless `Queue.job_guard` allows it.
+
+Table events carry the names of the filtered columns (`ctx.columns`), never their values.
 
 ---
 
@@ -119,7 +121,8 @@ You do not need to register a channel rule for `"job:{id}"`! `Live.can_subscribe
 Never expose raw channels to unauthenticated browsers. In `lyn.live.live`:
 - Every `GET /_lyn/live?channels=...` request checks `Live.can_subscribe(ch, Auth.user())` for **each** requested channel. If any channel is unregistered or its guard returns `false`, Lyn Lua rejects the entire request with HTTP `403 Forbidden`.
 - A single request accepts between `1` and `32` channels (preventing query-amplification abuse).
-- Signed hub tokens (`Live.sign_token(channels, 300)` / `Live.verify_token(token)`) use `HMAC-SHA256` with `APP_KEY` and constant-time signature checks.
+- Signed hub tokens (`Live.sign_token(channels, 300)` / `Live.verify_token(token)`) use `HMAC-SHA256` with a key derived from `APP_KEY` for Live only, and constant-time signature checks.
+- A guard that raises an error denies. Open streams are checked again every 15 seconds, so a sign-out or a lost permission ends them.
 
 ## Built-In Scalability Features (`runtime/live.js`)
 
@@ -164,6 +167,8 @@ Live.use_mercure({
   topic_prefix = "https://myapp.example.com/live/",
 })
 ```
+
+Updates are published as **private** (the hub sends them only to subscribers whose token lists the topic); `private = false` makes them public to anyone who can reach the hub. In production both secrets must be at least 32 bytes.
 
 `MercureTransport` signs HS256 publisher and subscriber JWTs in pure Lua (`MercureTransport.sign_jwt` / `verify_jwt`), pushes updates to the hub, and hands browsers a signed subscriber token so `runtime/live.js` upgrades automatically to native `EventSource` SSE — and falls back cleanly to cursor polling if the hub ever restarts!
 

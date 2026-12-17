@@ -109,6 +109,8 @@ local any    = db("tasks"):where("email", email):exists()
 local page1 = db("tasks"):order_by("id", "desc"):paginate(15, 1)
 ```
 
+`where(column, value)` with two arguments always compares for equality, whatever the value is; a comparison takes three (`where("points", ">=", 5)`). `nil` matches `NULL` in the two-argument form. For OR, use `or_where(...)`, not a fourth argument.
+
 ### Writing: Insert, Bulk Insert, Update, Increment, Upsert & Delete
 
 ```lua

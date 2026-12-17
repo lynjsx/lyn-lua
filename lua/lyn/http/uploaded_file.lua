@@ -20,7 +20,7 @@ M.MAX_PARTS = 1000 -- multipart parts per request (H-06)
 -- A client file name made safe to show or reuse (H-29): no path, no control characters, no leading dots.
 function M.sanitize_name(raw, fallback)
   local name = tostring(raw or ""):gsub(".*[/\\]", ""):gsub("[%z\1-\31\127]", ""):gsub("^[%.%s]+", "")
-  name = name:gsub("%s+$", "")
+  name = str.rtrim(name)
   if #name > 200 then name = name:sub(1, 200) end
   if name == "" then name = fallback or "upload.bin" end
   return name
@@ -49,7 +49,7 @@ function M.fake(name, data, mime_type)
 end
 
 function M.is_upload(v)
-  return type(v) == "table" and v.is_uploaded_file == true
+  return type(v) == "table" and getmetatable(v) == M -- not a field: JSON could carry it
 end
 
 function M:contents()
@@ -165,14 +165,49 @@ function M:validate(opts)
   return self
 end
 
+local SAFE_TYPES = {
+  png = "image/png", jpg = "image/jpeg", gif = "image/gif", webp = "image/webp", pdf = "application/pdf",
+  zip = "application/zip", txt = "text/plain", log = "text/plain", md = "text/plain", csv = "text/csv",
+  tsv = "text/tab-separated-values", json = "application/json",
+}
+
+-- The type to serve the file as, from its content (H-29): never the client's, which can say text/html.
+function M:safe_content_type()
+  return SAFE_TYPES[self:safe_extension()] or "application/octet-stream"
+end
+
 function M:store(dir, disk_name, custom_name)
   local Storage = require("lyn.storage.storage")
   local fname = custom_name and M.sanitize_name(custom_name, nil) or self:safe_filename()
   if fname == "" or fname == nil then fname = self:safe_filename() end
   local rel = (dir and dir ~= "") and (dir:gsub("^/+", ""):gsub("/+$", "") .. "/" .. fname) or fname
   local disk = Storage.disk(disk_name)
-  disk:put(rel, self.data, { content_type = self.mime_type })
+  disk:put(rel, self.data, self:safe_content_type())
   return rel
+end
+
+-- One parameter of a Content-Disposition value. Parameters are read in order and whole, so `name="x"` is not found
+-- inside `filename="x"` or inside another parameter's quotes.
+local function disposition_param(disp, wanted)
+  for k, v in disp:gmatch(';%s*([%w%-%*]+)="([^"]*)"') do
+    if k:lower() == wanted then return v end
+  end
+  return nil
+end
+
+local function add_value(tbl, field_name, value)
+  if field_name:sub(-2) ~= "[]" then
+    tbl[field_name] = value
+    return
+  end
+  local key = field_name:sub(1, -3)
+  local list = tbl[key]
+  -- "a" sent before "a[]": start the list with it
+  if type(list) ~= "table" or getmetatable(list) == M then
+    list = { list }
+    tbl[key] = list
+  end
+  list[#list + 1] = value
 end
 
 -- Parse RFC 7578 multipart/form-data body into (fields_table, files_table)
@@ -186,6 +221,7 @@ function M.parse_multipart(content_type, body)
   if not boundary or boundary == "" then
     return fields, files
   end
+  if #boundary > 200 then error("Malformed multipart body", 0) end -- RFC 2046: at most 70
 
   local delim = "--" .. boundary
   local pos = 1
@@ -204,13 +240,14 @@ function M.parse_multipart(content_type, body)
     if body:sub(after, after + 1) == "\r\n" then after = after + 2
     elseif body:sub(after, after) == "\n" then after = after + 1 end
 
-    local next_s = body:find("\r\n" .. delim, after, true)
-    local sep_len = 2
-    if not next_s then
-      next_s = body:find("\n" .. delim, after, true)
-      sep_len = 1
-    end
+    -- One forward scan for "\n--boundary", whatever the line ending: never a second pass over the rest of the body
+    local next_s = body:find("\n" .. delim, after - 1, true)
     if not next_s then break end
+    local sep_len = 1
+    if next_s > after and body:sub(next_s - 1, next_s - 1) == "\r" then
+      next_s = next_s - 1
+      sep_len = 2
+    end
 
     local part = body:sub(after, next_s - 1)
     pos = next_s + sep_len
@@ -234,26 +271,13 @@ function M.parse_multipart(content_type, body)
           elseif lk == "content-type" then part_ct = str.trim(v) end
         end
       end
-      local field_name = disp:match('name="([^"]*)"')
-      local filename = disp:match('filename="([^"]*)"')
+      local field_name = disposition_param(disp, "name")
+      local filename = disposition_param(disp, "filename")
       if field_name and field_name ~= "" then
-        local is_multi = field_name:sub(-2) == "[]"
-        local clean_key = is_multi and field_name:sub(1, -3) or field_name
         if filename then
-          local uf = M.new({ name = filename, data = part_body, mime_type = part_ct })
-          if is_multi then
-            files[clean_key] = files[clean_key] or {}
-            files[clean_key][#files[clean_key] + 1] = uf
-          else
-            files[clean_key] = uf
-          end
+          add_value(files, field_name, M.new({ name = filename, data = part_body, mime_type = part_ct }))
         else
-          if is_multi then
-            fields[clean_key] = fields[clean_key] or {}
-            fields[clean_key][#fields[clean_key] + 1] = part_body
-          else
-            fields[clean_key] = part_body
-          end
+          add_value(fields, field_name, part_body)
         end
       end
     end

@@ -30,10 +30,13 @@ end
 function LogTransport:send(message)
   local mime = message:to_mime()
   self.entries[#self.entries + 1] = mime
+  if #self.entries > 100 then table.remove(self.entries, 1) end -- this is also the default transport: don't grow for ever
   if self.logger then
     self.logger(mime)
   elseif self.path then
     fs.mkdir_p(fs.dirname(self.path))
+    -- Mails carry reset links and personal data: the file is created 0600 (H-30)
+    if not fs.exists(self.path) then fs.write_new_file(self.path, "", fs.PRIVATE_FILE_MODE) end
     local f = io.open(self.path, "ab")
     if f then
       f:write("=== LYN MAIL ===\n" .. mime .. "\n\n")
@@ -66,7 +69,7 @@ end
 function HttpApiTransport:send(message)
   local to_emails = {}
   for _, a in ipairs(message._to) do to_emails[#to_emails + 1] = a.email end
-  local from_str = message._from and (message._from.name and (message._from.name .. " <" .. message._from.email .. ">") or message._from.email) or ""
+  local from_str = message._from and require("lyn.mail.message").api_address(message._from) or ""
 
   if self.provider == "resend" then
     local url = self.endpoint or "https://api.resend.com/emails"
@@ -171,6 +174,7 @@ function SmtpTransport:_expect(stream, expected_code)
     line = stream.read_line()
     if not line then break end
     all[#all + 1] = line
+    if #all > 200 then error("SMTP reply is too long", 0) end
     code = tonumber(line:sub(1, 3)) or code
   end
   if code ~= expected_code then

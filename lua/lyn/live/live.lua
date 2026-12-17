@@ -5,6 +5,7 @@ local Db = require("lyn.db.db")
 local json = require("lyn.util.json")
 local crypto = require("lyn.util.crypto")
 local Env = require("lyn.config.env")
+local str = require("lyn.util.str")
 
 local M = {}
 
@@ -82,7 +83,13 @@ function M.can_subscribe(channel, user)
       for i, k in ipairs(rule.keys) do params[k] = caps[i] end
       if rule.guard == true then return true end
       if type(rule.guard) == "function" then
-        return rule.guard(user, params) == true
+        -- A guard that raises (e.g. reads user.id when nobody is logged in) denies; the error is reported.
+        local ok, allowed = pcall(rule.guard, user, params)
+        if not ok then
+          require("lyn.runtime.server_registry").report(allowed, "live channel guard '" .. rule.pattern .. "'")
+          return false
+        end
+        return allowed == true
       end
       return false
     end
@@ -244,8 +251,8 @@ end
 
 function M.since(channels, cursor, limit, conn)
   conn = conn or connection
-  cursor = tonumber(cursor) or 0
-  limit = tonumber(limit) or 50
+  cursor = str.decimal(cursor) or 0
+  limit = str.decimal(limit) or 50
   if active_transport and active_transport.since and not Db.has(conn) then
     return active_transport:since(channels, cursor, limit)
   end

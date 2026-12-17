@@ -137,7 +137,7 @@ local function expand_wildcards(data, pattern)
 end
 
 local function is_valid_email(v)
-  if type(v) ~= "string" then return false end
+  if type(v) ~= "string" or #v > 254 then return false end -- RFC 5321's limit; also bounds the pattern below
   local local_part, domain = v:match("^([^%s@]+)@([^%s@]+%.[^%s@]+)$")
   if not local_part or not domain then return false end
   if local_part:find("..", 1, true) or domain:find("..", 1, true) then return false end
@@ -145,7 +145,7 @@ local function is_valid_email(v)
 end
 
 local function is_valid_url(v)
-  if type(v) ~= "string" then return false end
+  if type(v) ~= "string" or v:find("[%s%c]") then return false end
   local scheme, host = v:match("^([A-Za-z][A-Za-z0-9+%.%-]*)://([^%s/]+)")
   if not scheme or not host then return false end
   local low = scheme:lower()
@@ -173,8 +173,10 @@ end
 
 local function is_valid_date(v)
   if type(v) ~= "string" then return false end
-  local y, m, d = v:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)")
+  local y, m, d, rest = v:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)(.*)$")
   if not y then return false end
+  -- a date, or a date and time: nothing else may follow
+  if rest ~= "" and not (#rest <= 40 and rest:find("^[T ]%d%d:%d%d[%d:.]*%s?[Z+-]?[%d:]*$")) then return false end
   y, m, d = tonumber(y), tonumber(m), tonumber(d)
   if m < 1 or m > 12 or d < 1 or d > 31 then return false end
   local days = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 }
@@ -183,16 +185,12 @@ local function is_valid_date(v)
 end
 
 local function is_numeric_val(v)
-  if type(v) == "number" then return v == v and v ~= math.huge and v ~= -math.huge end
-  if type(v) == "string" and str.trim(v) ~= "" then
-    return tonumber(v) ~= nil
-  end
-  return false
+  return str.decimal(v) ~= nil
 end
 
 local function is_integer_val(v)
   if not is_numeric_val(v) then return false end
-  local n = tonumber(v)
+  local n = str.decimal(v)
   return math.floor(n) == n and (type(v) == "number" or tostring(v):match("^%s*[+-]?%d+%s*$") ~= nil)
 end
 
@@ -206,9 +204,12 @@ local function is_boolean_val(v)
   return false
 end
 
+-- Longest value the regex rule looks at. Lua patterns backtrack: "[a-z]+\\d" on 80 KB of letters took 16 seconds.
+local MAX_REGEX_INPUT = 4096
+
 -- Convert simple regex `/pattern/flags` to Lua pattern for common cases
 local function match_regex(value, param)
-  if type(value) ~= "string" then return false end
+  if type(value) ~= "string" or #value > MAX_REGEX_INPUT then return false end
   local pat = param or ""
   local case_i = false
   local first = pat:sub(1, 1)
@@ -235,7 +236,7 @@ local function match_regex(value, param)
 end
 
 local function measure_size(v, is_num_rule)
-  if is_num_rule and is_numeric_val(v) then return tonumber(v) end
+  if is_num_rule and is_numeric_val(v) then return str.decimal(v) end
   if type(v) == "number" then return v end
   if type(v) == "string" then return #v end
   if type(v) == "table" then

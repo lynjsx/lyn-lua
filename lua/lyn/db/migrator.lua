@@ -40,7 +40,7 @@ end
 
 local function load_migration(path)
   if path:sub(-4) == ".lua" then
-    local chunk, err = loadfile(path)
+    local chunk, err = loadfile(path, "t")
     if not chunk then error("Migration syntax error (" .. path .. "): " .. tostring(err)) end
     local res = chunk()
     assert(type(res) == "table" and type(res.up) == "function", "Lua migration must return { up = fn, down = fn }")

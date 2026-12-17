@@ -11,7 +11,7 @@ function M.new(island_id, handler_id)
 end
 
 function M.is_handler(v)
-  return type(v) == "table" and v.is_lyn_handler == true
+  return type(v) == "table" and getmetatable(v) == M -- not a field: JSON could carry it
 end
 
 function M:attr_entry(dom_event)

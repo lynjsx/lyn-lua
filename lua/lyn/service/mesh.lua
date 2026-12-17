@@ -120,7 +120,8 @@ function M.call(service_name, fqn, args)
   end
 
   local Auth = require("lyn.auth.auth")
-  local user = Auth.user()
+  -- The other service gets who the user is, not the row's secrets: the token is signed, not encrypted.
+  local user = Auth.public_row(Auth.user())
   local body = json.encode({ fn = fqn, args = args or {} })
   local headers = {
     ["Content-Type"] = "application/json",
@@ -160,7 +161,9 @@ function M.call(service_name, fqn, args)
     last_err = (not ok and tostring(res)) or ("HTTP " .. tostring(res and res.status))
   end
 
-  RpcError.raise("Microservice '" .. service_name .. "' failed after " .. n .. " attempt(s): " .. last_err, 502)
+  -- The reason can name internal hosts: it goes to the log, not to the browser.
+  require("lyn.runtime.server_registry").report(last_err, "service '" .. tostring(service_name) .. "' (" .. n .. " attempts)")
+  RpcError.raise("Microservice '" .. service_name .. "' failed after " .. n .. " attempt(s)", 502)
 end
 
 function M.reset()

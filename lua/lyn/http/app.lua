@@ -202,6 +202,8 @@ function M:serve_static(path)
   local pub = self.project:public_path()
   if not pub then return nil end
   if path:find("..", 1, true) or path:find("[%z\\]") then return nil end
+  -- "//reports/x.pdf" is not "/reports/x.pdf" to a middleware that checks the prefix
+  if path:find("//", 1, true) then return nil end
   local rel = path:gsub("^/+", "")
   if rel == "" then return nil end
   -- H-10: no dotfiles or dot-directories (.env, .git/...), except /.well-known/.
@@ -241,7 +243,7 @@ function M:handle_live(req)
       return Response.json({ ok = false, error = "Forbidden channel: " .. ch }, 403)
     end
   end
-  local since = tonumber(req.query.since) or tonumber(req:header("last-event-id")) or 0
+  local since = str.decimal(req.query.since) or str.decimal(req:header("last-event-id")) or 0
   local res_data = Live.since(channels, since, 50)
   local cursor = res_data.cursor or since
   local etag = 'W/"live-' .. tostring(cursor) .. '"'
@@ -279,8 +281,47 @@ function M:apply_security_headers(res, req)
   return SecurityHeaders.new(nil, { hsts = self.hsts }):handle(req, function() return res end)
 end
 
--- Core request dispatcher: accepts Request object OR (method, uri, headers, body)
-function M:handle(req_or_method, uri, headers, body)
+-- What caches may do with a response (H-39). A response that sets a cookie, or that answers a request with a cookie
+-- or an Authorization header, can be personal: without a Cache-Control of its own it gets "private, no-cache", and
+-- a "public" one that would hand a cookie to a shared cache is made private.
+local function guard_caching(res, req)
+  local cc = res:header("Cache-Control")
+  local sets_cookie = #(res.cookies or {}) > 0
+  if not cc then
+    if sets_cookie or (req:header("cookie") or "") ~= "" or (req:header("authorization") or "") ~= "" then
+      return res:with_header("Cache-Control", "private, no-cache")
+    end
+  elseif sets_cookie and (cc:lower():find("public", 1, true) or cc:lower():find("s-maxage", 1, true)) then
+    return res:with_header("Cache-Control", "private, no-cache")
+  end
+  return res
+end
+
+local function plain_500()
+  return Response.html("<!doctype html><html><head><meta charset=\"utf-8\"><title>Server Error</title></head><body><h1>500 — Something went wrong</h1></body></html>", 500, { ["Cache-Control"] = "no-store" })
+end
+
+-- Core request dispatcher: accepts Request object OR (method, uri, headers, body). Always returns a Response: an
+-- error outside the app's own pipeline (session store, Studio, Admin) is reported and answered with a plain 500.
+function M:handle(...)
+  return require("lyn.permissions").for_request(self.handle_request, self, ...)
+end
+
+function M:handle_request(req_or_method, uri, headers, body)
+  local Db = require("lyn.db.db")
+  local open = Db.open_transactions()
+  local ok, res, req = pcall(self._handle, self, req_or_method, uri, headers, body)
+  local left = Db.rollback_leftover(open)
+  if #left > 0 then
+    ServerRegistry.report("a transaction was left open and has been rolled back (" .. table.concat(left, ", ") .. ")",
+      "request handling")
+  end
+  if ok then return guard_caching(res, req) end
+  ServerRegistry.report(res, "request handling")
+  return plain_500()
+end
+
+function M:_handle(req_or_method, uri, headers, body)
   local req = (type(req_or_method) == "table" and req_or_method.is_lyn_request)
     and req_or_method
     or Request.new({ method = req_or_method, uri = uri, headers = headers, body = body })
@@ -293,43 +334,44 @@ function M:handle(req_or_method, uri, headers, body)
   Auth.clear_cache()
   Permissions.clear_cache()
   Context.reset()
+  require("lyn.runtime.z_index").begin_request()
 
   local path = req.path
 
   -- 1. Studio (bypass app middlewares; uses raw_peer for localhost check)
   if self._studio and self._studio:handles(path) then
     local res = self._studio:handle(req)
-    return self:apply_security_headers(Session.attach_cookie(res, req), req)
+    return self:apply_security_headers(Session.attach_cookie(res, req), req), req
   end
 
   -- 2. HMR endpoint (dev only, bypasses app CORS; loopback peer only, like Studio)
   if self._hmr and path == "/_lyn/hmr" then
     local refused = self._studio and (self._studio:refuse_request(req) or self._studio:refuse_peer(req))
-    if refused then return refused end
-    return self._hmr:response()
+    if refused then return refused, req end
+    return self._hmr:response(), req
   end
 
   -- 3. Admin Console (dev & prod)
   if self._admin and self._admin:handles(path) then
     local res = self._admin:handle(req, req.raw_peer)
-    return Session.attach_cookie(res, req)
+    return Session.attach_cookie(res, req), req
   end
 
   -- 4. Browser Runtime JS assets
   if path == self.runtime_path or path == "/_lyn/assets/lyn.js" or path == "/_lyn/assets/nav.js" or path == "/_lyn/assets/hmr.js" then
     if path:match("/nav%.js$") then req.query.part = "nav"
     elseif path:match("/hmr%.js$") then req.query.part = "hmr" end
-    return self:apply_security_headers(self:serve_runtime_asset(req), req)
+    return self:apply_security_headers(self:serve_runtime_asset(req), req), req
   end
 
   -- H-06: over-limit bodies were not parsed (Request.new); refuse them before any handler sees the request.
   if req.body_too_large then
     return self:apply_security_headers(Response.json({ ok = false, error = "Payload Too Large" }, 413,
-      { Connection = "close" }), req)
+      { Connection = "close" }), req), req
   end
   if req.body_error then
     local status = req.body_error:find("Too many multipart parts", 1, true) and 413 or 400
-    return self:apply_security_headers(Response.json({ ok = false, error = req.body_error }, status), req)
+    return self:apply_security_headers(Response.json({ ok = false, error = req.body_error }, status), req), req
   end
 
   -- Main pipeline with optional Profiler & Dev ErrorPage
@@ -412,16 +454,18 @@ function M:handle(req_or_method, uri, headers, body)
   local err_msg = nil
   if not ok then
     err_msg = tostring(res)
-    if self._hmr or ServerRegistry.is_debug() then
+    -- The dev error page shows source, SQL and headers: with hot reloading on, only to this machine.
+    if ServerRegistry.is_debug() or (self._hmr and Security.is_local_request(req)) then
       local ErrorPage = require("lyn.dev.error_page")
       res = ErrorPage.render(res, self.project, req, Db.query_log())
     else
       ServerRegistry.report(res, req.method .. " " .. req.path)
-      res = Response.html("<!doctype html><html><head><meta charset=\"utf-8\"><title>Server Error</title></head><body><h1>500 — Something went wrong</h1></body></html>", 500, { ["Cache-Control"] = "no-store" })
+      res = plain_500()
     end
   end
 
-  res = Session.attach_cookie(res, req)
+  -- A file from public/ is the same for everyone and cacheable: it never carries a session cookie.
+  if route_info.kind ~= "static" then res = Session.attach_cookie(res, req) end
   res = self:apply_security_headers(res, req)
 
   if self._profiler then
@@ -429,7 +473,7 @@ function M:handle(req_or_method, uri, headers, body)
     self._profiler:record(req, res, route_info, Db.query_log(), dur, err_msg)
   end
 
-  return res
+  return res, req
 end
 
 function M:serve(opts)

@@ -98,9 +98,10 @@ Your `.lynl` UI pages do **not** change a single line! When a browser triggers `
 | --- | --- |
 | **Round-Robin Load Balancing** | `Mesh.call` cycles `entry.rr = (entry.rr % n) + 1` across every replica URL registered for that service. |
 | **Automatic Failover** | If replica 1 times out or returns HTTP `5xx`, `Mesh.call` immediately retries the next replica; raises HTTP `502` only after all replicas fail. |
-| **User Identity Propagation** | `ServiceAuth.issue` embeds `user = Auth.user()` inside the signed JWT; the receiving node calls `Auth.set_propagated_user(claims.user)` so `Auth.user()` and `-- @auth` / `-- @permission` work identically on remote services! |
+| **User Identity Propagation** | `ServiceAuth.issue` embeds `Auth.user()` inside the signed JWT, without its password hash and other columns whose name says secret, token or key (the token is signed, not encrypted); the receiving node calls `Auth.set_propagated_user(claims.user)` so `Auth.user()` and `-- @auth` / `-- @permission` work identically on remote services! |
 | **Replay Protection (`jti`)** | Every service token includes a unique UUID `jti` and short `30s` TTL (`exp`). `ServiceAuth.verify` tracks seen `jti` IDs in memory and rejects replayed tokens immediately. |
 | **Audience Enforcement (`aud`)** | Tokens specify `aud = service_name`; a token minted for `notifications` is rejected if presented to `billing`. |
+| **Same Rules as Local Calls** | A forwarded call reaches only functions that are exposed as RPCs, and runs their `@auth`, `@permission` and guards. When the calling node has the function's source too, its annotations run there first, so nothing is sent for a visitor they refuse; `@middleware` and `@rate_limit` then run on both. The token is bound to the method, path and body. |
 | **Loop Protection (`X-Lyn-Hop`)** | Each hop increments `X-Lyn-Hop`. If `current_hop >= Mesh.MAX_HOPS` (`4`), Lyn Lua aborts with HTTP `508 Loop Detected` instead of letting A -> B -> A spiral endlessly. |
 
 ## Testing Microservice Mesh Calls Offline
@@ -133,7 +134,7 @@ ServiceAuth.reset()
 
 ## Common Mistakes & Troubleshooting
 
-- **`LYN_SERVICE_SECRET is not configured`**: Every node (gateway AND isolated services) must share the exact same `LYN_SERVICE_SECRET` of at least 16 characters.
+- **`LYN_SERVICE_SECRET is not configured`**: Every node (gateway AND isolated services) must share the exact same `LYN_SERVICE_SECRET` of at least 16 characters (32 in production).
 - **`Max microservice hop depth (4) exceeded` (HTTP `508`)**: Two services are calling each other in a cycle (for example `billing` -> `orders` -> `billing`). Break the cycle by passing required data as arguments or dispatching an async job on `Queue`.
 - **Forgetting `Mesh.boot_from_env()` in `bootstrap.lua`**: Without calling `Mesh.boot_from_env()` (or `Mesh.register(...)`), the gateway runs all functions locally in monolith mode.
 

@@ -22,7 +22,7 @@ local STRING_BOOLEANS = {
 
 local URL_ATTRS = {
   href = true, ["xlink:href"] = true, src = true, action = true,
-  formaction = true, poster = true, cite = true, srcset = true,
+  formaction = true, poster = true, cite = true, srcset = true, data = true,
 }
 
 local IMAGE_ATTRS = {
@@ -98,7 +98,14 @@ function M.token_list(tbl)
   return table.concat(out, " ")
 end
 
+-- An attribute name the renderer writes: no whitespace, quotes, "=", "<", ">", "/" or control characters, which would
+-- start another attribute or close the tag. Names outside this set are dropped.
+local function is_attr_name(name)
+  return type(name) == "string" and name:find("^[%a_:@][%w_:@.%-]*$") ~= nil
+end
+
 function M.attribute(name, val)
+  if not is_attr_name(name) then return "" end
   if name == "className" then name = "class"
   elseif name == "htmlFor" then name = "for" end
   local lower = name:lower()
@@ -225,6 +232,9 @@ local function apply_select_value(inner_html, selected_val)
 end
 
 function M.element(tag, attrs, children)
+  if type(tag) ~= "string" or not tag:find("^%a[%w:_.%-]*$") then
+    error("Invalid element name: " .. tostring(tag):sub(1, 60), 2)
+  end
   local lower = tag:lower()
   attrs = attrs or {}
   children = children or {}
@@ -234,7 +244,10 @@ function M.element(tag, attrs, children)
   local select_val = nil
 
   -- Ordered attribute keys for clean deterministic HTML
-  local attr_keys = str.keys(attrs)
+  local attr_keys = {}
+  for k in pairs(attrs) do
+    if type(k) == "string" then attr_keys[#attr_keys + 1] = k end
+  end
   table.sort(attr_keys)
   local attr_buf = {}
 

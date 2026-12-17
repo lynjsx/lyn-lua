@@ -198,14 +198,14 @@ function matches(el, selector) {
     const m = part.trim().match(re);
     if (!m) throw new Error('fake-dom: unsupported selector ' + selector);
     if (m[1] && el.tagName.toUpperCase() !== m[1].toUpperCase()) return false;
-    const classes = (el.getAttribute('class') || '').split(/\s+/);
+    const classes = (FakeElement.prototype.getAttribute.call(el, 'class') || '').split(/\s+/);
     for (const c of m[2].split('.').slice(1)) {
       if (!classes.includes(c)) return false;
     }
     m[2] = m[3];
     for (const a of m[2].matchAll(/\[([\w-]+)(?:="([^"]*)")?\]/g)) {
-      if (!el.hasAttribute(a[1])) return false;
-      if (a[2] !== undefined && el.getAttribute(a[1]) !== a[2]) return false;
+      if (!FakeElement.prototype.hasAttribute.call(el, a[1])) return false;
+      if (a[2] !== undefined && FakeElement.prototype.getAttribute.call(el, a[1]) !== a[2]) return false;
     }
     return true;
   });

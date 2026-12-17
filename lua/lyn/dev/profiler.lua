@@ -41,6 +41,13 @@ local function redact_table(tbl, depth)
   return out
 end
 
+-- A URI with the values of sensitive query parameters hidden.
+local function redact_uri(uri)
+  return (tostring(uri or ""):gsub("([?&])([^=&#]+)=([^&#]*)", function(sep, k, _)
+    if is_sensitive_key(str.url_decode(k)) then return sep .. k .. "=••••••••" end
+  end))
+end
+
 function M.new(cache_dir)
   local storage_file = cache_dir and fs.join(cache_dir, "profiler.json") or nil
   local inst = setmetatable({
@@ -65,7 +72,7 @@ end
 
 function M:save()
   if not self.file then return end
-  fs.write_atomic(self.file, json.encode({
+  fs.write_private(self.file, json.encode({ -- requests, SQL bindings and sessions: 0600 (H-30)
     entries = json.array(self._entries),
     lastCompile = self._last_compile,
   }))
@@ -116,6 +123,10 @@ function M:record(req, res, route_info, queries, duration_ms, error_msg)
   local j = req:json()
   if j then
     req_body_preview = redact_table(j)
+  elseif next(req.form or {}) ~= nil then
+    req_body_preview = redact_table(req.form)
+  elseif (req:header("content-type") or ""):lower():find("multipart/", 1, true) then
+    req_body_preview = "(multipart, " .. #req.body .. " bytes)"
   elseif req.body and req.body ~= "" then
     req_body_preview = req.body:sub(1, 1024)
   end
@@ -139,7 +150,7 @@ function M:record(req, res, route_info, queries, duration_ms, error_msg)
     id = crypto.random_hex(6),
     time = os.date("%H:%M:%S"),
     method = req.method,
-    uri = req.uri,
+    uri = redact_uri(req.uri),
     path = req.path,
     status = res.status,
     durationMs = duration_ms or 0,

@@ -2,6 +2,7 @@
 local RpcError = require("lyn.runtime.rpc_error")
 local Response = require("lyn.http.response")
 local Pipeline = require("lyn.http.pipeline")
+local Security = require("lyn.http.security")
 
 local M = {}
 
@@ -64,7 +65,7 @@ function M.call_for_rpc(meta, req, fn, fqn)
   local Permissions = require("lyn.permissions")
 
   if meta.rate_limit then
-    local bucket = "rpc:" .. (req and req.ip or "127.0.0.1") .. ":" .. tostring(meta.rate_limit.bucket or fqn or "fn")
+    local bucket = "rpc:" .. Security.limit_key(req and req.ip or "127.0.0.1") .. ":" .. tostring(meta.rate_limit.bucket or fqn or "fn")
     local ok = RateLimiter.attempt(bucket, meta.rate_limit.max or 60, meta.rate_limit.decay or 60)
     if not ok then
       local retry = RateLimiter.available_in(bucket)
@@ -91,23 +92,30 @@ function M.call_for_rpc(meta, req, fn, fqn)
   if #mws == 0 then
     return fn()
   end
-  local result = nil
-  Pipeline.run(req, mws, function()
+  local result, reached = nil, false
+  local res = Pipeline.run(req, mws, function()
+    reached = true
     result = fn()
     return Response.new(200, {}, "")
   end)
+  -- A middleware that answered with a refusal: the caller gets an error, not an empty success.
+  if not reached and Response.is_response(res) and res.status >= 400 then
+    RpcError.raise(res.status == 401 and "Unauthenticated" or "Forbidden", res.status)
+  end
   return result
 end
 
--- Enforce attributes for HTTP Page or JSON Endpoint
-function M.wrap_http(meta, is_page, req, fn)
+-- Enforce attributes for HTTP Page or JSON Endpoint. `route` is the matched route's pattern: the rate limit counts
+-- per client and route, so "/login", "/login/" and "/login//" (all the same route) share one budget, as do the
+-- values of a {param}.
+function M.wrap_http(meta, is_page, req, fn, route)
   meta = meta or {}
   local RateLimiter = require("lyn.auth.rate_limiter")
   local Auth = require("lyn.auth.auth")
   local Permissions = require("lyn.permissions")
 
   if meta.rate_limit then
-    local bucket = "http:" .. (req and req.ip or "127.0.0.1") .. ":" .. (req and req.path or "/")
+    local bucket = "http:" .. Security.limit_key(req and req.ip or "127.0.0.1") .. ":" .. tostring(route or (req and req.path) or "/")
     local ok = RateLimiter.attempt(bucket, meta.rate_limit.max or 60, meta.rate_limit.decay or 60)
     if not ok then
       local retry = RateLimiter.available_in(bucket)

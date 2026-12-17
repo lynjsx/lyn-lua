@@ -78,7 +78,16 @@ local function load_session(sid)
     memory_store[sid] = nil
     return nil
   end
-  return rec.data
+  -- A copy: what a request changes is only kept by save_session(), as with files.
+  local copy = {}
+  for k, v in pairs(rec.data) do copy[k] = v end
+  return copy
+end
+
+-- Whether the session is still stored: it may have been ended (logout) by another request since this one began.
+local function session_stored(sid)
+  if config.directory then return fs.is_file(fs.join(config.directory, sid .. ".json")) end
+  return memory_store[sid] ~= nil
 end
 
 local function save_session(sid, data)
@@ -253,6 +262,11 @@ end
 
 function M.attach_cookie(res, req)
   if not current_sid then return res end
+  -- A session that a logout ended while this request ran stays ended: saving it would sign its cookie in again.
+  if not is_new and not session_stored(current_sid) then
+    dirty = false
+    return res
+  end
   if dirty or (not is_new and next(current_data._flash_now or {}) ~= nil) then
     save_session(current_sid, current_data)
     res = res:with_cookie(config.cookie_name, sign_sid(current_sid), {

@@ -12,7 +12,7 @@ function M.new(message, status, data)
 end
 
 function M.is_error(v)
-  return type(v) == "table" and v.is_rpc_error == true
+  return type(v) == "table" and getmetatable(v) == M -- not a field: JSON could carry it
 end
 
 function M.raise(message, status, data)

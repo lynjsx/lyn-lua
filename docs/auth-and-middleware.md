@@ -1,6 +1,6 @@
 # Auth, Sessions, OAuth 2.0 PKCE & Middleware
 
-Security should be built in by default, not bolted on as an afterthought. Lyn Lua implements all cryptography in pure LuaJIT (`lyn.util.crypto`: SHA-256, SHA-1, HMAC-SHA256, PBKDF2-HMAC-SHA256, constant-time comparison, Base64URL, UUIDv4) with zero native OpenSSL bindings or external packages.
+Security should be built in by default, not bolted on as an afterthought. Lyn Lua implements all cryptography in pure LuaJIT (`lyn.util.crypto`: SHA-256, SHA-1, HMAC-SHA256, PBKDF2-HMAC-SHA256, constant-time comparison, Base64URL, UUIDv4) with zero external packages. PBKDF2 uses OpenSSL's `libcrypto` through the FFI when it is installed (about 45 ms a hash) and pure Lua otherwise (seconds, with a warning).
 
 ## What You Will Learn
 
@@ -36,7 +36,7 @@ Auth.configure({
   identity_column = "email",
   password_column = "password_hash",
   login_redirect = "/login",
-  pbkdf2_iterations = 20000,                        -- override via LYN_PBKDF2_ITERATIONS
+  pbkdf2_iterations = 600000,                       -- the default; override via LYN_PBKDF2_ITERATIONS
 })
 
 -- Define authorization gates (used by `-- @auth('admin')` and `Auth.can('admin')`)
@@ -115,7 +115,8 @@ end
 
 - **Constant-time dummy hash check**: When `Auth.attempt(email, pw)` does not find a matching email, it still verifies against a dummy PBKDF2 hash so attackers cannot tell valid emails from invalid ones by response time.
 - **Automatic rehashing**: If you raise `pbkdf2_iterations`, `Auth.attempt` automatically rehashes older hashes on the user's next successful login.
-- **HMAC-signed session cookies**: Cookie value is `<sid>.<base64url(hmac_sha256(APP_KEY, sid))>` with `HttpOnly`, `SameSite=Lax`, and automatic `Secure` on HTTPS (`req.scheme == "https"` or `APP_URL=https://...`).
+- **A new password ends old sessions**: a session remembers a fingerprint of the account's password hash from sign-in. When the hash changes, every session signed in before is a guest again. To keep the person who changed it signed in, call `Auth.login(user)` after the update. `Auth.id()` and `Auth.user()` are `nil` for deleted accounts.
+- **HMAC-signed session cookies**: Cookie value is `<sid>.<signature>`, signed with a key derived from `APP_KEY` for sessions only (API tokens, Live tokens, OAuth state and storage URLs each have their own, so one never passes for another), with `HttpOnly`, `SameSite=Lax`, and automatic `Secure` in production, with `APP_URL=https://...`, or on an HTTPS request (TLS, or `X-Forwarded-Proto` from a trusted proxy).
 - **Session flash messages & CSRF**: `Session.flash("notice", "Saved!")`, `Session.get_flash("notice")`, `Session.csrf_token()`, and `Session.verify_csrf(tok)`.
 
 ---
@@ -279,13 +280,50 @@ end)
 | `X-Frame-Options` | `SAMEORIGIN` |
 | `Referrer-Policy` | `strict-origin-when-cross-origin` |
 | `Permissions-Policy` | `geolocation=(), microphone=(), camera=()` |
-| `Strict-Transport-Security` | `max-age=31536000; includeSubDomains` (added automatically on HTTPS) |
+| `Cross-Origin-Opener-Policy` | `same-origin` |
+| `Strict-Transport-Security` | off; `Lyn.App.new(project, { hsts = true })` or `LYN_HSTS=1` sends `max-age=31536000; includeSubDomains` on HTTPS |
+
+Responses to a request with a cookie or `Authorization` header, or that set a cookie, also get `Cache-Control: private, no-cache` unless the handler sets its own, so a shared cache never hands one visitor's page to another.
+
+### App Security Options
+
+Options of `Lyn.App.new(project, opts)`, each with an environment variable:
+
+| Option | Variable | Meaning |
+| --- | --- | --- |
+| `trusted_proxies` | `LYN_TRUSTED_PROXIES` | IPs or CIDR ranges whose `X-Forwarded-For` / `X-Forwarded-Proto` count. Ignored from anyone else. |
+| `allowed_origins` | `LYN_ALLOWED_ORIGINS` | Other origins that may send state-changing requests to endpoints. |
+| `redirect_hosts` | `LYN_REDIRECT_HOSTS` | Other hosts `Response.redirect` / `Page.redirect` may go to. |
+| `max_body_bytes` | `LYN_MAX_BODY_BYTES` | Forms and uploads, 10 MiB by default (`413` above). |
+| `max_json_bytes` | `LYN_MAX_JSON_BYTES` | JSON bodies, 1 MiB by default. |
+| `hsts` | `LYN_HSTS` | See above. |
+
+In production `APP_KEY` (32 bytes or more, for example from `openssl rand -hex 32`) is required: the app refuses to start without it.
+
+### Where the guard annotations work
+
+| Target | `@auth`, `@permission` | `@middleware`, `@rate_limit` |
+| --- | --- | --- |
+| Page, endpoint, RPC (also in a batch), admin function called from the console | refused with a redirect, `401`, `403` | refused, `429` |
+| Component inside a page | not rendered (a `@permission` fallback is shown) | compile error |
+| `Layout` | `@permission` hides the layout and the page in it; `@auth` is a compile error: put it on the pages | compile error |
+| `NotFound` | `@permission` hides it; `@auth` is a compile error | compile error |
+| A server function your own Lua code calls, also `live(get_orders())` while a page renders | runs: guards check calls from outside, so guard the page too | runs |
+| A server function only your own code can reach | compile error | compile error |
+
+An annotation that could not do anything is a **compile error**, so nothing is left open by accident: a misspelled one (`-- @atuh`), one separated from its function by a blank line or other code, one above a `local function`, `--- @auth`, unknown options, constants (`-- @auth(ADMIN)`), surplus arguments, or text after it (`-- @auth('admin') -- staff`).
+
+A component with a guard can't be used inside markup that changes in the browser (`{open and <Salaries /> or ...}`): its content would be part of the page's JavaScript, for everyone. Render it outside that expression, or fetch the data from a guarded server function.
+
+In middleware, `req.path` never ends in `/` (except `/` itself), the same as for the router; `req.uri` is what the browser sent.
 
 ---
 
 ## 5. Rate Limiting (`lyn.auth.rate_limiter`) & SSRF-Safe `Outbound` (`lyn.http.outbound`)
 
 ### RateLimiter
+
+`-- @rate_limit` counts per route and client address: other spellings of a path (`/api/x/`) and other path values (`/api/users/2`) share one budget, and an IPv6 `/64` is one address.
 
 Fixed-window rate limiting with atomic POSIX `flock` persistence under `<cacheDir>/ratelimit` (shared across concurrent processes!):
 
@@ -303,7 +341,7 @@ end
 
 ### SSRF-Safe Outbound HTTP (`lyn.http.outbound`)
 
-Whenever your server calls an external webhook or API URL (especially one supplied by a user), use `Outbound` instead of raw `io.popen("curl ...")`. `Outbound` blocks loopback and private RFC 1918 / link-local IP ranges (`localhost`, `127.0.0.0/8`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16` cloud metadata, `100.64.0.0/10`, `::1`, `fe80::`, `fc00::/7`) by default to prevent **SSRF (Server-Side Request Forgery)**:
+Whenever your server calls an external webhook or API URL (especially one supplied by a user), use `Outbound` instead of raw `io.popen("curl ...")`. `Outbound` blocks loopback and private RFC 1918 / link-local IP ranges (`localhost`, `127.0.0.0/8`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16` cloud metadata, `100.64.0.0/10`, `::1`, `fe80::`, `fc00::/7`) by default, for every address the host resolves to, never follows redirects, and refuses answers over 32 MiB (`max_bytes`) to prevent **SSRF (Server-Side Request Forgery)**:
 
 ```lua
 local Outbound = require("lyn.http.outbound")
@@ -319,7 +357,7 @@ local res, err = Outbound.post("https://hooks.example.com/notify", json_encode({
 ## Common Mistakes & Troubleshooting
 
 - **Sessions disappear every time you restart the server**: Call `Session.configure({ directory = fs.join(project.root, "storage", "sessions") })` in `bootstrap.lua` and set a stable `APP_KEY` (32+ bytes) in `.env` so HMAC signatures stay valid across restarts!
-- **`Cors` with `allowed_origins = { "*" }` and `credentials = true`**: `Cors` safely reflects the matched `Origin` header with `Vary: Origin`, but in production you should always list your exact trusted frontend origins.
+- **`Cors.new: credentials = true needs allowed_origins ...`**: any origin together with cookies would let every website read your visitors' data, so it is an error. List the exact origins. Misspelled options are errors too; `null` never matches.
 - **`Auth.user()` returns `nil` on API requests with a Bearer header**: Remember to call `Auth.use_stateless_token(req)` in a global middleware (or inside the endpoint) for stateless API routes.
 
 ## Try It Yourself

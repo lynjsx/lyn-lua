@@ -261,6 +261,30 @@ function M.transaction_level(name)
   return tx_depth[name or "default"] or 0
 end
 
+-- The connections that are inside a transaction now (a set of names).
+function M.open_transactions()
+  local out = {}
+  for name, conn in pairs(connections) do
+    if (tx_depth[name] or 0) > 0 or driver_in_transaction(conn) then out[name] = true end
+  end
+  return out
+end
+
+-- Rolls back transactions that were opened since `before` (from open_transactions) and left open: the connection is
+-- shared, so the next visitor's writes would join them and never be committed. Returns the names.
+function M.rollback_leftover(before)
+  local names = {}
+  for name in pairs(M.open_transactions()) do
+    if not (before and before[name]) then
+      names[#names + 1] = name
+      pcall(function() connections[name]:exec("ROLLBACK") end)
+      tx_depth[name] = 0
+      commit_hooks[name] = {}
+    end
+  end
+  return names
+end
+
 -- True inside any open transaction: the framework's own (Db.transaction, nested savepoints) and ones begun with
 -- raw SQL on the connection, which only the driver knows about (B1).
 function M.in_transaction(name)

@@ -135,6 +135,14 @@ function M.redirect(name, req, extra_params)
   return res
 end
 
+-- The provider's account id as text. A missing, null or inexact id would be the same for several people, who would
+-- then share one account.
+local function account_id(v)
+  if type(v) == "string" and v ~= "" and #v <= 255 then return v end
+  if type(v) == "number" and v % 1 == 0 and v > 0 and v < 2 ^ 53 then return string.format("%.0f", v) end
+  return nil
+end
+
 function M.callback(name, req)
   local p = providers[name]
   if not p then return nil, "Unknown OAuth provider: " .. tostring(name) end
@@ -194,8 +202,9 @@ function M.callback(name, req)
     return nil, "Invalid OAuth user profile payload"
   end
 
-  local id = tostring(raw_user.sub or raw_user.id or "")
-  local email = raw_user.email
+  local id = account_id(raw_user.sub) or account_id(raw_user.id)
+  if not id then return nil, "OAuth provider did not return an account id" end
+  local email = type(raw_user.email) == "string" and raw_user.email ~= "" and raw_user.email or nil
   local verified = raw_user.email_verified or raw_user.verified
 
   -- GitHub verified email lookup when primary email is private or unverified
@@ -209,7 +218,7 @@ function M.callback(name, req)
       local list = json.decode(eres.body or "[]")
       if type(list) == "table" then
         for _, item in ipairs(list) do
-          if item.primary and item.verified then
+          if type(item) == "table" and item.primary == true and item.verified == true and type(item.email) == "string" then
             email = item.email
             verified = true
             break

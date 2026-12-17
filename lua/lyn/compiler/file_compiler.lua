@@ -316,6 +316,13 @@ function M.compile(src, opts)
           local active = env.comp_stack or {}
           if not active[node.tag] and depth <= 8 then
             local cfn = local_comp_ast[node.tag]
+            -- Inlining would send the component's body to every visitor and skip its rules (H-48).
+            if Analyzer.is_guarded(cfn.meta) then
+              CompileError.raise("<" .. node.tag .. "> has rules about who may use it ("
+                .. table.concat(Analyzer.guard_names(cfn.meta), ", ") .. ") and can't be used in markup that changes "
+                .. "in the browser: its content would be sent to everyone. Render it outside the reactive expression, "
+                .. "or fetch its data from a guarded server function with callServer()", src, node.offset or cfn.start_offset, path)
+            end
             local perm_js = nil
             local key_js = nil
             local props_js = {}

@@ -41,13 +41,16 @@ return function(project)
       username = Env.get("SMTP_USER"),
       password = Env.get("SMTP_PASS"),
       auth_mode = "plain", -- "plain" or "login"
-      stream_factory = my_tcp_stream_factory,
+      stream_factory = my_tcp_stream_factory, -- with tls = true, or starttls() that verifies the certificate
+      require_tls = true,                     -- refuse to send over an unencrypted connection
     })
   else
     Mailer.use_log({ path = fs.join(project.root, "storage", "logs", "mail.log") })
   end
 end
 ```
+
+AUTH over an unencrypted connection to another host is refused (`allow_insecure_auth = true` for a relay you trust). STARTTLS is used when the server offers it and the stream has `starttls()`.
 
 ### Transport Reference
 
@@ -135,6 +138,8 @@ Remember to call `Mailer.ensure_queue_handler()` in `bootstrap.lua` so standalon
 ## Security: Email Header Injection Protection
 
 `lyn.mail.message` runs `assert_safe_header()` on every `from`, `to`, `cc`, `bcc`, `reply_to`, `subject`, `filename`, `content_type`, and custom `:header(k, v)` value. If an attacker tries to inject `\r`, `\n`, or NUL (`\0`) characters (for example sneaking `\r\nBcc: victim@evil.com` into a contact-form subject), `Message` immediately throws an error before anything touches the wire.
+
+Each address is one mailbox (`a@b.c`, or `Name <a@b.c>`): one with a comma, spaces, quotes or a second `@` is refused, so a form field can't add recipients. Display names are quoted where needed. The log transport creates its file readable by your user only, since mails hold reset links.
 
 ## Testing Email Sending (`Mailer.fake()`)
 

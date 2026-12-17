@@ -12,7 +12,7 @@ Alongside HTML pages and internal UI RPCs, Lyn Lua lets you expose clean REST JS
 ## Mental Model: Endpoints vs RPCs
 
 - **RPCs (`POST /_lyn/rpc`)**: Lowercase functions called from inside your own `.lynl` components. They are same-origin CSRF-protected and meant for your web UI.
-- **HTTP Endpoints (`-- @route(...)`)**: Lowercase functions explicitly mounted at public REST URLs like `GET /api/tasks` or `POST /api/tasks/{id}/attachments`. Any HTTP client (`curl`, mobile app, webhook) can call them, and returning any Lua table automatically serializes to JSON with `Content-Type: application/json`.
+- **HTTP Endpoints (`-- @route(...)`)**: Lowercase functions explicitly mounted at public REST URLs like `GET /api/tasks` or `POST /api/tasks/{id}/attachments`. Any HTTP client (`curl`, mobile app, webhook) can call them (a browser on another site can't send `POST`, `PUT`, `PATCH` or `DELETE`: see below), and returning any Lua table automatically serializes to JSON with `Content-Type: application/json`.
 
 ## Defining JSON Endpoints (`-- @route` & `-- @param`)
 
@@ -108,6 +108,20 @@ Supported `-- @param` types:
 
 If a client hits a valid path with the wrong HTTP verb (for example `DELETE /api/tasks` when only `GET` and `POST` exist), Lyn Lua automatically responds with HTTP `405 Method Not Allowed` and an `Allow:` header!
 
+### Cross-Site Requests
+
+State-changing requests a browser sends from another site get `403` before the function runs (`Sec-Fetch-Site`, `Origin` or `Referer` says so). Same-origin pages, clients without browser headers, and Bearer-only requests without cookies aren't affected. For an API that other sites call, list them in `Lyn.App.new(project, { allowed_origins = { "https://partner.example" } })` / `LYN_ALLOWED_ORIGINS`, or turn the check off for one function that has its own (Bearer tokens, a webhook signature):
+
+```lua
+-- @csrf(false)
+-- @route('POST', '/api/webhooks/stripe')
+function stripe_webhook(req) ... end
+```
+
+### Redirects
+
+`Response.redirect(url)` goes to paths on this site only; anything else goes to `/` and is logged. Use `Response.redirect_external(url)` to leave the site on purpose, or allow a host with `redirect_hosts`.
+
 ## Raising Structured Errors (`RpcError`)
 
 `RpcError` (`lyn.runtime.rpc_error`) is automatically available inside `.lynl` files. Raising it sets the exact HTTP status code and JSON body:
@@ -154,7 +168,7 @@ You can also call `local ok, result_or_errors = Validator.check(data, rules, mes
 | 14 | `alpha_num` | ASCII letters and digits only (`A-Z`, `a-z`, `0-9`). |
 | 15 | `slug` | Lowercase alphanumeric kebab slug (`"my-post-1"`, no `--` or trailing `-`). |
 | 16 | `date` | Valid calendar `YYYY-MM-DD` date (checks leap years and month lengths!). |
-| 17 | `regex:/pat/i` | Regex/pattern match (pipe-safe splitter so alternation inside `regex:` works cleanly). |
+| 17 | `regex:/pat/i` | Regex/pattern match on values up to 4096 bytes; longer ones don't match (pipe-safe splitter so alternation inside `regex:` works cleanly). |
 | 18 | `min:N` | Minimum numeric value (with numeric rule), string length, or table entry count. |
 | 19 | `max:N` | Maximum numeric value (with numeric rule), string length, or table entry count. |
 | 20 | `between:LO,HI` | Numeric value, string length, or table size in `[LO, HI]`. |

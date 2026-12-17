@@ -11,4 +11,5 @@ return {
   "test_uikit_lsp_cli_testing",
   "test_demo_apps",
   "test_common_hardening",
+  "test_hardening_round2",
 }

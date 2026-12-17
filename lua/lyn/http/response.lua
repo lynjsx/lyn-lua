@@ -24,11 +24,14 @@ M.STATUS_TEXT = {
   [405] = "Method Not Allowed",
   [409] = "Conflict",
   [413] = "Payload Too Large",
+  [414] = "URI Too Long",
   [415] = "Unsupported Media Type",
   [419] = "Page Expired",
   [422] = "Unprocessable Content",
   [429] = "Too Many Requests",
+  [431] = "Request Header Fields Too Large",
   [500] = "Internal Server Error",
+  [501] = "Not Implemented",
   [502] = "Bad Gateway",
   [503] = "Service Unavailable",
   [508] = "Loop Detected",
@@ -49,7 +52,7 @@ function M.new(status, headers, body, cookies)
 end
 
 function M.is_response(v)
-  return type(v) == "table" and v.is_lyn_response == true
+  return type(v) == "table" and getmetatable(v) == M -- not a field: an echoed JSON body could carry it
 end
 
 function M.make(body, status, headers)
@@ -77,7 +80,7 @@ end
 function M.redirect(location, status, headers)
   local target = tostring(location or "/")
   if not Security.is_local_redirect(target) and not Security.is_allowed_external_redirect(target) then
-    io.stderr:write("[lyn] refused redirect to a non-local URL: " .. target:gsub("[%c]", "?"):sub(1, 200) .. "\n")
+    io.stderr:write("[lyn] refused redirect to a non-local URL: " .. str.log_safe(target, 200) .. "\n")
     target = "/"
   end
   local h = str.merge({ Location = target }, headers)
@@ -137,6 +140,8 @@ function M:with_headers(extra)
   return res
 end
 
+local SAME_SITE = { lax = true, strict = true, none = true }
+
 function M:with_cookie(name_or_str, value, opts)
   local list = str.deep_copy(self.cookies)
   local cookie_str
@@ -151,6 +156,12 @@ function M:with_cookie(name_or_str, value, opts)
     end
     local parts = { tostring(name_or_str) .. "=" .. tostring(value) }
     parts[#parts + 1] = "Path=" .. tostring(opts.path or "/")
+    -- path and same_site go into the header as they are: ";" would add attributes (H-38)
+    if parts[2]:find("[;%c]") then error("Invalid cookie path", 2) end
+    if opts.same_site and not SAME_SITE[tostring(opts.same_site):lower()] then
+      error("Invalid cookie same_site (Lax, Strict or None): " .. tostring(opts.same_site), 2)
+    end
+    if opts.max_age ~= nil and not tonumber(opts.max_age) then error("Invalid cookie max_age", 2) end
     if opts.max_age ~= nil then parts[#parts + 1] = "Max-Age=" .. tostring(opts.max_age) end
     if opts.http_only ~= false then parts[#parts + 1] = "HttpOnly" end
     if opts.secure then parts[#parts + 1] = "Secure" end
@@ -164,7 +175,7 @@ function M:with_cookie(name_or_str, value, opts)
 end
 
 function M:to_http_bytes(is_head)
-  local reason = M.STATUS_TEXT[self.status] or "OK"
+  local reason = M.STATUS_TEXT[self.status] or (self.status >= 400 and "Error" or "OK")
   local lines = { string.format("HTTP/1.1 %d %s", self.status, reason) }
   local has_cl = false
   local keys = str.keys(self.headers)

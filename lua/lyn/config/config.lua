@@ -54,7 +54,7 @@ end
 
 function M.load(path, prefix)
   if fs.is_file(path) then
-    local chunk, err = loadfile(path)
+    local chunk, err = loadfile(path, "t")
     if not chunk then error("Failed to load config " .. path .. ": " .. tostring(err)) end
     local res = chunk()
     if type(res) == "table" then

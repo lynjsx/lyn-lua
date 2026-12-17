@@ -113,7 +113,8 @@ end
 | `file:extension()` | Lowercase file extension without leading dot (e.g. `"png"`) |
 | `file:detect_image_mime()` | Inspects binary magic headers for PNG, JPEG, GIF87a/89a, and RIFF/WEBP |
 | `file:validate(opts)` | Checks `max_bytes`, `min_bytes`, `allowed_extensions`, `allowed_mimes`, `image = true`; throws HTTP `422` `ValidationError` |
-| `file:store(dir, disk_name, custom_name)` | Stores on `Storage.disk(disk_name)` with random hex name (or `custom_name`) and returns relative path |
+| `file:safe_extension()` / `file:safe_content_type()` | Extension and type from the **content** (images, PDF, zip documents, plain text), else `bin` / `application/octet-stream` |
+| `file:store(dir, disk_name, custom_name)` | Stores on `Storage.disk(disk_name)` as `<random hex>.<safe_extension>` (or a cleaned `custom_name`) with the safe content type, and returns relative path |
 | `file:move_to(dest_path)` | Atomically writes file directly to `dest_path` |
 
 ## Step 3: Reactive 0-100% Upload Progress with `call()`
@@ -210,7 +211,9 @@ end
 
 - **Path traversal blocked**: `LocalDisk:_normalize_key` rejects `..`, `.`, empty paths, and NUL bytes (`%z`).
 - **Symlink escape blocked**: `LocalDisk:_resolve` canonicalizes both root and parent paths with `realpath` and refuses reads or writes escaping the configured disk root.
-- **Timing-safe signatures**: `verify_temporary_url` uses `crypto.timing_safe_equal` against `HMAC-SHA256(APP_KEY, path .. "|" .. expires)`.
+- **Timing-safe signatures**: `verify_temporary_url` uses `crypto.timing_safe_equal` against an HMAC with a key derived from `APP_KEY` for storage URLs only.
+- **Private by default**: `LocalDisk` creates files `0600` in `0700` directories; pass `file_mode` / `dir_mode` when a web server reads them directly. `S3Disk` refuses keys with empty, `.` or `..` segments, backslashes or control characters.
+- **`allowed_mimes` checks what the client says**: combine it with `image = true` or `safe_extension()`.
 - **Magic-byte image inspection**: Passing `image = true` to `file:validate(...)` checks actual binary headers, not just a spoofable `.png` extension or `Content-Type` header.
 
 ## Testing Uploads Without Touching Real Disks or AWS
