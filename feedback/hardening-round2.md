@@ -64,7 +64,7 @@ Every fix marked with a test has one that fails on the code before it, unless it
 
 ## Left open
 
-- The shared browser runtime (from Lyn PHP) wasn't changed or audited again here.
+- The shared browser runtime was audited in Lyn PHP, and its fixes are ported here; it wasn't audited a second time.
 - A guarded server function still runs when a page calls it itself while rendering, `live(fn())` included. This is the rule in
   every Lyn port, and documented: guard the page too.
 - A service counts `@rate_limit` by the calling node's address, so its visitors share one budget there.
