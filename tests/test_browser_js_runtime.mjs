@@ -510,4 +510,58 @@ end
   assert.equal(text('keyed'), '6');
 });
 
+await test('13. Adjacent values in a block hydrate once each: {n}{n} stays 00, and {a} {b} gets one text node per value', async () => {
+  const html = renderCompiledPage(`
+-- @route('/')
+function Index()
+  local n = 0
+  local a = 3
+  local b = 4
+  local show = true
+  return (
+    <main>
+      {show and <p id="dup">{n}{n}</p>}
+      {show and <p id="mix">{a} {b}</p>}
+      <button id="b" onClick={function() n = n + 1; a = a * 10; b = b + 1 end}>+</button>
+      <button id="h" onClick={function() show = not show end}>h</button>
+    </main>
+  )
+end
+`);
+  // inside a block the server writes no markers: the browser sees one text node, 00, and 3 4
+  assert.match(html, /<!--pe:b:\d+--><p id="dup">00<\/p>/);
+  assert.match(html, /<p id="mix">3 4<\/p>/);
+  // a server that wrote a as 3.0: the number kept in mixed text, written another way
+  const served = html.replace('<p id="mix">3 4</p>', '<p id="mix">3.0 4</p>');
+  const { browser, settle } = bootPage(served);
+  await settle(20);
+  assert.deepEqual(browser.errors, []);
+  const dup = browser.$('[id="dup"]');
+  const mix = browser.$('[id="mix"]');
+  // hydration split the server's text into one node per child, without writing any of it twice
+  assert.equal(dup.textContent, '00');
+  assert.deepEqual(dup.childNodes.map((c) => c.nodeValue), ['0', '0']);
+  assert.equal(mix.textContent, '3.0 4');
+  assert.deepEqual(mix.childNodes.map((c) => c.nodeValue), ['3.0', ' ', '4']);
+  // and updates patch each node
+  browser.$('[id="b"]').dispatchEvent({ type: 'click' });
+  await settle(10);
+  assert.equal(dup.textContent, '11');
+  assert.deepEqual(dup.childNodes.map((c) => c.nodeValue), ['1', '1']);
+  assert.equal(mix.textContent, '30 5');
+  assert.deepEqual(mix.childNodes.map((c) => c.nodeValue), ['30', ' ', '5']);
+  browser.$('[id="b"]').dispatchEvent({ type: 'click' });
+  await settle(10);
+  assert.equal(dup.textContent, '22');
+  assert.equal(mix.textContent, '300 6');
+  // hidden and shown again: rendered by the browser, each value once
+  browser.$('[id="h"]').dispatchEvent({ type: 'click' });
+  await settle(10);
+  assert.equal(browser.$('[id="dup"]'), null);
+  browser.$('[id="h"]').dispatchEvent({ type: 'click' });
+  await settle(10);
+  assert.equal(browser.$('[id="dup"]').textContent, '22');
+  assert.equal(browser.$('[id="mix"]').textContent, '300 6');
+});
+
 console.log(`ALL ${passed} BROWSER JS RUNTIME TESTS PASSED!`);
