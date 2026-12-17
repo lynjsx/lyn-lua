@@ -133,6 +133,13 @@ local KEYWORDS = {
   ["while"] = true, ["goto"] = true,
 }
 
+-- a and b, a or b: the right side runs only when the left side lets it, and is waited for when it calls the server
+function M.short_circuit(op, left, right, is_async)
+  local body = op == "and" and "?(" .. right .. "):__v" or "?__v:(" .. right .. ")"
+  local js = "(" .. (is_async and "async " or "") .. "__v=>__pe.php.lua_bool(__v)" .. body .. ")(" .. left .. ")"
+  return is_async and "(await (" .. js .. "))" or "(" .. js .. ")"
+end
+
 -- Tokenizer for Lua + JSX handler arrow syntax
 function M.tokenize(src, path)
   local tokens = {}
@@ -253,6 +260,8 @@ end
 --   local_handlers = { inc = { params = {}, body = "..." } },
 --   jsx_nodes = { [id] = node },
 --   emit_jsx = function(node, env) -> js_str,
+--   lookup = function(name, env) -> js, is_async: a variable's value where the code is (used before the tables above),
+--   is_var = function(name) -> bool: whether name is such a variable,
 --   resolve_server_fn = function(name) -> fqn or nil,
 --   in_handler = bool,
 --   path = string,
@@ -387,6 +396,14 @@ local function transpile(expr_code, env)
     local mapped_local = local_js(name)
     if mapped_local then
       return mapped_local
+    end
+    -- a variable of a component: its value where this code is (lyn.compiler.component)
+    if env.lookup then
+      local js, is_async = env.lookup(name, env)
+      if js then
+        if is_async then used_await = true end
+        return js
+      end
     end
     if env.states and env.states[name] then
       return "s." .. name
@@ -778,15 +795,20 @@ local function transpile(expr_code, env)
           expr = "location.pathname"
         elseif dotted_name == "Page.redirect" then
           expr = "window.__lyn.navigate(" .. (args[1] or '"/"') .. ",{replace:true})"
-        elseif dotted_name and env.calls and env.calls[dotted_name] ~= nil then
+        elseif dotted_name and not is_local(dotted_name) and env.calls and env.calls[dotted_name] ~= nil then
           expr = "s.__call(" .. tostring(env.calls[dotted_name]) .. (#args > 0 and ("," .. table.concat(args, ",")) or "") .. ")"
-        elseif dotted_name and env.local_handlers and env.local_handlers[dotted_name] then
+        elseif dotted_name and not is_local(dotted_name) and env.local_handlers and env.local_handlers[dotted_name] then
           local lh = env.local_handlers[dotted_name]
+          if lh.is_async and env.lookup and not env.in_handler then
+            fail("'" .. dotted_name .. "' calls the server, so it can only run in an event handler, not while markup renders. "
+              .. "Keep what it gives in state")
+          end
           if lh.is_async then used_await = true end
           local call_code = "(" .. lh.js_expr .. ")(" .. table.concat(args, ",") .. ")"
           expr = lh.is_async and ("(await " .. call_code .. ")") or call_code
         elseif dotted_name and not M.BUILTINS[dotted_name] and not M.DOTTED_BUILTINS[dotted_name]
           and not M.BROWSER_GLOBALS[dotted_name] and not is_local(dotted_name)
+          and not (env.is_var and env.is_var(dotted_name))
           and env.resolve_server_fn then
           local fqn = env.resolve_server_fn(dotted_name)
           if fqn then
@@ -904,11 +926,21 @@ local function transpile(expr_code, env)
     return left
   end
 
+  -- The right side of an and/or, and whether it waits for the server
+  local function operand(parse)
+    local before = used_await
+    used_await = false
+    local js = parse()
+    local is_async = used_await
+    used_await = before or is_async
+    return js, is_async
+  end
+
   local function parse_and()
     local left = parse_cmp()
     while match("kw", "and") or match("punct", "&&") do
-      local right = parse_cmp()
-      left = "((__v=>__pe.php.lua_bool(__v)?(" .. right .. "):__v)(" .. left .. "))"
+      local right, is_async = operand(parse_cmp)
+      left = M.short_circuit("and", left, right, is_async)
     end
     return left
   end
@@ -916,8 +948,8 @@ local function transpile(expr_code, env)
   local function parse_or()
     local left = parse_and()
     while match("kw", "or") or match("punct", "||") do
-      local right = parse_and()
-      left = "((__v=>__pe.php.lua_bool(__v)?__v:(" .. right .. "))(" .. left .. "))"
+      local right, is_async = operand(parse_and)
+      left = M.short_circuit("or", left, right, is_async)
     end
     return left
   end
@@ -1348,9 +1380,12 @@ function M.transpile_handler(expr_code, env, base_line)
 
   -- If referencing a component prop handler directly: onClick={on_click}
   if trimmed:match("^[A-Za-z_][A-Za-z0-9_]*$") and env.props and env.props[trimmed] then
-    if env.on_prop_read then env.on_prop_read(trimmed) end
-    local pref = env.prop_ref or "p"
-    return "(s,p,e)=>{if(typeof " .. pref .. "." .. trimmed .. "==='function')return " .. pref .. "." .. trimmed .. "(e);}", false
+    local ref = env.lookup and env.lookup(trimmed, env)
+    if not ref then
+      if env.on_prop_read then env.on_prop_read(trimmed) end
+      ref = (env.prop_ref or "p") .. "." .. trimmed
+    end
+    return "(s,p,e)=>{if(typeof " .. ref .. "==='function')return " .. ref .. "(e);}", false
   end
 
   -- Standard arrow or Lua function expression

@@ -17,15 +17,26 @@ function DataTable(rows, columns, title, emptyText)
     end
   end
 
+  -- What the browser filters: the columns shown, not whole rows
+  local shown = {}
+  for i, row in ipairs(rows) do
+    local cells = { id = row.id or i }
+    for _, col in ipairs(columns) do
+      local k = type(col) == "table" and col.key or col
+      cells[k] = tostring(row[k] or "")
+    end
+    shown[i] = cells
+  end
+
   local visible = {}
   local q = string.lower(trim(query))
-  for _, row in ipairs(rows) do
+  for _, row in ipairs(shown) do
     local ok = true
     if q ~= "" then
       ok = false
       for _, col in ipairs(columns) do
         local k = type(col) == "table" and col.key or col
-        if str_contains(string.lower(tostring(row[k] or "")), q) then
+        if str_contains(string.lower(row[k]), q) then
           ok = true
           break
         end
@@ -51,11 +62,11 @@ function DataTable(rows, columns, title, emptyText)
           </tr>
         </thead>
         <tbody>
-          {#visible == 0 and <tr><td colspan={#columns}>{emptyText}</td></tr> or table_map(visible, function(row, idx)
-            return <tr key={row.id or idx}>
+          {#visible == 0 and <tr><td colspan={#columns}>{emptyText}</td></tr> or table_map(visible, function(row)
+            return <tr key={row.id}>
               {table_map(columns, function(col)
                 local k = type(col) == "table" and col.key or col
-                return <td key={k}>{tostring(row[k] or "")}</td>
+                return <td key={k}>{row[k]}</td>
               end)}
             </tr>
           end)}

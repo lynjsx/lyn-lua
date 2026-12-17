@@ -949,6 +949,53 @@
       const r = raw(v);
       return Array.isArray(r) || isPlainObject(r) ? seqValues(r).map((x) => php.lua_text(x)) : v;
     },
+    // A value of the server's as a child of markup the browser renders. Markup (children, a component only the
+    // server renders) is listed in p.$html, and its elements are the server's: in the page where its return is shown,
+    // in a hidden element next to the island where it isn't. They move into the element of the place that shows
+    // them (site), so handlers and state in them stay. part: which copy, when a return shows the value twice.
+    lua_slot(p, name, site, part) {
+      const own = p.$html;
+      if (!own || !Object.prototype.hasOwnProperty.call(own, name)) return php.lua_text(p[name]);
+      const all = global.__lynSlots || (global.__lynSlots = new WeakMap());
+      let slots = all.get(own);
+      if (!slots) all.set(own, (slots = { sites: new Map(), parts: new Map() }));
+      let from = slots.parts.get(part);
+      let to = slots.sites.get(site);
+      if (!from) {
+        for (const el of document.querySelectorAll('[data-lyn-slot="' + own['#'] + ':' + part + '"]')) {
+          if (!el.closest('[data-pe-html]')) { from = el; break; }
+        }
+        if (!from) return null;
+        if (!to) slots.sites.set(site, (to = from));
+      } else if (!from.isConnected) {
+        // It was off the page: islands in it whose live(), call() or onMount stopped then start again
+        const again = new Set();
+        for (const el of from.querySelectorAll('*')) {
+          if (el.__lynCleanups === null) again.add(el.closest('[data-pe-id]'));
+        }
+        const islands = [];
+        for (const el of again) {
+          if (!el || !from.contains(el)) continue;
+          const copy = el.cloneNode(true);
+          el.parentNode.replaceChild(copy, el);
+          islands.push(copy);
+        }
+        if (islands.length) {
+          Promise.resolve().then(() => {
+            global.__lyn.hydrateAll();
+            for (const el of islands) if (el.__peUpdate) el.__peUpdate();
+          });
+        }
+      }
+      if (!to) {
+        to = document.createElement('div');
+        to.style.display = 'contents';
+        slots.sites.set(site, to);
+      }
+      if (to !== from) while (from.firstChild) to.appendChild(from.firstChild);
+      slots.parts.set(part, to);
+      return to;
+    },
     // An element attribute's value as lyn.runtime.html.attribute() writes it: Lua truthiness for boolean
     // attributes, numbers as tostring() does, a style table's sorted declarations, a class table's tokens
     lua_attr(name, v) {

@@ -70,6 +70,7 @@
   "lua_add": "lua_add:(a,r)=>\"number\"==typeof a&&\"number\"==typeof r?a+r:arith(a)+arith(r)",
   "lua_mod": "lua_mod(r,a){const o=arith(r),t=arith(a);return o-Math.floor(o/t)*t}",
   "lua_text": "lua_text(r){if(\"number\"==typeof r)return luaNum(r);if(null===r||\"object\"!=typeof r)return r;const e=raw(r);return Array.isArray(e)||isPlainObject(e)?seqValues(e).map(r=>php.lua_text(r)):r}",
+  "lua_slot": "lua_slot(e,t,l,s){const o=e.$html;if(!o||!Object.prototype.hasOwnProperty.call(o,t))return php.lua_text(e[t]);const n=global.__lynSlots||(global.__lynSlots=new WeakMap);let a=n.get(o);a||n.set(o,a={sites:new Map,parts:new Map});let r=a.parts.get(s),c=a.sites.get(l);if(r){if(!r.isConnected){const e=new Set;for(const t of r.querySelectorAll(\"*\"))null===t.__lynCleanups&&e.add(t.closest(\"[data-pe-id]\"));const t=[];for(const l of e){if(!l||!r.contains(l))continue;const e=l.cloneNode(!0);l.parentNode.replaceChild(e,l),t.push(e)}t.length&&Promise.resolve().then(()=>{global.__lyn.hydrateAll();for(const e of t)e.__peUpdate&&e.__peUpdate()})}}else{for(const e of document.querySelectorAll('[data-lyn-slot=\"'+o[\"#\"]+\":\"+s+'\"]'))if(!e.closest(\"[data-pe-html]\")){r=e;break}if(!r)return null;c||a.sites.set(l,c=r)}if(c||(c=document.createElement(\"div\"),c.style.display=\"contents\",a.sites.set(l,c)),c!==r)for(;r.firstChild;)c.appendChild(r.firstChild);return a.parts.set(s,c),c}",
   "lua_attr": "lua_attr(t,e){const s=String(\"className\"===t?\"class\":t).toLowerCase();if(/^(disabled|checked|selected|readonly|required|multiple|hidden|open|autofocus|novalidate)$/.test(s))return!1!==e&&!isNil(e);if(\"number\"==typeof e)return luaNum(e);if(null===e||\"object\"!=typeof e)return e;const r=raw(e);if(!Array.isArray(r)&&!isPlainObject(r))return e;if(\"style\"===s){const t=luaEntries(r).map(([t,e])=>[\"string\"==typeof t?t:luaStr(t),e]).sort((t,e)=>t[0]<e[0]?-1:t[0]>e[0]?1:0).filter(([,t])=>!1!==t).map(([t,e])=>cssEsc(t)+\":\"+cssEsc(e));return t.length?t.join(\";\"):null}const n=[];for(let t=1,e=seqLen(r);t<=e;t++){const e=php.lua_index(r,t);isNil(e)||!1===e||\"\"===e||n.push(luaStr(e))}const l=[];for(const[t,e]of luaEntries(r))\"string\"==typeof t&&!1!==e&&l.push(t);l.sort((t,e)=>t<e?-1:t>e?1:0);const o=n.concat(l).join(\" \");return\"class\"===s&&\"\"===o?null:o}",
   "string_len": "string_len:g=>utf8Length(sArg(g))",
   "strlen": "strlen:r=>utf8Length(sArg(r))",
@@ -374,6 +375,9 @@
   "lua_text": [
    "luaNum",
    "seqValues"
+  ],
+  "lua_slot": [
+   "lua_text"
   ],
   "lua_attr": [
    "lua_index",
