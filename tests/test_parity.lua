@@ -110,6 +110,27 @@ local FIXTURES = {
   { "table_reverse", 'return table_reverse({ 1, 2, 3 })' },
   { "table_sum", 'return table_sum({ 1, "2", x = 3 })' },
   { "table_contains and table_find", 'return { table_contains({ a = "x" }, "x"), table_find({ 5, 6, 7 }, function(v) return v > 5 end) }' },
+
+  -- DC-04: strings are bytes in the browser too, as in LuaJIT (a cut character reads as U+FFFD on both sides)
+  { "DC-04 string.sub on bytes", 'local s = "Héllo, Wörld! 👩‍👩‍👧" return { string.sub(s, 2, 5), string.sub(s, 2, 2), s:sub(1, 3), string.sub(s, -4), string.sub(s, 8, 8), #s, string.len(s), "x" }' },
+  { "DC-04 string.upper and lower change ASCII letters only", 'return { string.upper("héllo wörld"), string.lower("ÉCOLE Ä"), ("abc"):upper(), strtoupper("ö"), strtolower("ÖA") }' },
+  { "DC-04 string.find on bytes", 'local s = "Héllo, Wörld!" return { string.find(s, "W"), string.find(s, "ö", 1, true), string.find(s, "l+"), string.find(s, "x"), string.find(s, "o", -5), "x" }' },
+  { "DC-04 string.byte, string.char, string.reverse", 'return { string.byte("é"), string.byte("é", 2), string.byte("abc", -1), string.char(72, 195, 169), string.reverse("abc"), string.reverse("é"), "x" }' },
+  { "DC-04 patterns: match and captures", 'return { string.match("2026-12-17", "(%d+)-(%d+)"), string.match("key = value", "^(%w+)%s*=%s*(%w+)$"), string.match("  trim  ", "^%s*(.-)%s*$"), string.match("abc", "()b"), string.match("a.b", "%."), string.match("[x]", "%[(.)%]"), "x" }' },
+  { "DC-04 patterns: gsub", 'return { (string.gsub("hello world", "o", "0")), (string.gsub("hello world", "(%w+)", "<%1>")), (string.gsub("abc", "%w", "%0%0")), (string.gsub("a,b,,c", ",+", ";")), (string.gsub("x = 1, y = 2", "(%w+) = (%w+)", "%2 = %1")), (string.gsub("abc", "", "-")), (string.gsub("hello", "l", { l = "L" })), (string.gsub("hello", "%a", function(c) return c:upper() end)), (string.gsub("abc", "b", "%%")), (string.gsub("aaa", "a", "b", 2)) }' },
+  { "DC-04 patterns: frontier, balance, anchors, classes", 'return { string.find("THE (quick) fox", "%f[%a]%a+"), string.match("f(a(b)c)d", "%b()"), string.find("abc", "^b"), string.match("abc$", "c%$"), string.match("x9_Y", "[%w_]+"), string.match("tab\\there", "%s"), string.match("a-b", "[a%-]+"), string.match("ABCdef", "%u+"), string.match("hello", "l-o"), string.match("hello", "x?h"), "x" }' },
+  { "DC-04 patterns on non-ASCII text", 'return { string.find("héllo", "l"), string.match("ñandú 42", "%d+"), (string.gsub("héllo", ".", "*")), string.match("Ünïcode", "[%a]+"), "x" }' },
+  { "DC-04 gmatch", 'local out = {} for k, v in string.gmatch("a=1, b=2, c=3", "(%w+)=(%w+)") do out[#out + 1] = k .. v end for w in string.gmatch("one two", "%a+") do out[#out + 1] = w end return table.concat(out, ",")' },
+  { "DC-04 string.format numbers", 'return string.format("%.2f|%.0f|%.0f|%5.1f|%-8.3f|%+d|%05d|%x|%X|%o|%e|%g|%g|%g|%d|%d|%.3d|%#x|% d", 0.125, 0.5, 2.5, 3.14159, -1/3, 5, 42, 255, 255, 8, 12345.678, 0.1, 1e20, 1/3, 3.7, -3.7, 7, 255, 4)' },
+  { "DC-06 string.format %q and %s", [[return { string.format("%q", "a\"b\n0\0\1" .. "2\r"), string.format("[%5s|%-5s|%.2s|%s|%s]", "é", "ab", "héllo", 1 / 3, nil) }]] },
+  { "DC-06 number_format", 'return { number_format(-0.5), number_format(0.125, 2), number_format(1e21), number_format(1250.5, 2), number_format(-0.004, 2), number_format(1234567.891, 2, ",", "."), number_format(0.5), number_format(1.005, 2), number_format(2.5), number_format("12.5", 1) }' },
+  { "DC-03 round and math.round, math.clamp", 'return { round(1.005, 2), round(-2.5), round(2.5), math.round(1234.5678, -2), round(0.285, 2), round(1 / 3, 4), math.clamp(15, 0, 10), math.clamp(-1, 0, 10), math.round(-0.4) }' },
+  { "DC-03 string helpers on bytes", 'return { strlen("héllo"), substr("héllo", 1, 2), substr("héllo", -3), substr("abc", 1), substr("abc", 5), substr("abcdef", 1, -2), ltrim("  a "), rtrim(" a  "), trim("\\t a \\n"), implode(",", { 1, "b", 2.5 }), implode({ "x", "y" }), explode(",", "a,,b") }' },
+  { "DC-03 slugify, humanize, nl2br, htmlspecialchars", [[return { slugify("Hello Wörld!"), slugify("!!"), humanize("due_date"), humanize("firstName"), humanize("HELLO world"), nl2br("a\r\n\rb\n"), htmlspecialchars("<a href=\"x\">&'</a>") }]] },
+  { "DC-03 table helpers", 'return { in_array(2, { 1, 2 }), table_unique({ 1, "1", 1, 2, "a", "a" }), array_sum({ 1, "2", 3.5 }), table_count({ a = 1, 2 }), abs(-3), floor(2.7), ceil("2.1"), min(3, 1, 2), max({ 4, 9, 1 }), time() > 0 }' },
+  { "DC-03 http_build_query", 'return http_build_query({ b = "x y", a = 1, c = true, d = false, e = "é&~" })' },
+  { "DC-02 json numbers keep their value", 'return json_encode({ 2 ^ 53, 2 ^ 60, 1 / 3, 0.1, 1e21, 1e-7, 123456789.123, 9007199254740993, -1e300 })' },
+  { "DC-13 json NaN and infinities are null", 'return json_encode({ a = 0 / 0, b = 1 / 0, c = -1 / 0, d = { 1 / 0 } })' },
 }
 
 -- State the server sends: t is built by `state` on the server, written into the page as JSON (lyn.util.json)
@@ -189,15 +210,12 @@ local function json_pairs(t)
   end
 end
 
+-- What a compiled .lynl file has in scope (FileCompiler's header): every helper browser code can call
 local function server_env(state_pairs)
-  local env = {
-    json_encode = Helpers.json_encode, json_decode = Helpers.json_decode,
-    len = Helpers.len, count = Helpers.count,
-    table_map = Helpers.table_map, table_filter = Helpers.table_filter, table_reduce = Helpers.table_reduce,
-    table_find = Helpers.table_find, table_contains = Helpers.table_contains, table_keys = Helpers.table_keys,
-    table_values = Helpers.table_values, table_sum = Helpers.table_sum, table_slice = Helpers.table_slice,
-    table_reverse = Helpers.table_reverse, table_merge = Helpers.table_merge,
-  }
+  local env = { math = Helpers.math }
+  for name in pairs(LuaToJs.BUILTINS) do
+    if Helpers[name] ~= nil and name ~= "type" and name ~= "tostring" and name ~= "tonumber" then env[name] = Helpers[name] end
+  end
   if state_pairs then env.pairs = json_pairs end
   return setmetatable(env, { __index = _G })
 end

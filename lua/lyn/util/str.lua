@@ -51,6 +51,14 @@ function M.decimal(v)
   return n
 end
 
+-- A whole number written as one ("42", "-7", " 3 ", "1e3"), within the range a double holds exactly (2^53);
+-- "1.5", "abc", "1e400" and "" are nil
+function M.integer(v)
+  local n = M.decimal(v)
+  if not n or n ~= math.floor(n) or math.abs(n) > 9007199254740991 then return nil end
+  return n
+end
+
 function M.starts_with(s, prefix)
   s = tostring(s or "")
   prefix = tostring(prefix or "")
@@ -100,8 +108,86 @@ local HTML_ESC = {
   ["'"] = "&#039;",
 }
 
+-- UTF-8: the length of the valid sequence starting at byte i of s (1-4), or 0 and the number of bytes that make up
+-- its invalid start (the "maximal subpart" the WHATWG decoder replaces with one U+FFFD, as TextDecoder does)
+local function utf8_seq(s, i, n)
+  local c = s:byte(i)
+  if c < 0x80 then return 1 end
+  local len, lo, hi
+  if c >= 0xC2 and c <= 0xDF then len, lo, hi = 2, 0x80, 0xBF
+  elseif c == 0xE0 then len, lo, hi = 3, 0xA0, 0xBF
+  elseif c == 0xED then len, lo, hi = 3, 0x80, 0x9F
+  elseif c >= 0xE1 and c <= 0xEF then len, lo, hi = 3, 0x80, 0xBF
+  elseif c == 0xF0 then len, lo, hi = 4, 0x90, 0xBF
+  elseif c >= 0xF1 and c <= 0xF3 then len, lo, hi = 4, 0x80, 0xBF
+  elseif c == 0xF4 then len, lo, hi = 4, 0x80, 0x8F
+  else return 0, 1 end
+  for k = 1, len - 1 do
+    local b = i + k <= n and s:byte(i + k) or nil
+    if not b or b < lo or b > hi then return 0, k end
+    lo, hi = 0x80, 0xBF
+  end
+  return len
+end
+
+-- Whether s is valid UTF-8
+function M.utf8_valid(s)
+  if not s:find("[\128-\255]") then return true end
+  local i, n = 1, #s
+  while i <= n do
+    local len = utf8_seq(s, i, n)
+    if len == 0 then return false end
+    i = i + len
+  end
+  return true
+end
+
+-- s with each invalid UTF-8 sequence replaced by U+FFFD, the way browsers decode bytes (TextDecoder)
+function M.utf8_sanitize(s)
+  if not s:find("[\128-\255]") then return s end
+  local out, i, n, start = nil, 1, #s, 1
+  while i <= n do
+    local len, bad = utf8_seq(s, i, n)
+    if len > 0 then
+      i = i + len
+    else
+      out = out or {}
+      out[#out + 1] = s:sub(start, i - 1)
+      out[#out + 1] = "\239\191\189"
+      i = i + bad
+      start = i
+    end
+  end
+  if not out then return s end
+  out[#out + 1] = s:sub(start)
+  return table.concat(out)
+end
+
+-- The number of characters (code points) in s; an invalid byte counts as one
+function M.utf8_len(s)
+  s = tostring(s or "")
+  if not s:find("[\128-\255]") then return #s end
+  local i, n, count = 1, #s, 0
+  while i <= n do
+    local len, bad = utf8_seq(s, i, n)
+    i = i + (len > 0 and len or bad)
+    count = count + 1
+  end
+  return count
+end
+
+-- Text for HTML (DC-27): invalid UTF-8 becomes U+FFFD, and so do the control characters HTML doesn't allow in a
+-- document (all of C0 but tab, line feed, form feed and carriage return; and DEL)
+local function html_text(s)
+  if s:find("[%z\1-\8\11\14-\31\127]") then
+    s = s:gsub("[%z\1-\8\11\14-\31\127]", "\239\191\189")
+  end
+  return M.utf8_sanitize(s)
+end
+M.html_text = html_text
+
 function M.escape_html(s)
-  return (tostring(s or ""):gsub("[&<>\"']", HTML_ESC))
+  return (html_text(tostring(s or "")):gsub("[&<>\"']", HTML_ESC))
 end
 
 local HTML_ENTITIES = {
@@ -162,16 +248,31 @@ function M.url_decode(s)
   end))
 end
 
+-- A query string (or urlencoded body) as a table. A repeated key keeps its last value; keys ending in "[]" collect
+-- their values, in order, in a list under the name without "[]" (tags[]=a&tags[]=b -> tags = { "a", "b" }), as
+-- multipart forms do.
 function M.parse_query(qs)
   local out = {}
   if type(qs) ~= "string" or qs == "" then return out end
   if qs:sub(1, 1) == "?" then qs = qs:sub(2) end
+  local lists = {}
   for pair in qs:gmatch("[^&]+") do
     local k, v = pair:match("^([^=]*)=(.*)$")
-    if k then
-      out[M.url_decode(k)] = M.url_decode(v)
-    elseif pair ~= "" then
-      out[M.url_decode(pair)] = ""
+    if not k then k, v = pair, "" end
+    k, v = M.url_decode(k), M.url_decode(v)
+    if #k > 2 and k:sub(-2) == "[]" then
+      local name = k:sub(1, -3)
+      local list = lists[name]
+      if not list then
+        -- "a" sent before "a[]": start the list with it
+        list = { out[name] }
+        lists[name] = list
+        out[name] = list
+      end
+      list[#list + 1] = v
+    else
+      out[k] = v
+      lists[k] = nil
     end
   end
   return out

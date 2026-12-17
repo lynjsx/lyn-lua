@@ -10,7 +10,7 @@ M.BUILTINS = {
   -- core
   len = "len", tostring = "tostring", tonumber = "tonumber", type = "type_of",
   -- string helpers
-  strlen = "strlen", strtolower = "strtolower", strtoupper = "strtoupper",
+  strlen = "strlen", utf8_len = "utf8_len", strtolower = "strtolower", strtoupper = "strtoupper",
   trim = "trim", ltrim = "ltrim", rtrim = "rtrim",
   str_contains = "str_contains", str_starts_with = "str_starts_with", str_ends_with = "str_ends_with",
   str_replace = "str_replace", substr = "substr", split = "split",
@@ -37,6 +37,8 @@ M.BUILTINS = {
   z_index_current = "z_index_current", z_index_release = "z_index_release",
   -- RBAC Permissions
   is_allowed = "is_allowed", isAllowed = "is_allowed",
+  -- errors and output
+  error = "lua_error", assert = "lua_assert", print = "lua_print",
 }
 
 M.DOTTED_BUILTINS = {
@@ -45,6 +47,8 @@ M.DOTTED_BUILTINS = {
   ["string.upper"] = "string_upper",
   ["string.sub"] = "string_sub",
   ["string.find"] = "string_find",
+  ["string.match"] = "string_match",
+  ["string.gmatch"] = "string_gmatch_all",
   ["string.gsub"] = "string_gsub",
   ["string.rep"] = "string_rep",
   ["string.reverse"] = "string_reverse",
@@ -84,10 +88,41 @@ M.BROWSER_GLOBALS = {
 
 M.STRING_METHODS = {
   lower = "string_lower", upper = "string_upper", sub = "string_sub",
-  find = "string_find", gsub = "string_gsub", rep = "string_rep",
+  find = "string_find", match = "string_match", gmatch = "string_gmatch_all", gsub = "string_gsub", rep = "string_rep",
   reverse = "string_reverse", len = "string_len", format = "string_format",
   byte = "string_byte",
 }
+
+-- Functions with more than one result, as `local a, b = f(...)` reads them: the browser function that returns all
+-- of them as a list (its plain one returns the first)
+M.MULTI_RESULTS = {
+  string_find = "string_find_mv", string_match = "string_match_mv", string_gsub = "string_gsub_mv",
+  string_byte = "string_byte_mv", pcall = "pcall_mv",
+}
+
+-- Lua names browser code can't have: a compile error names them, rather than code that fails in the browser
+M.UNSUPPORTED_GLOBALS = {}
+for w in ([[io debug coroutine require load loadstring loadfile dofile setmetatable getmetatable rawget rawset rawequal
+  rawlen next select unpack collectgarbage setfenv getfenv module xpcall newproxy utf8 bit jit ffi gcinfo _G _VERSION
+  pairs ipairs]]):gmatch("%S+") do
+  M.UNSUPPORTED_GLOBALS[w] = true
+end
+-- What only the server has (docs/browser-stdlib.md, "What Stays Server-Only?")
+M.SERVER_ONLY = {}
+for w in ([[validate db Db env config dispatch job_progress Auth Session Storage Mailer Queue Schedule Admin Live
+  RpcError UploadedFile Response Permissions Model Schema Migrator Outbound]]):gmatch("%S+") do
+  M.SERVER_ONLY[w] = true
+end
+-- A Lua local with one of these names gets another JS name: JS keywords and words strict mode refuses, and the
+-- short names compiled code uses itself (s: state, p: props, e: the event; and everything starting with __)
+local JS_RESERVED = {}
+for w in ([[break case catch class const continue debugger default delete do else enum export extends false finally
+  for function if implements import in instanceof interface let new null package private protected public return
+  static super switch this throw true try typeof var void while with yield await async arguments eval undefined
+  NaN Infinity s p e]]):gmatch("%S+") do
+  JS_RESERVED[w] = true
+end
+M.JS_RESERVED = JS_RESERVED
 
 local KEYWORDS = {
   ["and"] = true, ["break"] = true, ["do"] = true, ["else"] = true,
@@ -95,7 +130,7 @@ local KEYWORDS = {
   ["function"] = true, ["if"] = true, ["in"] = true, ["local"] = true,
   ["nil"] = true, ["not"] = true, ["or"] = true, ["repeat"] = true,
   ["return"] = true, ["then"] = true, ["true"] = true, ["until"] = true,
-  ["while"] = true,
+  ["while"] = true, ["goto"] = true,
 }
 
 -- Tokenizer for Lua + JSX handler arrow syntax
@@ -196,7 +231,7 @@ function M.tokenize(src, path)
         tokens[#tokens + 1] = { type = "punct", value = "...", pos = i }
         i = i + 3
       elseif two == "=>" or two == "==" or two == "~=" or two == "!=" or two == "<=" or two == ">="
-        or two == ".." or two == "//" or two == "+=" or two == "-=" or two == "&&" or two == "||" then
+        or two == ".." or two == "//" or two == "+=" or two == "-=" or two == "&&" or two == "||" or two == "::" then
         tokens[#tokens + 1] = { type = "punct", value = two, pos = i }
         i = i + 2
       else
@@ -226,13 +261,22 @@ end
 --   on_nav = function(),
 --   on_prop_read = function(name),
 -- }
-function M.transpile_expr(expr_code, env)
+local function transpile(expr_code, env)
   local tokens = M.tokenize(expr_code, env.path)
   local pos = 1
-  local RESERVED_OUTER = { s = "_l_s", p = "_l_p", e = "_l_e" }
   local function map_local(name)
-    return RESERVED_OUTER[name] or name
+    if JS_RESERVED[name] or name:sub(1, 2) == "__" then return "_l_" .. name end
+    return name
   end
+  local function fail(msg, at)
+    CompileError.raise(msg, expr_code, at or tokens[pos] and tokens[pos].pos or #expr_code, env.path)
+  end
+  local gmatch_ok = false       -- parsing the iterator of `for ... in`
+  local loop_seq = 0
+  local loops = {}          -- enclosing loops: { id, label = the name of its `::label::` at the end of its body }
+  local gotos = {}          -- goto name -> position of the first, for errors
+  local last_multi = nil    -- { single = js, multi = js } of the last call with several results
+  local check_gotos
 
   local prop_ref = env.prop_ref or "p"
   local init_locals = {}
@@ -349,7 +393,7 @@ function M.transpile_expr(expr_code, env)
     end
     if env.derived and env.derived[name] and not inlining[name] then
       inlining[name] = true
-      local sub_js, sub_await = M.transpile_expr(env.derived[name], env)
+      local sub_js, sub_await = M.transpile_expr(env.derived[name], env, env.derived_lines and env.derived_lines[name])
       if sub_await then used_await = true end
       inlining[name] = nil
       return "(" .. sub_js .. ")"
@@ -379,6 +423,12 @@ function M.transpile_expr(expr_code, env)
     end
     if env.resolve_server_fn and env.resolve_server_fn(name) then
       return name
+    end
+    if M.UNSUPPORTED_GLOBALS[name] or name == "pcall" then
+      fail("'" .. name .. "' isn't available in browser code (see docs/browser-stdlib.md)")
+    end
+    if M.SERVER_ONLY[name] then
+      fail("'" .. name .. "' runs on the server only: put that code in a server function and call it from here")
     end
     -- Treat unknown top-level variable as prop fallback so closure captures work
     if env.on_prop_read then env.on_prop_read(name) end
@@ -414,6 +464,8 @@ function M.transpile_expr(expr_code, env)
     push_scope(params)
     local prev_await = used_await
     used_await = false
+    local outer_loops = loops
+    loops = {}
     local body_js
     if match("punct", "{") then
       local stmts = {}
@@ -434,6 +486,8 @@ function M.transpile_expr(expr_code, env)
         body_js = "{}"
       end
     end
+    check_gotos(body_js)
+    loops = outer_loops
     local fn_async = used_await
     used_await = prev_await
     pop_scope()
@@ -463,7 +517,11 @@ function M.transpile_expr(expr_code, env)
     push_scope(params)
     local prev_await = used_await
     used_await = false
+    local outer_loops = loops
+    loops = {}
     local stmts = parse_block_stmts({ ["end"] = true })
+    check_gotos(table.concat(stmts, ";"))
+    loops = outer_loops
     expect("kw", "end")
     local fn_async = used_await
     used_await = prev_await
@@ -602,9 +660,39 @@ function M.transpile_expr(expr_code, env)
       local inner = parse_expr()
       expect("punct", ")")
       return "(" .. inner .. ")", nil
+    elseif t.type == "ident" and t.value == "pcall" and not is_local("pcall") then
+      -- pcall(f, ...): true and f's result, or false and the error (a server function's: { message, status,
+      -- errors, data }). In a handler it waits for f, so a failed server call is caught too (DC-10).
+      consume()
+      local args = parse_call_args()
+      if #args == 0 then fail("pcall needs a function", t.pos) end
+      local name = env.in_handler and "pcall" or "pcall_sync"
+      if env.in_handler then used_await = true end
+      local inner = table.concat(args, ",")
+      local single = env.in_handler and ("(await __pe.php.pcall(" .. inner .. "))") or ("__pe.php.pcall_sync(" .. inner .. ")")
+      local multi = env.in_handler and ("(await __pe.php.pcall_mv(" .. inner .. "))") or ("__pe.php.pcall_sync_mv(" .. inner .. ")")
+      last_multi = { single = single, multi = multi }
+      return single, nil
     elseif t.type == "ident" then
       consume()
-      return resolve_ident(t.value), t.value
+      local js = resolve_ident(t.value)
+      -- A server function as a value (pcall(save, x), a callback): a function that calls it
+      local nxt = peek()
+      local called = (nxt.type == "punct" and (nxt.value == "(" or nxt.value == "{" or nxt.value == "." or nxt.value == ":")) or nxt.type == "string"
+      if not called and js == t.value and not is_local(t.value) and not M.BROWSER_GLOBALS[t.value]
+        and not (env.states and env.states[t.value]) and not (env.props and env.props[t.value])
+        and t.value ~= "math" and t.value ~= "string" and t.value ~= "table" and t.value ~= "os" and t.value ~= "Page" and t.value ~= "navigate"
+        and env.resolve_server_fn then
+        local fqn = env.resolve_server_fn(t.value)
+        if fqn then
+          if not env.in_handler then
+            fail("Server function '" .. t.value .. "' can be passed as a value only in an event handler", t.pos)
+          end
+          if env.on_server_call then env.on_server_call(fqn) end
+          return "((...__a)=>window.__lyn.callServer(" .. json.encode(fqn) .. ",__a))", nil
+        end
+      end
+      return js, t.value
     else
       CompileError.raise("Unexpected token '" .. tostring(t.value) .. "' in expression", expr_code, t.pos, env.path)
     end
@@ -618,9 +706,16 @@ function M.transpile_expr(expr_code, env)
       if match("punct", ".") then
         local field = expect("ident").value
         local next_dotted = dotted_name and (dotted_name .. "." .. field) or nil
+        local root = dotted_name and dotted_name:match("^[%a_][%w_]*")
+        if next_dotted == "string.gmatch" and not gmatch_ok then
+          fail("string.gmatch compiles to the browser only as `for ... in string.gmatch(s, pattern) do`")
+        end
         if next_dotted and M.DOTTED_BUILTINS[next_dotted] then
           expr = "__pe.php." .. M.DOTTED_BUILTINS[next_dotted]
           dotted_name = next_dotted
+        elseif next_dotted and (root == "string" or root == "table" or root == "math" or root == "os")
+          and dotted_name == root and not is_local(root) and next_dotted ~= "math.pi" and next_dotted ~= "math.huge" then
+          fail("'" .. next_dotted .. "' isn't available in browser code (see docs/browser-stdlib.md)")
         elseif next_dotted == "math.pi" then
           expr = "Math.PI"
           dotted_name = nil
@@ -653,9 +748,16 @@ function M.transpile_expr(expr_code, env)
         local method = expect("ident").value
         local args = parse_call_args()
         if M.STRING_METHODS[method] then
+          if method == "gmatch" and not gmatch_ok then
+            fail("s:gmatch compiles to the browser only as `for ... in s:gmatch(pattern) do`")
+          end
           local all_args = { expr }
           for _, a in ipairs(args) do all_args[#all_args + 1] = a end
-          expr = "__pe.php." .. M.STRING_METHODS[method] .. "(" .. table.concat(all_args, ",") .. ")"
+          local fname = M.STRING_METHODS[method]
+          expr = "__pe.php." .. fname .. "(" .. table.concat(all_args, ",") .. ")"
+          if M.MULTI_RESULTS[fname] then
+            last_multi = { single = expr, multi = "__pe.php." .. M.MULTI_RESULTS[fname] .. "(" .. table.concat(all_args, ",") .. ")" }
+          end
         else
           expr = expr .. "." .. method .. "(" .. table.concat(args, ",") .. ")"
         end
@@ -699,7 +801,11 @@ function M.transpile_expr(expr_code, env)
             expr = expr .. "(" .. table.concat(args, ",") .. ")"
           end
         else
+          local fname = expr:match("^__pe%.php%.([%w_]+)$")
           expr = expr .. "(" .. table.concat(args, ",") .. ")"
+          if fname and M.MULTI_RESULTS[fname] then
+            last_multi = { single = expr, multi = "__pe.php." .. M.MULTI_RESULTS[fname] .. "(" .. table.concat(args, ",") .. ")" }
+          end
         end
         dotted_name = nil
       else
@@ -828,6 +934,151 @@ function M.transpile_expr(expr_code, env)
     return left
   end
 
+  -- A goto's placeholder in the JS of a loop body, until the loop it continues is known
+  local function goto_mark(name) return "\1goto:" .. name .. "\1" end
+
+  -- Loop bodies: a body that ends with `::name::` gets a JS label, and each `goto name` in it (also from an inner
+  -- loop) becomes `break <label>`: the next iteration, as in Lua (`goto continue`, DC-12)
+  local function loop_begin()
+    loop_seq = loop_seq + 1
+    loops[#loops + 1] = { id = loop_seq, label = nil }
+    return loops[#loops]
+  end
+
+  local function loop_end(loop, body_js)
+    loops[#loops] = nil
+    if loop.label then
+      local jl = "__c" .. loop.id
+      local mark = goto_mark(loop.label)
+      body_js = jl .. ":{" .. body_js:gsub(mark:gsub("%p", "%%%0"), "break " .. jl) .. "}"
+    end
+    return body_js
+  end
+
+  -- Gotos left in the JS of a function body or the whole expression: no loop they could continue
+  check_gotos = function(js)
+    local name = js:match("\1goto:([%w_]+)\1")
+    if name then
+      fail("goto " .. name .. ": only a goto to a label at the end of an enclosing loop (`goto continue` ... "
+        .. "`::continue::` before the loop's `end`) compiles to the browser", gotos[name])
+    end
+  end
+
+  -- target = value for one assignment target: name, chain = { { kind = "dot"|"index", key = js } }
+  local function assign_js(base_name, base_js, chain, rhs)
+    if #chain == 0 then
+      if is_const_local(base_name) then fail("'" .. base_name .. "' is a local function: it can't be assigned") end
+      return base_js .. "=" .. rhs
+    end
+    -- A browser global's property (document.title = ...) or a framework name's: plain JS
+    if base_js == base_name and not is_local(base_name) then
+      local obj = base_js
+      for idx = 1, #chain do
+        local seg = chain[idx]
+        obj = obj .. (seg.kind == "dot" and ("." .. seg.key) or ("[" .. seg.key .. "]"))
+      end
+      return obj .. "=" .. rhs
+    end
+    -- A table's key: Lua's rules (nil removes it, a list given another key becomes a map), and the
+    -- table stored back where it came from when it is a variable, state or a prop
+    local keys = {}
+    for idx, seg in ipairs(chain) do
+      keys[idx] = seg.kind == "dot" and json.encode(seg.key) or seg.key
+    end
+    local put = "__pe.php.lua_put(" .. base_js .. ",[" .. table.concat(keys, ",") .. "]," .. rhs .. ")"
+    local assignable = (base_js:match("^[%a_][%w_]*$") and not is_const_local(base_name))
+      or base_js:match("^s%.[%a_][%w_]*$") or base_js:match("^" .. prop_ref .. "%.[%a_][%w_]*$")
+    if assignable then
+      return base_js .. "=" .. put
+    end
+    return put
+  end
+
+  -- An expression list's values for n targets: Lua's rules (a last call with several results fills the rest; a
+  -- missing value is nil; extra values are evaluated and dropped). Returns JS statements that set temps, and the
+  -- temps' names (one per target).
+  local temp_seq = 0
+  local function values_for(n, exprs, multis)
+    temp_seq = temp_seq + 1
+    local pre = "__m" .. temp_seq
+    local stmts, names = {}, {}
+    for i, js in ipairs(exprs) do
+      local name = pre .. "_" .. i
+      if i == #exprs and n > #exprs and multis[i] then
+        stmts[#stmts + 1] = "const " .. pre .. "=" .. multis[i]
+        for k = i, n do
+          names[k] = "(" .. pre .. "[" .. (k - i) .. "]??null)"
+        end
+      else
+        stmts[#stmts + 1] = "const " .. name .. "=" .. js
+        if i <= n then names[i] = name end
+      end
+    end
+    for k = 1, n do names[k] = names[k] or "null" end
+    return stmts, names
+  end
+
+  local function parse_expr_list()
+    local exprs, multis = {}, {}
+    repeat
+      last_multi = nil
+      local js = parse_expr()
+      exprs[#exprs + 1] = js
+      multis[#exprs] = (last_multi and last_multi.single == js) and last_multi.multi or nil
+    until not match("punct", ",")
+    return exprs, multis
+  end
+
+  -- An assignment target (name .field [key] ...) starting at the current ident, or nil (pos unchanged)
+  local function parse_target()
+    local saved = pos
+    if peek().type ~= "ident" then return nil end
+    -- look ahead (name, .field and [ ... ] only) for `=`, `,`, `+=` or `-=` before resolving anything
+    local k = pos + 1
+    while true do
+      local tk = tokens[k]
+      if tk.type == "punct" and tk.value == "." and tokens[k + 1].type == "ident" then
+        k = k + 2
+      elseif tk.type == "punct" and tk.value == "[" then
+        local depth = 0
+        repeat
+          local tj = tokens[k]
+          if tj.type == "eof" then return nil end
+          if tj.type == "punct" and (tj.value == "[" or tj.value == "(" or tj.value == "{") then depth = depth + 1 end
+          if tj.type == "punct" and (tj.value == "]" or tj.value == ")" or tj.value == "}") then depth = depth - 1 end
+          k = k + 1
+        until depth == 0
+      else
+        break
+      end
+    end
+    local la = tokens[k]
+    if not (la.type == "punct" and (la.value == "=" or la.value == "," or la.value == "+=" or la.value == "-=")) then
+      return nil
+    end
+    local base_name = consume().value
+    local base_js = resolve_ident(base_name)
+    local chain = {}
+    while true do
+      if match("punct", ".") then
+        chain[#chain + 1] = { kind = "dot", key = expect("ident").value }
+      elseif peek().type == "punct" and peek().value == "[" then
+        consume()
+        local k = parse_expr()
+        expect("punct", "]")
+        chain[#chain + 1] = { kind = "index", key = k }
+      else
+        break
+      end
+    end
+    local nxt = peek()
+    if nxt.type == "punct" and (nxt.value == "=" or nxt.value == "," or nxt.value == "+=" or nxt.value == "-=") then
+      return { name = base_name, js = base_js, chain = chain }
+    end
+    pos = saved
+    return nil
+  end
+
   -- Parse a Lua statement (for handler bodies and local functions)
   parse_stmt = function(allow_bare_expr)
     local t = peek()
@@ -842,27 +1093,57 @@ function M.transpile_expr(expr_code, env)
       local names = {}
       repeat
         names[#names + 1] = expect("ident").value
+        if peek().type == "punct" and peek().value == "<" then
+          fail("Local attributes (<const>, <close>) aren't Lua 5.1: LuaJIT and the browser don't have them")
+        end
       until not match("punct", ",")
-      local vals = {}
+      local exprs, multis = {}, {}
       if match("punct", "=") then
-        repeat
-          vals[#vals + 1] = parse_expr()
-        until not match("punct", ",")
+        exprs, multis = parse_expr_list()
       end
-      local decls = {}
+      if #names == 1 and #exprs <= 1 then
+        return "let " .. declare_local(names[1]) .. "=" .. (exprs[1] or "null")
+      end
+      local stmts, vals = values_for(#names, exprs, multis)
       for idx, name in ipairs(names) do
-        local jname = declare_local(name)
-        decls[#decls + 1] = "let " .. jname .. "=" .. (vals[idx] or "null")
+        stmts[#stmts + 1] = "let " .. declare_local(name) .. "=" .. vals[idx]
       end
-      return table.concat(decls, ";")
+      return table.concat(stmts, ";")
     elseif match("kw", "return") then
       local nxt = peek()
-      if nxt.type == "eof" or nxt.value == "end" or nxt.value == "else" or nxt.value == "elseif" or nxt.value == ";" or nxt.value == "}" then
+      if nxt.type == "eof" or nxt.value == "end" or nxt.value == "else" or nxt.value == "elseif" or nxt.value == "until"
+        or nxt.value == ";" or nxt.value == "}" then
         return "return"
       end
-      return "return " .. parse_expr()
+      local ret = parse_expr()
+      if peek().type == "punct" and peek().value == "," then
+        fail("A browser function returns one value: return a table ({ a, b }) instead of `return a, b`", t.pos)
+      end
+      return "return " .. ret
     elseif match("kw", "break") then
       return "break"
+    elseif match("kw", "goto") then
+      local name = expect("ident").value
+      gotos[name] = gotos[name] or t.pos
+      return goto_mark(name)
+    elseif match("punct", "::") then
+      local name = expect("ident").value
+      expect("punct", "::")
+      match("punct", ";")
+      local loop = loops[#loops]
+      local nxt = peek()
+      if not (loop and loop.body_depth == #locals_stack and nxt.type == "kw" and (nxt.value == "end" or nxt.value == "until")) then
+        fail("A label compiles to the browser only as the last statement of a loop's body (`::continue::` before "
+          .. "its `end`), for `goto continue`", t.pos)
+      end
+      loop.label = name
+      return ""
+    elseif match("kw", "do") then
+      push_scope()
+      local body = parse_block_stmts({ ["end"] = true })
+      pop_scope()
+      expect("kw", "end")
+      return "{" .. table.concat(body, ";") .. "}"
     elseif match("kw", "if") then
       local cond = parse_expr()
       expect("kw", "then")
@@ -889,11 +1170,35 @@ function M.transpile_expr(expr_code, env)
     elseif match("kw", "while") then
       local cond = parse_expr()
       expect("kw", "do")
+      local loop = loop_begin()
       push_scope()
+      loop.body_depth = #locals_stack
       local body = parse_block_stmts({ ["end"] = true })
       pop_scope()
       expect("kw", "end")
-      return "while(__pe.php.lua_bool(" .. cond .. ")){" .. table.concat(body, ";") .. "}"
+      return "while(__pe.php.lua_bool(" .. cond .. ")){" .. loop_end(loop, table.concat(body, ";")) .. "}"
+    elseif match("kw", "repeat") then
+      local loop = loop_begin()
+      push_scope()
+      loop.body_depth = #locals_stack
+      local body = parse_block_stmts({ ["until"] = true })
+      local body_scope = locals_stack[#locals_stack]
+      expect("kw", "until")
+      local cond_start = pos
+      local cond = parse_expr()
+      pop_scope()
+      local body_js = loop_end(loop, table.concat(body, ";"))
+      if loop.label then
+        -- the body is in a labeled block: `until` can't see its locals there
+        for k = cond_start, pos - 1 do
+          local tk = tokens[k]
+          if tk.type == "ident" and body_scope[tk.value] then
+            fail("`until` reads '" .. tk.value .. "', a local of the loop body, and the body has a `goto` label: "
+              .. "declare it before the loop", tk.pos)
+          end
+        end
+      end
+      return "for(;;){" .. body_js .. ";if(__pe.php.lua_bool(" .. cond .. "))break}"
     elseif match("kw", "for") then
       local v1 = expect("ident").value
       if match("punct", "=") then
@@ -902,89 +1207,85 @@ function M.transpile_expr(expr_code, env)
         local stop_e = parse_expr()
         local step_e = match("punct", ",") and parse_expr() or "1"
         expect("kw", "do")
+        local loop = loop_begin()
         push_scope({ v1 })
+        loop.body_depth = #locals_stack
         local jv1 = map_local(v1)
         local body = parse_block_stmts({ ["end"] = true })
         pop_scope()
         expect("kw", "end")
-        return "for(let " .. jv1 .. "=" .. start_e .. ",__st=" .. step_e .. ";__st>=0?" .. jv1 .. "<=" .. stop_e .. ":" .. jv1 .. ">=" .. stop_e .. ";" .. jv1 .. "+=__st){" .. table.concat(body, ";") .. "}"
-      else
-        local v2 = match("punct", ",") and expect("ident").value or "__val"
-        expect("kw", "in")
-        local iter_fn = expect("ident").value
+        -- start, stop and step are read once, and the loop variable is a copy, as in Lua
+        local n = loop.id
+        local i, st, en = "__i" .. n, "__st" .. n, "__en" .. n
+        return "for(let " .. i .. "=" .. start_e .. "," .. st .. "=" .. step_e .. "," .. en .. "=" .. stop_e .. ";"
+          .. st .. ">=0?" .. i .. "<=" .. en .. ":" .. i .. ">=" .. en .. ";" .. i .. "+=" .. st .. "){let " .. jv1 .. "=" .. i .. ";"
+          .. loop_end(loop, table.concat(body, ";")) .. "}"
+      end
+      local names = { v1 }
+      while match("punct", ",") do names[#names + 1] = expect("ident").value end
+      expect("kw", "in")
+      local iter_js
+      local it = peek()
+      if it.type == "ident" and (it.value == "pairs" or it.value == "ipairs") and not is_local(it.value)
+        and peek(1).type == "punct" and peek(1).value == "(" then
+        consume()
         expect("punct", "(")
         local target = parse_expr()
         expect("punct", ")")
-        expect("kw", "do")
-        push_scope({ v1, v2 })
-        local jv1, jv2 = map_local(v1), map_local(v2)
-        local body = parse_block_stmts({ ["end"] = true })
-        pop_scope()
-        expect("kw", "end")
+        if #names > 2 then fail(it.value .. "() gives two values: a key and a value", it.pos) end
         -- ipairs: t[1], t[2], ... up to the first nil; pairs: every key (a list's are 1..n), maps in their order
-        local iter = iter_fn == "ipairs" and "lua_ipairs" or "lua_pairs"
-        return "for(let [" .. jv1 .. "," .. jv2 .. "] of __pe.php." .. iter .. "(" .. target .. ")){" .. table.concat(body, ";") .. "}"
+        iter_js = "__pe.php." .. (it.value == "ipairs" and "lua_ipairs" or "lua_pairs") .. "(" .. target .. ")"
+      else
+        gmatch_ok = true
+        local e = parse_expr()
+        gmatch_ok = false
+        if not e:match("^__pe%.php%.string_gmatch_all%(") then
+          fail("`for ... in` compiles to the browser for pairs(t), ipairs(t) and string.gmatch(s, pattern)", it.pos)
+        end
+        iter_js = e
       end
+      expect("kw", "do")
+      local loop = loop_begin()
+      push_scope(names)
+      loop.body_depth = #locals_stack
+      local jnames = {}
+      for k, nm in ipairs(names) do jnames[k] = map_local(nm) end
+      if #names == 1 then jnames[2] = "__val" .. loop.id end
+      local body = parse_block_stmts({ ["end"] = true })
+      pop_scope()
+      expect("kw", "end")
+      return "for(let [" .. table.concat(jnames, ",") .. "] of " .. iter_js .. "){" .. loop_end(loop, table.concat(body, ";")) .. "}"
     end
 
-    -- Assignment or expression statement
-    -- Parse LHS target: ident (.field | [idx])*
-    local saved = pos
+    -- Assignment (a = 1; t.k, t[i] = x, y; a, b = b, a) or an expression statement
     if t.type == "ident" then
-      local base_name = consume().value
-      local base_js = resolve_ident(base_name)
-      local chain = {}
-      local is_lhs_chain = true
-      while true do
-        if match("punct", ".") then
-          local f = expect("ident").value
-          chain[#chain + 1] = { kind = "dot", key = f }
-        elseif match("punct", "[") then
-          local k = parse_expr()
-          expect("punct", "]")
-          chain[#chain + 1] = { kind = "index", key = k }
-        else
-          break
+      local first = parse_target()
+      if first then
+        local targets = { first }
+        while match("punct", ",") do
+          local nt = parse_target()
+          if not nt then fail("Expected a variable to assign to") end
+          targets[#targets + 1] = nt
         end
-      end
-
-      if match("punct", "=") then
-        local rhs = parse_expr()
-        if #chain == 0 then
-          return base_js .. "=" .. rhs
-        else
-          -- A browser global's property (document.title = ...) or a framework name's: plain JS
-          if base_js == base_name and not is_local(base_name) then
-            local obj = base_js
-            for idx = 1, #chain do
-              local seg = chain[idx]
-              obj = obj .. (seg.kind == "dot" and ("." .. seg.key) or ("[" .. seg.key .. "]"))
-            end
-            return obj .. "=" .. rhs
-          end
-          -- A table's key: Lua's rules (nil removes it, a list given another key becomes a map), and the
-          -- table stored back where it came from when it is a variable, state or a prop
-          local keys = {}
-          for idx, seg in ipairs(chain) do
-            keys[idx] = seg.kind == "dot" and json.encode(seg.key) or seg.key
-          end
-          local put = "__pe.php.lua_put(" .. base_js .. ",[" .. table.concat(keys, ",") .. "]," .. rhs .. ")"
-          local assignable = (base_js:match("^[%a_][%w_]*$") and not is_const_local(base_name))
-            or base_js:match("^s%.[%a_][%w_]*$") or base_js:match("^" .. prop_ref .. "%.[%a_][%w_]*$")
-          if assignable then
-            return base_js .. "=" .. put
-          end
-          return put
+        if #targets == 1 and #first.chain == 0 and match("punct", "+=") then
+          local rhs = parse_expr()
+          return assign_js(first.name, first.js, first.chain, "__pe.php.lua_add(" .. first.js .. "," .. rhs .. ")")
+        elseif #targets == 1 and #first.chain == 0 and match("punct", "-=") then
+          local rhs = parse_expr()
+          return assign_js(first.name, first.js, first.chain, "(" .. first.js .. ")-(" .. rhs .. ")")
         end
-      elseif match("punct", "+=") then
-        local rhs = parse_expr()
-        return base_js .. "=__pe.php.lua_add(" .. base_js .. "," .. rhs .. ")"
-      elseif match("punct", "-=") then
-        local rhs = parse_expr()
-        return base_js .. "=(" .. base_js .. ")-(" .. rhs .. ")"
+        expect("punct", "=")
+        local exprs, multis = parse_expr_list()
+        if #targets == 1 and #exprs == 1 then
+          return assign_js(first.name, first.js, first.chain, exprs[1])
+        end
+        -- several targets: every value first, then the assignments (a, b = b, a swaps)
+        local stmts, vals = values_for(#targets, exprs, multis)
+        for idx, tg in ipairs(targets) do
+          stmts[#stmts + 1] = assign_js(tg.name, tg.js, tg.chain, vals[idx])
+        end
+        return "{" .. table.concat(stmts, ";") .. "}"
       end
-      -- Not an assignment: backtrack and parse as normal expression
-      pos = saved
     end
 
     local e = parse_expr()
@@ -998,6 +1299,9 @@ function M.transpile_expr(expr_code, env)
       local t = peek()
       if t.type == "eof" then break end
       if t.type == "kw" and stop_kws[t.value] then break end
+      if t.type == "kw" and (t.value == "end" or t.value == "until" or t.value == "else" or t.value == "elseif") then
+        fail("Unexpected '" .. t.value .. "'", t.pos)
+      end
       stmts[#stmts + 1] = parse_stmt()
       match("punct", ";")
     end
@@ -1005,11 +1309,27 @@ function M.transpile_expr(expr_code, env)
   end
 
   local result_js = parse_expr()
+  check_gotos(result_js)
+  if peek().type ~= "eof" then
+    fail("Unexpected '" .. tostring(peek().value) .. "' after the expression", peek().pos)
+  end
   return result_js, used_await
 end
 
+-- Transpile a Lua expression (a handler, a derived value, markup) to JS. base_line: the line of the .lynl file
+-- expr_code starts on, so that a compile error names the line in the file (DC-12).
+function M.transpile_expr(expr_code, env, base_line)
+  local ok, js, is_async = pcall(transpile, expr_code, env)
+  if ok then return js, is_async end
+  if CompileError.is_error(js) and not js.located then
+    if base_line then js.source_line = base_line + (js.source_line or 1) - 1 end
+    js.located = true
+  end
+  error(js, 0)
+end
+
 -- Compile an event handler attribute expression into `(s, p, e) => ...`
-function M.transpile_handler(expr_code, env)
+function M.transpile_handler(expr_code, env, base_line)
   local h_env = str.merge(env, { in_handler = true })
   local trimmed = str.trim(expr_code)
 
@@ -1034,7 +1354,7 @@ function M.transpile_handler(expr_code, env)
   end
 
   -- Standard arrow or Lua function expression
-  local fn_js, used_await = M.transpile_expr(trimmed, h_env)
+  local fn_js, used_await = M.transpile_expr(trimmed, h_env, base_line)
   local is_async = fn_js:sub(1, 6) == "async " or used_await
   local async_kw = is_async and "async " or ""
   local await_kw = is_async and "await " or ""

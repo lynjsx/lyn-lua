@@ -740,6 +740,18 @@ function M.analyze_component(fn_info, jsx_nodes, src, path)
     end
 
     if depth == 0 then
+      -- state() / context() / live() / call() declarations may span lines (an options table, say): read the whole
+      -- call, and blank the lines after the first so the rest of the body keeps its line numbers
+      local decl_end = i
+      local decl_fn = trimmed:match("^local%s+[A-Za-z0-9_,%s]+=%s*([a-z_]+)%s*%(")
+      if decl_fn == "state" or decl_fn == "use_state" or decl_fn == "context" or decl_fn == "live" or decl_fn == "call" then
+        local full, end_j = collect_balanced(i, trimmed)
+        if end_j > i then
+          trimmed = str.trim(full)
+          decl_end = end_j
+          for bl_i = i + 1, end_j do analysis.blank_lines[bl_i] = true end
+        end
+      end
       -- 1. local x = state(init) / use_state(init)
       local s_name, s_fn, s_arg = trimmed:match("^local%s+([A-Za-z_][A-Za-z0-9_]*)%s*=%s*(u?s?e?_?state)%s*%((.*)%)$")
       if s_name and (s_fn == "state" or s_fn == "use_state") then
@@ -748,7 +760,7 @@ function M.analyze_component(fn_info, jsx_nodes, src, path)
         if init_expr == "" then init_expr = "nil" end
         analysis.states[#analysis.states + 1] = { name = s_name, init_expr = init_expr, line = abs_line }
         analysis.rewritten_lines[i] = "  local " .. s_name .. " = __pe:state(" .. string.format("%q", s_name) .. ", " .. init_expr .. ")"
-        i = i + 1
+        i = decl_end + 1
       else
         -- 2. local x = context("key", default)
         local c_name, c_args = trimmed:match("^local%s+([A-Za-z_][A-Za-z0-9_]*)%s*=%s*context%s*%((.*)%)$")
@@ -765,7 +777,7 @@ function M.analyze_component(fn_info, jsx_nodes, src, path)
           analysis.contexts[#analysis.contexts + 1] = { name = c_name, key = c_key, default_expr = c_def, line = abs_line }
           analysis.context_map[c_name] = c_key
           analysis.rewritten_lines[i] = "  local " .. c_name .. " = __pe:context(" .. string.format("%q", c_name) .. ", " .. string.format("%q", c_key) .. ", " .. c_def .. ")"
-          i = i + 1
+          i = decl_end + 1
         else
           -- 3. local x = live(...)
           local l_name, l_args = trimmed:match("^local%s+([A-Za-z_][A-Za-z0-9_]*)%s*=%s*live%s*%((.*)%)$")
@@ -823,7 +835,7 @@ function M.analyze_component(fn_info, jsx_nodes, src, path)
               local rpc_tail = rpc_fn and (", " .. string.format("%q", rpc_fn) .. ", {" .. (rpc_args or "") .. "}") or ""
               analysis.rewritten_lines[i] = "  local " .. l_name .. " = __pe:live(" .. string.format("%q", l_name) .. ", " .. ch_expr .. ", " .. init_expr .. rpc_tail .. ")"
             end
-            i = i + 1
+            i = decl_end + 1
           else
             -- 4. local d, st, err, ld, run, prog = call(target, opts)
             local lhs_vars, call_args = trimmed:match("^local%s+([A-Za-z0-9_,%s]+)%s*=%s*call%s*%((.*)%)$")
@@ -885,7 +897,7 @@ function M.analyze_component(fn_info, jsx_nodes, src, path)
               for s_idx = 1, #slots do lhs_decl[s_idx] = slots[s_idx] end
               analysis.rewritten_lines[i] = "  local " .. table.concat(lhs_decl, ", ")
                 .. " = __pe:call({" .. table.concat(vars_tbl, ", ") .. "}, " .. opts_expr .. ")"
-              i = i + 1
+              i = decl_end + 1
             else
               -- 5. Local handler: `local function inc(...) ... end`
               local lh_name, lh_params = trimmed:match("^local%s+function%s+([A-Za-z_][A-Za-z0-9_]*)%s*%(([^)]*)%)")
@@ -902,9 +914,7 @@ function M.analyze_component(fn_info, jsx_nodes, src, path)
                   d = nxt_d
                   j = j + 1
                 end
-                for bl_i = start_i, j - 1 do
-                  analysis.blank_lines[bl_i] = true
-                end
+                -- The function stays in the server code too: markup may call it while rendering
                 analysis.local_handlers[lh_name] = {
                   name = lh_name,
                   params = lh_params or "",

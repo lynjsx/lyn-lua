@@ -10,6 +10,31 @@ local str = require("lyn.util.str")
 
 local M = {}
 
+-- A Lua string literal on one line (%q writes a newline as a backslash and a line break, and each line of the
+-- compiled Lua is the same line of the .lynl file: errors and the dev error page point at the source)
+local function lq(s)
+  return (string.format("%q", tostring(s)):gsub("\\\n", "\\n"):gsub("\r", "\\r"))
+end
+M.lua_quote = lq
+
+-- The compiled lines, each on the line of the .lynl file it came from: the header shares line 1, and when code
+-- put in for a JSX element takes more lines than the element (a handler written over several lines), the blank
+-- lines the element left behind make up for them. Lua's own errors then name the .lynl line (DC-24, DC-29).
+local function aligned_lines(out_lines)
+  local final = {}
+  local carry = 0
+  for _, l in ipairs(out_lines) do
+    if carry > 0 and l:match("^%s*$") then
+      carry = carry - 1
+    else
+      final[#final + 1] = l
+      local _, k = l:gsub("\n", "")
+      carry = k
+    end
+  end
+  return final
+end
+
 local EVENT_ALIASES = {
   doubleclick = "dblclick",
 }
@@ -58,6 +83,34 @@ local function is_block_expr(expr_node, analysis)
   return false
 end
 
+-- `local name = __Helpers.name` for every helper browser code can call (LuaToJs.BUILTINS) that the header above
+-- doesn't declare: what a handler can use, a derived local or markup can use on the server too (DC-03)
+local LUA_GLOBALS = { type = true, tostring = true, tonumber = true }
+local DECLARED = {
+  validate = true, env = true, config = true, db = true, dispatch = true, job_progress = true, is_allowed = true,
+  isAllowed = true, z_index = true, z_index_next = true, z_index_current = true, z_index_release = true,
+  number_format = true, sprintf = true, urlencode = true, rawurlencode = true, escape_html = true, trim = true,
+  split = true, str_contains = true, str_starts_with = true, str_ends_with = true, str_replace = true,
+  table_map = true, table_filter = true, table_reduce = true, table_find = true, table_contains = true,
+  table_keys = true, table_values = true, table_sum = true, table_slice = true, table_reverse = true,
+  table_merge = true, count = true, len = true, json_encode = true, json_decode = true, navigate = true,
+}
+local helper_locals
+local Helpers = require("lyn.runtime.helpers")
+function M.browser_helper_locals()
+  if helper_locals then return helper_locals end
+  local names = {}
+  for name in pairs(LuaToJs.BUILTINS) do
+    -- error/assert/print are Lua's own: only names the server helpers define get a local
+    if not LUA_GLOBALS[name] and not DECLARED[name] and Helpers[name] ~= nil then names[#names + 1] = name end
+  end
+  table.sort(names)
+  local parts = {}
+  for _, name in ipairs(names) do parts[#parts + 1] = "local " .. name .. " = __Helpers." .. name .. ";" end
+  helper_locals = table.concat(parts, " ")
+  return helper_locals
+end
+
 -- Compile a single .lynl source string.
 -- opts: { path, module_prefix, resolve_server_fn, resolve_component }
 function M.compile(src, opts)
@@ -95,6 +148,15 @@ function M.compile(src, opts)
     if local_comp_names[name] then return local_comp_names[name] end
     if opts.resolve_component then return opts.resolve_component(name) end
     return name
+  end
+
+  -- The line of src at a byte offset (JSX expressions know theirs): what compile errors in their code name
+  local function line_at(offset)
+    if not offset then return nil end
+    return (CompileError.line_col(src, offset))
+  end
+  local function expr_line(a)
+    return line_at((a.expr and a.expr.offset) or a.offset)
   end
 
   local compiled_components = {}
@@ -152,7 +214,7 @@ function M.compile(src, opts)
         if node.is_fragment then
           local parts = {}
           for _, c in ipairs(node.children) do
-            if c.kind == "text" then parts[#parts + 1] = string.format("__Html.escape(%q)", c.value)
+            if c.kind == "text" then parts[#parts + 1] = "__Html.escape(" .. lq(c.value) .. ")"
             elseif c.kind == "element" then parts[#parts + 1] = emit_static_jsx(c)
             elseif c.kind == "expr" then
               local code = c.code:gsub("__LYN_JSX_(%d+)__", function(sid) return emit_static_jsx(jsx_nodes[tonumber(sid)]) end)
@@ -166,15 +228,15 @@ function M.compile(src, opts)
           for _, a in ipairs(node.attrs) do
             if a.name ~= "key" and a.name ~= "permission" then
               local v = a.kind == "bool" and "true"
-                or (a.kind == "string" and string.format("%q", a.value))
+                or (a.kind == "string" and lq(a.value))
                 or a.expr.code:gsub("__LYN_JSX_(%d+)__", function(sid) return emit_static_jsx(jsx_nodes[tonumber(sid)]) end)
-              p_items[#p_items + 1] = "[" .. string.format("%q", a.name) .. "] = " .. v
+              p_items[#p_items + 1] = "[" .. lq(a.name) .. "] = " .. v
             end
           end
           if #node.children > 0 then
             local c_parts = {}
             for _, c in ipairs(node.children) do
-              if c.kind == "text" then c_parts[#c_parts + 1] = string.format("%q", c.value)
+              if c.kind == "text" then c_parts[#c_parts + 1] = lq(c.value)
               elseif c.kind == "element" then c_parts[#c_parts + 1] = emit_static_jsx(c)
               elseif c.kind == "expr" then
                 c_parts[#c_parts + 1] = c.code:gsub("__LYN_JSX_(%d+)__", function(sid) return emit_static_jsx(jsx_nodes[tonumber(sid)]) end)
@@ -182,10 +244,10 @@ function M.compile(src, opts)
             end
             p_items[#p_items + 1] = "children = __Html.fragment({" .. table.concat(c_parts, ", ") .. "})"
           end
-          local call_expr = "__CompReg.render(" .. string.format("%q", resolve_component(node.tag)) .. ", {" .. table.concat(p_items, ", ") .. "})"
+          local call_expr = "__CompReg.render(" .. lq(resolve_component(node.tag)) .. ", {" .. table.concat(p_items, ", ") .. "})"
           for _, a in ipairs(node.attrs) do
             if a.name == "permission" then
-              local pk = a.kind == "string" and string.format("%q", a.value) or a.expr.code
+              local pk = a.kind == "string" and lq(a.value) or a.expr.code
               call_expr = "(__Perms.allowed(" .. pk .. ") and " .. call_expr .. " or __Html.raw(''))"
             end
           end
@@ -195,24 +257,24 @@ function M.compile(src, opts)
         local perm_expr = nil
         for _, a in ipairs(node.attrs) do
           if a.name == "permission" then
-            perm_expr = a.kind == "string" and string.format("%q", a.value) or a.expr.code
+            perm_expr = a.kind == "string" and lq(a.value) or a.expr.code
           elseif a.name ~= "key" and not is_event_attr(a.name) then
             local v = a.kind == "bool" and "true"
-              or (a.kind == "string" and string.format("%q", a.value))
+              or (a.kind == "string" and lq(a.value))
               or a.expr.code:gsub("__LYN_JSX_(%d+)__", function(sid) return emit_static_jsx(jsx_nodes[tonumber(sid)]) end)
-            attr_parts[#attr_parts + 1] = "[" .. string.format("%q", a.name) .. "] = " .. v
+            attr_parts[#attr_parts + 1] = "[" .. lq(a.name) .. "] = " .. v
           end
         end
         local c_parts = {}
         for _, c in ipairs(node.children) do
-          if c.kind == "text" then c_parts[#c_parts + 1] = string.format("__Html.escape(%q)", c.value)
+          if c.kind == "text" then c_parts[#c_parts + 1] = "__Html.escape(" .. lq(c.value) .. ")"
           elseif c.kind == "element" then c_parts[#c_parts + 1] = emit_static_jsx(c)
           elseif c.kind == "expr" then
             local code = c.code:gsub("__LYN_JSX_(%d+)__", function(sid) return emit_static_jsx(jsx_nodes[tonumber(sid)]) end)
             c_parts[#c_parts + 1] = "__Html.child(" .. code .. ")"
           end
         end
-        local el = "__Html.element(" .. string.format("%q", node.tag) .. ", {" .. table.concat(attr_parts, ", ") .. "}, {" .. table.concat(c_parts, ", ") .. "})"
+        local el = "__Html.element(" .. lq(node.tag) .. ", {" .. table.concat(attr_parts, ", ") .. "}, {" .. table.concat(c_parts, ", ") .. "})"
         if perm_expr then
           el = "(__Perms.allowed(" .. perm_expr .. ") and " .. el .. " or __Html.raw(''))"
         end
@@ -243,8 +305,8 @@ function M.compile(src, opts)
           if resolved then
             server_functions[resolved] = true
             -- Rewrite the RPC name in live() call to resolved FQN (literal replace, no pattern magic)
-            local needle = string.format("%q", lv.rpc_fn)
-            local repl = string.format("%q", resolved)
+            local needle = lq(lv.rpc_fn)
+            local repl = lq(resolved)
             for idx_line, rep in pairs(analysis.rewritten_lines) do
               local s_pos, e_pos = rep:find(needle, 1, true)
               if s_pos then
@@ -275,6 +337,7 @@ function M.compile(src, opts)
           states = analysis.state_map,
           props = analysis.props,
           derived = analysis.derived,
+          derived_lines = analysis.derived_lines,
           calls = analysis.call_run_map,
           local_handlers = analysis.local_handlers,
           jsx_nodes = jsx_nodes,
@@ -292,7 +355,7 @@ function M.compile(src, opts)
       -- Compile local handlers into JS expressions first (so references to them inline cleanly)
       for _, lh in pairs(analysis.local_handlers) do
         local h_env = make_js_env(true)
-        local js_fn, is_async = LuaToJs.transpile_expr(lh.lua_fn, h_env)
+        local js_fn, is_async = LuaToJs.transpile_expr(lh.lua_fn, h_env, fn.start_line + (lh.start_line or 0))
         lh.js_expr = js_fn
         lh.is_async = is_async or (js_fn:sub(1, 6) == "async ")
       end
@@ -305,7 +368,7 @@ function M.compile(src, opts)
             if c.kind == "text" then cjs[#cjs + 1] = json.encode(c.value)
             elseif c.kind == "element" then cjs[#cjs + 1] = emit_jsx_js(c, env)
             elseif c.kind == "expr" then
-              local ejs = LuaToJs.transpile_expr(c.code, env)
+              local ejs = LuaToJs.transpile_expr(c.code, env, line_at(c.offset))
               cjs[#cjs + 1] = "__pe.php.lua_text(" .. ejs .. ")"
             end
           end
@@ -328,15 +391,15 @@ function M.compile(src, opts)
             local props_js = {}
             for _, a in ipairs(node.attrs) do
               if a.name == "permission" then
-                perm_js = a.kind == "string" and json.encode(a.value) or LuaToJs.transpile_expr(a.expr.code, env)
+                perm_js = a.kind == "string" and json.encode(a.value) or LuaToJs.transpile_expr(a.expr.code, env, expr_line(a))
               elseif a.name == "key" then
-                key_js = a.kind == "string" and json.encode(a.value) or (a.kind == "expr" and LuaToJs.transpile_expr(a.expr.code, env) or "true")
+                key_js = a.kind == "string" and json.encode(a.value) or (a.kind == "expr" and LuaToJs.transpile_expr(a.expr.code, env, expr_line(a)) or "true")
               elseif a.kind == "bool" then
                 props_js[#props_js + 1] = json.encode(a.name) .. ":true"
               elseif a.kind == "string" then
                 props_js[#props_js + 1] = json.encode(a.name) .. ":" .. json.encode(a.value)
               elseif a.kind == "expr" then
-                local v_js = LuaToJs.transpile_expr(a.expr.code, env)
+                local v_js = LuaToJs.transpile_expr(a.expr.code, env, expr_line(a))
                 props_js[#props_js + 1] = json.encode(a.name) .. ":" .. v_js
               end
             end
@@ -345,7 +408,7 @@ function M.compile(src, opts)
               for _, c in ipairs(node.children) do
                 if c.kind == "text" then cjs[#cjs + 1] = json.encode(c.value)
                 elseif c.kind == "element" then cjs[#cjs + 1] = emit_jsx_js(c, env)
-                elseif c.kind == "expr" then cjs[#cjs + 1] = "__pe.php.lua_text(" .. LuaToJs.transpile_expr(c.code, env) .. ")" end
+                elseif c.kind == "expr" then cjs[#cjs + 1] = "__pe.php.lua_text(" .. LuaToJs.transpile_expr(c.code, env, line_at(c.offset)) .. ")" end
               end
               props_js[#props_js + 1] = '"children":__pe.frag(' .. table.concat(cjs, ",") .. ")"
             end
@@ -390,18 +453,18 @@ function M.compile(src, opts)
         local props_js = {}
         for _, a in ipairs(node.attrs) do
           if a.name == "permission" then
-            perm_js = a.kind == "string" and json.encode(a.value) or LuaToJs.transpile_expr(a.expr.code, env)
+            perm_js = a.kind == "string" and json.encode(a.value) or LuaToJs.transpile_expr(a.expr.code, env, expr_line(a))
           elseif a.kind == "bool" then
             props_js[#props_js + 1] = json.encode(a.name) .. ":true"
           elseif a.kind == "string" then
             props_js[#props_js + 1] = json.encode(a.name) .. ":" .. json.encode(a.value)
           elseif a.kind == "expr" then
             if is_event_attr(a.name) then
-              local h_js = LuaToJs.transpile_handler(a.expr.code, env)
+              local h_js = LuaToJs.transpile_handler(a.expr.code, env, expr_line(a))
               -- blocks.js invokes event props as fn(ctx.state, ctx.props, event), matching transpile_handler's (s,p,e) signature
               props_js[#props_js + 1] = json.encode(a.name) .. ":" .. h_js
             else
-              local v_js = LuaToJs.transpile_expr(a.expr.code, env)
+              local v_js = LuaToJs.transpile_expr(a.expr.code, env, expr_line(a))
               -- an element's attribute as the server writes it (a component's prop stays the value)
               if node.tag:match("^[a-z]") then v_js = lua_attr_js(a.name, v_js) end
               props_js[#props_js + 1] = json.encode(a.name) .. ":" .. v_js
@@ -413,7 +476,7 @@ function M.compile(src, opts)
           if c.kind == "text" then cjs[#cjs + 1] = json.encode(c.value)
           elseif c.kind == "element" then cjs[#cjs + 1] = emit_jsx_js(c, env)
           elseif c.kind == "expr" then
-            local ejs = LuaToJs.transpile_expr(c.code, env)
+            local ejs = LuaToJs.transpile_expr(c.code, env, line_at(c.offset))
             cjs[#cjs + 1] = "__pe.php.lua_text(" .. ejs .. ")"
           end
         end
@@ -437,7 +500,7 @@ function M.compile(src, opts)
           local parts = {}
           for _, c in ipairs(node.children) do
             if c.kind == "text" then
-              parts[#parts + 1] = string.format("%q", c.value)
+              parts[#parts + 1] = lq(c.value)
             elseif c.kind == "element" then
               parts[#parts + 1] = emit_jsx_lua(c, inside_block)
             elseif c.kind == "expr" then
@@ -445,13 +508,13 @@ function M.compile(src, opts)
               local is_blk = is_block_expr(c, analysis)
               if dep and is_blk then
                 local slot = next_block_id; next_block_id = next_block_id + 1
-                local js_e = LuaToJs.transpile_expr(c.code, make_js_env(false))
+                local js_e = LuaToJs.transpile_expr(c.code, make_js_env(false), line_at(c.offset))
                 comp_blocks[#comp_blocks + 1] = { id = slot, js = "(s,p)=>{" .. "return " .. js_e .. ";}" }
                 local lua_c = c.code:gsub("__LYN_JSX_(%d+)__", function(sid) return emit_jsx_lua(jsx_nodes[tonumber(sid)], true) end)
                 parts[#parts + 1] = "__pe:block(" .. slot .. ", " .. lua_c .. ")"
               elseif dep then
                 local slot = next_text_id; next_text_id = next_text_id + 1
-                local js_e = LuaToJs.transpile_expr(c.code, make_js_env(false))
+                local js_e = LuaToJs.transpile_expr(c.code, make_js_env(false), line_at(c.offset))
                 js_texts[#js_texts + 1] = { id = slot, js = "(s,p)=>{" .. "return __pe.php.lua_text(" .. js_e .. ");}" }
                 local lua_c = c.code:gsub("__LYN_JSX_(%d+)__", function(sid) return emit_jsx_lua(jsx_nodes[tonumber(sid)], true) end)
                 parts[#parts + 1] = "__pe:text(" .. slot .. ", " .. lua_c .. ")"
@@ -469,25 +532,25 @@ function M.compile(src, opts)
           local perm_expr = nil
           for _, a in ipairs(node.attrs) do
             if a.name == "permission" then
-              perm_expr = a.kind == "string" and string.format("%q", a.value) or a.expr.code
+              perm_expr = a.kind == "string" and lq(a.value) or a.expr.code
             elseif a.name ~= "key" then
               if a.kind == "expr" and is_event_attr(a.name) and analysis.interactive and not inside_block then
                 local hid = next_handler_id; next_handler_id = next_handler_id + 1
-                local h_js = LuaToJs.transpile_handler(a.expr.code, make_js_env(true))
+                local h_js = LuaToJs.transpile_handler(a.expr.code, make_js_env(true), expr_line(a))
                 comp_handlers[#comp_handlers + 1] = { id = hid, js = h_js }
-                p_items[#p_items + 1] = "[" .. string.format("%q", a.name) .. "] = __pe:handler(" .. hid .. ")"
+                p_items[#p_items + 1] = "[" .. lq(a.name) .. "] = __pe:handler(" .. hid .. ")"
               else
                 local v = a.kind == "bool" and "true"
-                  or (a.kind == "string" and string.format("%q", a.value))
+                  or (a.kind == "string" and lq(a.value))
                   or a.expr.code:gsub("__LYN_JSX_(%d+)__", function(sid) return emit_jsx_lua(jsx_nodes[tonumber(sid)], inside_block) end)
-                p_items[#p_items + 1] = "[" .. string.format("%q", a.name) .. "] = " .. v
+                p_items[#p_items + 1] = "[" .. lq(a.name) .. "] = " .. v
               end
             end
           end
           if #node.children > 0 then
             local c_parts = {}
             for _, c in ipairs(node.children) do
-              if c.kind == "text" then c_parts[#c_parts + 1] = string.format("%q", c.value)
+              if c.kind == "text" then c_parts[#c_parts + 1] = lq(c.value)
               elseif c.kind == "element" then c_parts[#c_parts + 1] = emit_jsx_lua(c, inside_block)
               elseif c.kind == "expr" then
                 c_parts[#c_parts + 1] = c.code:gsub("__LYN_JSX_(%d+)__", function(sid) return emit_jsx_lua(jsx_nodes[tonumber(sid)], inside_block) end)
@@ -495,7 +558,7 @@ function M.compile(src, opts)
             end
             p_items[#p_items + 1] = "children = __Html.fragment({" .. table.concat(c_parts, ", ") .. "})"
           end
-          local call_expr = "__CompReg.render(" .. string.format("%q", resolve_component(node.tag)) .. ", {" .. table.concat(p_items, ", ") .. "})"
+          local call_expr = "__CompReg.render(" .. lq(resolve_component(node.tag)) .. ", {" .. table.concat(p_items, ", ") .. "})"
           if perm_expr then
             call_expr = "(__Perms.allowed(" .. perm_expr .. ") and " .. call_expr .. " or __Html.raw(''))"
           end
@@ -512,7 +575,7 @@ function M.compile(src, opts)
 
         for _, a in ipairs(node.attrs) do
           if a.name == "permission" then
-            perm_expr = a.kind == "string" and string.format("%q", a.value) or a.expr.code
+            perm_expr = a.kind == "string" and lq(a.value) or a.expr.code
           elseif a.name == "key" then
             -- Stripped on SSR
           elseif is_event_attr(a.name) then
@@ -529,7 +592,7 @@ function M.compile(src, opts)
                     forwarded_handlers[#forwarded_handlers + 1] = { ev = ev, expr = trim_c }
                   else
                     needs_el_id = true
-                    local h_js = LuaToJs.transpile_handler(a.expr.code, make_js_env(true))
+                    local h_js = LuaToJs.transpile_handler(a.expr.code, make_js_env(true), expr_line(a))
                     local sline, scol = CompileError.line_col(src, a.offset)
                     mappings[#mappings + 1] = { gen_line = 1, gen_col = 1, src_line = sline, src_col = scol }
                     el_events[#el_events + 1] = { ev = ev, js = h_js }
@@ -542,16 +605,16 @@ function M.compile(src, opts)
             if a.kind == "bool" then
               v = "true"
             elseif a.kind == "string" then
-              v = string.format("%q", a.value)
+              v = lq(a.value)
             elseif a.kind == "expr" then
               if not inside_block and expr_depends_on_reactive(a.expr.code, analysis) then
                 needs_el_id = true
-                local js_e = LuaToJs.transpile_expr(a.expr.code, make_js_env(false))
+                local js_e = LuaToJs.transpile_expr(a.expr.code, make_js_env(false), expr_line(a))
                 el_reactive_attrs[#el_reactive_attrs + 1] = { name = a.name, js = "(s,p)=>{" .. "return " .. lua_attr_js(a.name, js_e) .. ";}" }
               end
               v = a.expr.code:gsub("__LYN_JSX_(%d+)__", function(sid) return emit_jsx_lua(jsx_nodes[tonumber(sid)], true) end)
             end
-            attr_parts[#attr_parts + 1] = "[" .. string.format("%q", a.name) .. "] = " .. v
+            attr_parts[#attr_parts + 1] = "[" .. lq(a.name) .. "] = " .. v
           end
         end
 
@@ -569,7 +632,7 @@ function M.compile(src, opts)
         if #forwarded_handlers > 0 then
           local fh_exprs = {}
           for _, fh in ipairs(forwarded_handlers) do
-            fh_exprs[#fh_exprs + 1] = string.format("__Html.handler_attr(%s, %q)", fh.expr, fh.ev)
+            fh_exprs[#fh_exprs + 1] = "__Html.handler_attr(" .. fh.expr .. ", " .. lq(fh.ev) .. ")"
           end
           attr_parts[#attr_parts + 1] = '["data-pe-h"] = __Html.join_handlers({' .. table.concat(fh_exprs, ", ") .. "})"
         end
@@ -577,7 +640,7 @@ function M.compile(src, opts)
         local c_parts = {}
         for _, c in ipairs(node.children) do
           if c.kind == "text" then
-            c_parts[#c_parts + 1] = string.format("%q", c.value)
+            c_parts[#c_parts + 1] = lq(c.value)
           elseif c.kind == "element" then
             c_parts[#c_parts + 1] = emit_jsx_lua(c, inside_block)
           elseif c.kind == "expr" then
@@ -585,13 +648,13 @@ function M.compile(src, opts)
             local is_blk = is_block_expr(c, analysis)
             if dep and is_blk then
               local slot = next_block_id; next_block_id = next_block_id + 1
-              local js_e = LuaToJs.transpile_expr(c.code, make_js_env(false))
+              local js_e = LuaToJs.transpile_expr(c.code, make_js_env(false), line_at(c.offset))
               comp_blocks[#comp_blocks + 1] = { id = slot, js = "(s,p)=>{" .. "return " .. js_e .. ";}" }
               local lua_c = c.code:gsub("__LYN_JSX_(%d+)__", function(sid) return emit_jsx_lua(jsx_nodes[tonumber(sid)], true) end)
               c_parts[#c_parts + 1] = "__pe:block(" .. slot .. ", " .. lua_c .. ")"
             elseif dep then
               local slot = next_text_id; next_text_id = next_text_id + 1
-              local js_e = LuaToJs.transpile_expr(c.code, make_js_env(false))
+              local js_e = LuaToJs.transpile_expr(c.code, make_js_env(false), line_at(c.offset))
               js_texts[#js_texts + 1] = { id = slot, js = "(s,p)=>{" .. "return __pe.php.lua_text(" .. js_e .. ");}" }
               local lua_c = c.code:gsub("__LYN_JSX_(%d+)__", function(sid) return emit_jsx_lua(jsx_nodes[tonumber(sid)], true) end)
               c_parts[#c_parts + 1] = "__pe:text(" .. slot .. ", " .. lua_c .. ")"
@@ -602,7 +665,7 @@ function M.compile(src, opts)
           end
         end
 
-        local el = "__Html.element(" .. string.format("%q", node.tag) .. ", {" .. table.concat(attr_parts, ", ") .. "}, {" .. table.concat(c_parts, ", ") .. "})"
+        local el = "__Html.element(" .. lq(node.tag) .. ", {" .. table.concat(attr_parts, ", ") .. "}, {" .. table.concat(c_parts, ", ") .. "})"
         if perm_expr then
           el = "(__Perms.allowed(" .. perm_expr .. ") and " .. el .. " or __Html.raw(''))"
         end
@@ -614,9 +677,15 @@ function M.compile(src, opts)
       local body_end_idx = fn.end_line - 1
 
       -- Prepend __pe initialization if interactive
-      local prologue = analysis.interactive and ("  local __pe = __CompCtx.new(" .. string.format("%q", fn.fqn) .. ")") or ""
+      -- (on the line of `function Name(...)`, after a `;` so a comment there can't swallow it: lines stay aligned)
+      local prologue = analysis.interactive and ("local __pe = __CompCtx.new(" .. lq(fn.fqn) .. ")") or ""
       if prologue ~= "" then
-        out_lines[fn.start_line] = out_lines[fn.start_line] .. "\n" .. prologue
+        local sig, rest = out_lines[fn.start_line]:match("^(%s*function%s+[%w_]+%s*%b())(.*)$")
+        if sig then
+          out_lines[fn.start_line] = sig .. " " .. prologue .. "; " .. rest
+        else
+          out_lines[fn.start_line] = out_lines[fn.start_line] .. "\n" .. prologue
+        end
       end
 
       -- Rewrite individual body lines
@@ -637,13 +706,41 @@ function M.compile(src, opts)
         end
       end
 
+      -- Markup on the line of `function Name(...)` or of its `end` (a component written on one line, DC-11): it
+      -- renders on the server; a handler or state there can't be found, so that is an error, never a silent nothing
+      for _, li in ipairs({ fn.start_line, fn.end_line }) do
+        if out_lines[li]:find("__LYN_JSX_", 1, true) then
+          local function has_events(node)
+            if not node or node.kind ~= "element" then return false end
+            for _, a in ipairs(node.attrs or {}) do
+              if is_event_attr(a.name) and a.kind == "expr" then return true end
+              for _, sub in pairs(a.kind == "expr" and a.expr.jsx or {}) do if has_events(sub) then return true end end
+            end
+            for _, c in ipairs(node.children or {}) do
+              if c.kind == "element" and has_events(c) then return true end
+              for _, sub in pairs(c.kind == "expr" and c.jsx or {}) do if has_events(sub) then return true end end
+            end
+            return false
+          end
+          for sid in out_lines[li]:gmatch("__LYN_JSX_(%d+)__") do
+            if analysis.interactive or has_events(jsx_nodes[tonumber(sid)]) then
+              CompileError.raise("Component " .. fn.name .. " has markup on the same line as `function " .. fn.name
+                .. "(...)` or its `end`: put the body on lines of its own", src, fn.start_offset, path)
+            end
+          end
+          out_lines[li] = out_lines[li]:gsub("__LYN_JSX_(%d+)__", function(sid)
+            return emit_jsx_lua(jsx_nodes[tonumber(sid)], false)
+          end)
+        end
+      end
+
       -- Wrap `return ...` in interactive component with `__pe:wrap(...)` + captured props!
       if analysis.interactive then
         local cap_items = {}
         local cap_keys = str.keys(captured_props)
         table.sort(cap_keys)
         for _, k in ipairs(cap_keys) do
-          cap_items[#cap_items + 1] = "[" .. string.format("%q", k) .. "] = " .. k
+          cap_items[#cap_items + 1] = "[" .. lq(k) .. "] = " .. k
         end
         local set_props_stmt = #cap_items > 0 and ("__pe:set_props({" .. table.concat(cap_items, ", ") .. "}); ") or ""
 
@@ -719,28 +816,43 @@ function M.compile(src, opts)
           local call_specs = {}
           local env_c = make_js_env(true)
           for _, c in ipairs(analysis.calls) do
-            local target_js = LuaToJs.transpile_expr(c.target_expr, env_c)
-            local opts_js = LuaToJs.transpile_expr(c.opts_expr, env_c)
+            local opts_js = LuaToJs.transpile_expr(c.opts_expr, env_c, c.line)
+            -- Format expected by runtime/call.js: { vars = { data, status, error, loading, progress }, url | fn,
+            -- method, headers, body, credentials, lazy }
+            local slot_keys = { "data", "status", "error", "loading", false, "progress" }
             local vars_js = {}
             for s_idx = 1, 6 do
-              vars_js[s_idx] = c.slots[s_idx] and json.encode(c.slots[s_idx]) or "null"
+              if slot_keys[s_idx] and c.slots[s_idx] then
+                vars_js[#vars_js + 1] = slot_keys[s_idx] .. ":" .. json.encode(c.slots[s_idx])
+              end
             end
-            -- Format expected by runtime/call.js: { vars, url/fn, method, headers, body, credentials, lazy }
-            local is_cb = c.target_expr:match("^%s*function%s*%(") or c.target_expr:find("=>", 1, true) ~= nil
+            local target = str.trim(c.target_expr)
+            local server_fqn = target:match("^[A-Za-z_][A-Za-z0-9_%.]*$") and resolve_server_fn(target)
+            local is_cb = server_fqn or target:match("^function%s*%(") or target:find("=>", 1, true) ~= nil
             local spec_parts = {
-              "vars:[" .. table.concat(vars_js, ",") .. "]",
+              "vars:{" .. table.concat(vars_js, ",") .. "}",
             }
-            if is_cb then
-              spec_parts[#spec_parts + 1] = "fn:(s,p)=>(" .. target_js .. ")"
+            if server_fqn then
+              -- A server function: run(...) calls it with run's arguments (an RPC, like calling it in a handler)
+              if env_c.on_server_call then env_c.on_server_call(server_fqn) end
+              spec_parts[#spec_parts + 1] = "fn:(s,p,...__a)=>window.__lyn.callServer(" .. json.encode(server_fqn) .. ",__a)"
+            elseif is_cb then
+              local target_js = LuaToJs.transpile_expr(c.target_expr, env_c, c.line)
+              spec_parts[#spec_parts + 1] = "fn:(s,p,...__a)=>(" .. target_js .. ")(...__a)"
             else
+              local target_js = LuaToJs.transpile_expr(c.target_expr, env_c, c.line)
               spec_parts[#spec_parts + 1] = "url:(s,p)=>(" .. target_js .. ")"
             end
-            spec_parts[#spec_parts + 1] = "opts:(s,p)=>(" .. opts_js .. ")"
-            spec_parts[#spec_parts + 1] = "method:(s,p)=>((" .. opts_js .. ").method||'GET')"
-            spec_parts[#spec_parts + 1] = "headers:(s,p)=>((" .. opts_js .. ").headers||null)"
-            spec_parts[#spec_parts + 1] = "body:(s,p)=>((" .. opts_js .. ").body!==undefined?(" .. opts_js .. ").body:undefined)"
-            spec_parts[#spec_parts + 1] = "credentials:(s,p)=>((" .. opts_js .. ").credentials||null)"
-            spec_parts[#spec_parts + 1] = "lazy:(" .. (is_cb and "true" or ("((" .. opts_js .. ").lazy!==undefined?Boolean((" .. opts_js .. ").lazy):(((" .. opts_js .. ").method||'GET').toUpperCase()!=='GET'&&(((" .. opts_js .. ").method||'GET').toUpperCase()!=='HEAD')))")) .. ")"
+            local o = "(" .. opts_js .. ")"
+            spec_parts[#spec_parts + 1] = "method:(s,p)=>(" .. o .. ".method||'GET')"
+            spec_parts[#spec_parts + 1] = "headers:(s,p)=>(" .. o .. ".headers||null)"
+            spec_parts[#spec_parts + 1] = "body:(s,p)=>(" .. o .. ".body??undefined)"
+            -- fetch() takes "omit", "same-origin" or "include": the browser's default when the option is left out
+            spec_parts[#spec_parts + 1] = "credentials:(s,p)=>(" .. o .. ".credentials||'same-origin')"
+            -- lazy: as given; else a function target waits for run(), and so does a URL with a method other than GET/HEAD
+            local default_lazy = is_cb and "true"
+              or ("!['GET','HEAD'].includes(String(" .. o .. ".method||'GET').toUpperCase())")
+            spec_parts[#spec_parts + 1] = "lazy:(s,p)=>(" .. o .. ".lazy!=null?" .. o .. ".lazy!==false:" .. default_lazy .. ")"
             call_specs[#call_specs + 1] = "{" .. table.concat(spec_parts, ",") .. "}"
           end
           fields[#fields + 1] = "calls:[" .. table.concat(call_specs, ",") .. "]"
@@ -749,7 +861,7 @@ function M.compile(src, opts)
           local pe_list = {}
           local env_p = make_js_env(false)
           for _, pe in ipairs(analysis.page_effects) do
-            local p_js = LuaToJs.transpile_expr(pe.expr, env_p)
+            local p_js = LuaToJs.transpile_expr(pe.expr, env_p, pe.line)
             pe_list[#pe_list + 1] = "{kind:" .. json.encode(pe.kind) .. ",fn:(s,p)=>{" .. "return " .. p_js .. ";}}"
           end
           fields[#fields + 1] = "page:[" .. table.concat(pe_list, ",") .. "]"
@@ -780,7 +892,6 @@ function M.compile(src, opts)
 
   -- Assemble full executable Lua module
   local header = table.concat({
-    "-- Compiled by Lyn Lua from " .. path,
     "local __Html = require('lyn.runtime.html')",
     "local __CompCtx = require('lyn.runtime.component_context')",
     "local __CompReg = require('lyn.runtime.component_registry')",
@@ -839,10 +950,10 @@ function M.compile(src, opts)
     "local UploadedFile = require('lyn.http.uploaded_file')",
     "local Response = require('lyn.http.response')",
     "local navigate = __Helpers.navigate",
-    "",
-  }, "\n")
+    "local math = __Helpers.math",
+  }, "; ") .. "; " .. M.browser_helper_locals() .. " "
 
-  local footer = { "", "-- Lyn registrations", "local __exports = {}" }
+  local footer = { "", "-- Lyn registrations (compiled by Lyn Lua from " .. path .. ")", "local __exports = {}" }
   for _, c in ipairs(compiled_components) do
     local param_names = {}
     for _, p in ipairs(c.params) do param_names[#param_names + 1] = string.format("%q", p.name) end
@@ -879,7 +990,7 @@ function M.compile(src, opts)
 
   return {
     path = path,
-    lua_code = header .. table.concat(out_lines, "\n") .. "\n" .. table.concat(footer, "\n") .. "\n",
+    lua_code = header .. table.concat(aligned_lines(out_lines), "\n") .. "\n" .. table.concat(footer, "\n") .. "\n",
     js_code = table.concat(js_blocks, "\n"),
     debug_js = table.concat(debug_js_blocks, "\n"),
     components = compiled_components,
