@@ -20,7 +20,7 @@ M.MAX_PARTS = 1000 -- multipart parts per request (H-06)
 -- A client file name made safe to show or reuse (H-29): no path, no control characters, no leading dots.
 function M.sanitize_name(raw, fallback)
   local name = tostring(raw or ""):gsub(".*[/\\]", ""):gsub("[%z\1-\31\127]", ""):gsub("^[%.%s]+", "")
-  name = name:gsub("%s+$", "")
+  name = str.rtrim(name)
   if #name > 200 then name = name:sub(1, 200) end
   if name == "" then name = fallback or "upload.bin" end
   return name
@@ -49,7 +49,7 @@ function M.fake(name, data, mime_type)
 end
 
 function M.is_upload(v)
-  return type(v) == "table" and v.is_uploaded_file == true
+  return type(v) == "table" and getmetatable(v) == M -- not a field: JSON could carry it
 end
 
 function M:contents()
