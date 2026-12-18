@@ -51,12 +51,20 @@ function ServerActionDemo()
     local res = greet_server(who)
     reply = res.message
   end
+  if reply ~= "" then
+    return (
+      <div class="card">
+        <h3>Transparent Server RPC</h3>
+        <p class="reply">{reply}</p>
+        <button type="button" onClick={function() reply = "" end}>Ask again</button>
+      </div>
+    )
+  end
   return (
     <div class="card">
       <h3>Transparent Server RPC</h3>
       <input value={who} onInput={function(e) who = e.target.value end} />
       <button type="button" onClick={send}>Call Server</button>
-      {reply ~= "" and <p class="reply">{reply}</p> or ""}
     </div>
   )
 end

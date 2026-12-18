@@ -93,6 +93,7 @@ function BoardPage()
           )
         end)}
       </div>
+      <SizeCheck />
     </main>
   )
 end

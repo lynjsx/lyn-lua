@@ -112,6 +112,7 @@ function AnalyticsPage()
     <section class="sg-page">
       <h1>Coverage Analytics</h1>
       <p>Total Shifts: <strong>{summary.total_shifts}</strong> · Total Hours: <strong>{summary.total_hours}h</strong></p>
+      <ShiftCheck />
     </section>
   )
 end

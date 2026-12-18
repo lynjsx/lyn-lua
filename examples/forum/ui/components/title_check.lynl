@@ -1,0 +1,26 @@
+function check_title_length(words)
+  return words >= 12 and "Too long for a title" or "A good length for a title"
+end
+
+-- Asks the server with check_title_length() and shows the answer: the if follows the state in the browser.
+function TitleCheck()
+  local words = state(3)
+  local answer = state("")
+
+  if answer ~= "" then
+    return (
+      <div class="card" style="display:block;margin-top:16px;padding:16px">
+          <strong>{answer}</strong>
+          {" "}<button type="button" class="btn btn-sm" onClick={function() answer = "" end}>Change</button>
+      </div>
+    )
+  end
+  return (
+    <div class="card" style="display:block;margin-top:16px;padding:16px">
+        <strong>Title length:</strong> {words} words
+        {" "}<button type="button" class="btn btn-sm" disabled={words <= 3} onClick={function() words = words - 1 end}>Less</button>
+        {" "}<button type="button" class="btn btn-sm" onClick={function() words = words + 1 end}>More</button>
+        {" "}<button type="button" class="btn btn-sm btn-primary" onClick={function() answer = check_title_length(words) end}>Check the rules</button>
+    </div>
+  )
+end
