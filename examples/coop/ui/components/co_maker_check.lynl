@@ -1,0 +1,26 @@
+function check_co_maker(amount)
+  return amount >= 5000 and "This loan needs a co-maker" or "No co-maker needed"
+end
+
+-- Asks the server with check_co_maker() and shows the answer: the if follows the state in the browser.
+function CoMakerCheck()
+  local amount = state(1000)
+  local answer = state("")
+
+  if answer ~= "" then
+    return (
+      <div class="card" style="display:block;margin-top:16px;padding:16px">
+          <strong>{answer}</strong>
+          {" "}<button type="button" class="btn btn-sm" onClick={function() answer = "" end}>Change</button>
+      </div>
+    )
+  end
+  return (
+    <div class="card" style="display:block;margin-top:16px;padding:16px">
+        <strong>Co-maker check:</strong> {amount} to borrow
+        {" "}<button type="button" class="btn btn-sm" disabled={amount <= 1000} onClick={function() amount = amount - 1000 end}>Less</button>
+        {" "}<button type="button" class="btn btn-sm" onClick={function() amount = amount + 1000 end}>More</button>
+        {" "}<button type="button" class="btn btn-sm btn-primary" onClick={function() answer = check_co_maker(amount) end}>Ask the co-op</button>
+    </div>
+  )
+end

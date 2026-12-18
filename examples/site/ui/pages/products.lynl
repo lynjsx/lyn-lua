@@ -35,6 +35,7 @@ function ProductsPage()
           )
         end)}
       </div>
+      <DeliveryQuote />
     </section>
   )
 end

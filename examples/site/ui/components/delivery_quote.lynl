@@ -1,0 +1,26 @@
+function quote_delivery(items)
+  return items >= 5 and "Free delivery in 2 days" or "Delivery in 2 days for $4"
+end
+
+-- Asks the server with quote_delivery() and shows the answer: the if follows the state in the browser.
+function DeliveryQuote()
+  local items = state(1)
+  local answer = state("")
+
+  if answer ~= "" then
+    return (
+      <div class="card" style="display:block;margin-top:16px;padding:16px">
+          <strong>{answer}</strong>
+          {" "}<button type="button" class="btn btn-sm" onClick={function() answer = "" end}>Change</button>
+      </div>
+    )
+  end
+  return (
+    <div class="card" style="display:block;margin-top:16px;padding:16px">
+        <strong>Delivery:</strong> {items} items
+        {" "}<button type="button" class="btn btn-sm" disabled={items <= 1} onClick={function() items = items - 1 end}>Less</button>
+        {" "}<button type="button" class="btn btn-sm" onClick={function() items = items + 1 end}>More</button>
+        {" "}<button type="button" class="btn btn-sm btn-primary" onClick={function() answer = quote_delivery(items) end}>Ask the shop</button>
+    </div>
+  )
+end

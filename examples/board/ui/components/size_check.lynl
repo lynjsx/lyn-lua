@@ -1,0 +1,26 @@
+function check_task_size(points)
+  return points >= 8 and "Split this task" or "Fits in one sprint"
+end
+
+-- Asks the server with check_task_size() and shows the answer: the if follows the state in the browser.
+function SizeCheck()
+  local points = state(1)
+  local answer = state("")
+
+  if answer ~= "" then
+    return (
+      <div class="card" style="display:block;margin-top:16px;padding:16px">
+          <strong>{answer}</strong>
+          {" "}<button type="button" class="btn btn-sm" onClick={function() answer = "" end}>Change</button>
+      </div>
+    )
+  end
+  return (
+    <div class="card" style="display:block;margin-top:16px;padding:16px">
+        <strong>Task size:</strong> {points} points
+        {" "}<button type="button" class="btn btn-sm" disabled={points <= 1} onClick={function() points = points - 1 end}>Less</button>
+        {" "}<button type="button" class="btn btn-sm" onClick={function() points = points + 1 end}>More</button>
+        {" "}<button type="button" class="btn btn-sm btn-primary" onClick={function() answer = check_task_size(points) end}>Check the size</button>
+    </div>
+  )
+end

@@ -134,6 +134,7 @@ function RafflesPage()
           return <li key={r.id}><strong>{r.title}</strong> — Prize: {r.prize} (PHP {number_format(r.ticket_price, 2)}/ticket)</li>
         end)}
       </ul>
+      <CoMakerCheck />
     </section>
   )
 end

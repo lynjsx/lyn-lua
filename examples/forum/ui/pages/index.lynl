@@ -103,6 +103,7 @@ function ThreadDetailPage(id)
         <textarea value={replyText} placeholder="Write a reply..." onInput={function(e) replyText = e.target.value end}></textarea>
         <button type="button" onClick={sendReply}>Reply</button>
       </div>
+      <TitleCheck />
     </main>
   )
 end
