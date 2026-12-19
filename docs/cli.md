@@ -43,6 +43,7 @@ Boolean flags (`--no-hot`, `--force`, `--virtual`, `--auth`, `--minimal`, `--api
 | `lynlua queue:failed` | Queue | Print JSON list of dead-letter failed jobs |
 | `lynlua queue:retry <id>` / `--all` | Queue | Re-enqueue one failed job or all failed jobs |
 | `lynlua schedule:list` | Schedule | List registered cron tasks and expressions |
+| `lynlua test [file...] [--filter=text]` | Testing | Run the app's `tests/test_*.lua` on an empty database in memory ([Testing](testing.md#testing-your-app-lynlua-test)) |
 | `lynlua schedule:run` | Schedule | Run the tasks due in the current minute |
 | `lynlua schedule:work [--once]` | Schedule | Stay running and run every task when it is due |
 | `lynlua split:plan [dir]` | Microservices | Inspect `-- @service` groupings for `--split` deployment |

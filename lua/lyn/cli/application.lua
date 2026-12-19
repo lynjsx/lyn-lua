@@ -155,6 +155,7 @@ function M:run(argv)
     self.out("  build [dir]                          Compile all .lynl files and write cache")
     self.out("  serve [dir] [--host=127.0.0.1] [--port=8000] [--no-hot] [--split [--replicas=1]] [--service=name]")
     self.out("  check [dir]                          Static diagnostics across all .lynl files")
+    self.out("  test [file...] [--filter=text]       Run the app's tests/test_*.lua")
     self.out("  list [dir]                           List pages, endpoints, and RPC functions")
     self.out("  cache [dir] / clear [dir]            Pre-warm or clear .lyn/cache")
     self.out("  make <Name> | make:model | make:crud | make:migration")
@@ -197,6 +198,24 @@ function M:run(argv)
   if cmd == "service:keygen" then
     self.out(ServiceAuth.keygen())
     return 0
+  end
+
+  if cmd == "test" then
+    -- Before .env is read: a test never runs as production
+    for _, name in ipairs({ "APP_ENV", "LYN_ENV" }) do fs.setenv(name, "testing") end
+    local Runner = require("lyn.testing.runner")
+    local root = self:_load_project(flags.dir).root
+    local files, why = Runner.resolve(root, pos, self.cwd)
+    if not files then self.err(why); return 1 end
+    if #files == 0 then
+      self.err("No tests: write one in tests/test_*.lua (see docs/testing.md)")
+      return 1
+    end
+    local _, failed = Runner.run({
+      root = root, files = files, filter = type(flags.filter) == "string" and flags.filter or nil,
+      out = self.out, err = self.err, make_project = function() return self:_load_project(flags.dir) end,
+    })
+    return failed == 0 and 0 or 1
   end
 
   if cmd == "lsp" then

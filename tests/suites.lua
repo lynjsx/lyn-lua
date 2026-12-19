@@ -22,4 +22,5 @@ return {
   "test_middleware",
   "test_smtp_tls",
   "test_split",
+  "test_app_testing",
 }

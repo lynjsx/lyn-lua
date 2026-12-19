@@ -324,6 +324,15 @@ end
 ]])
   end
 
+  -- `lynlua test` runs it
+  fs.write_atomic(fs.join(dir, "tests", "test_app.lua"), preset == "api" and [[test("the API answers", function(t)
+  t:get("/api/health"):assert_ok():assert_json({ ok = true })
+end)
+]] or [[test("the home page opens", function(t)
+  t:get("/"):assert_ok():assert_see("Welcome")
+end)
+]])
+
   if preset == "saas" then
     fs.mkdir_p(fs.join(dir, "database", "migrations"))
     fs.write_atomic(fs.join(dir, "database", "migrations", "001_init.lua"), [[local Schema = require("lyn.db.schema")

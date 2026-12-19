@@ -36,6 +36,11 @@ function M.register(dsn_or_name, opts)
   notify_change(name)
 end
 
+-- For tests (`lynlua test`): every SQLite file becomes an empty database in memory, so no test touches the app's data.
+-- Stays on over reset().
+local in_memory_only = false
+function M.memory_only(on) in_memory_only = on ~= false end
+
 function M.connect(dsn_or_conn, opts)
   opts = opts or {}
   local name = opts.name or "default"
@@ -56,6 +61,10 @@ function M.connect(dsn_or_conn, opts)
   local sqlite_path = dsn:match("^sqlite:(.+)$")
   if not sqlite_path then
     sqlite_path = dsn
+  end
+  if in_memory_only then
+    sqlite_path = ":memory:"
+    dsn = "sqlite::memory:"
   end
   if sqlite_path ~= ":memory:" then
     local dir = fs.dirname(sqlite_path)

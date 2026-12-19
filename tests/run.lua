@@ -7,6 +7,8 @@ local root = tests_dir:match("^(.*)/tests$") or (tests_dir == "tests" and ".") o
 package.path = root .. "/lua/?.lua;" .. root .. "/lua/?/init.lua;" .. tests_dir .. "/?.lua;" .. package.path
 
 local T = require("harness")
+local port_base = tonumber(os.getenv("LYN_TEST_PORT_BASE") or "")
+if port_base then require("lyn.testing.browser_session").port = port_base + 49 end
 local only = arg[1]
 local ran = 0
 for _, name in ipairs(require("suites")) do

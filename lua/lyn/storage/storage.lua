@@ -36,6 +36,13 @@ function M.fake(name)
   return d
 end
 
+function M.disk_names()
+  local names = require("lyn.util.str").keys(disks)
+  names[#names + 1] = disks[default_disk] == nil and default_disk or nil
+  table.sort(names)
+  return names
+end
+
 function M.disk(name)
   name = name or default_disk
   if not disks[name] then
