@@ -69,9 +69,14 @@ end]])
     while not cond() and fs.hrtime_ms() < till do fs.sleep_ms(20) end
     return cond()
   end
+  local function alive()
+    -- 0 or true, by how this LuaJIT was built (Ubuntu's has the Lua 5.2 extensions)
+    local code = os.execute("kill -0 " .. pid .. " 2>/dev/null")
+    return code == 0 or code == true
+  end
   T.ok(wait_for(function() return fs.is_file(dir .. "/started") end, 8000), "started: " .. tostring(fs.read_file(dir .. "/out.txt")))
   os.execute("kill -TERM " .. pid)
-  T.ok(wait_for(function() return os.execute("kill -0 " .. pid .. " 2>/dev/null") ~= 0 end, 8000), "stopped")
+  T.ok(wait_for(function() return not alive() end, 8000), "stopped")
   T.ok(fs.is_file(dir .. "/finished"), "the running task finished first")
   T.contains(fs.read_file(dir .. "/out.txt"), "Running 1 scheduled task(s)")
   fs.rm_rf(dir)
