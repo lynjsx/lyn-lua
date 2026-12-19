@@ -96,6 +96,54 @@ function M:_report_schedule(results)
   return failed == 0
 end
 
+-- The node of one service: no hot reloading, Studio or admin console.
+function M:_serve_node(app, host, port)
+  local Split = require("lyn.service.split")
+  if not ServiceAuth.secret() then
+    self.err("LYN_SERVICE_SECRET is not set, so this node would refuse every call: give it the gateway's (lynlua service:keygen makes one)")
+    return 1
+  end
+  local orphaned = Split.orphan_check()
+  if not orphaned then self.out(string.format("Service '%s' listening on http://%s:%d", Mesh.self_name(), host, port)) end
+  io.stdout:flush()
+  app:serve({ host = host, port = port, quiet = true, on_tick = orphaned })
+  return 0
+end
+
+-- The gateway, with the node(s) of every @service next to it.
+function M:_serve_split(project, app, host, port, flags)
+  local Split = require("lyn.service.split")
+  local DevServer = require("lyn.http.dev_server")
+  project:refresh()
+  local luajit = arg and arg[-1] or "luajit"
+  local framework = fs.realpath((debug.getinfo(1, "S").source:gsub("^@", ""):gsub("/lua/lyn/cli/application%.lua$", "")))
+  self.out("Lyn Lua services:")
+  local split = Split.new({
+    replicas = flags.replicas, first_port = tonumber(flags["service-port"]), taken = port,
+    out = self.out, err = self.err,
+    command = function(service, node_port)
+      return { luajit, fs.join(framework, "bin", "lynlua"), "serve", "--dir=" .. project.root,
+        "--service=" .. service, "--port=" .. node_port, "--no-hot" }
+    end,
+  })
+  if not split then
+    self.out("  none: no function has -- @service('name'), so everything runs in this process")
+    app:serve({ host = host, port = port })
+    return 0
+  end
+  local server = DevServer.new(app, { host = host, port = port, on_tick = function() split:tick() end })
+  server:bind() -- before the nodes start: a port in use shows first
+  local ok, err = pcall(function()
+    split:start()
+    self.out(string.format("  %-12s http://%s:%d", "gateway", host, server.bound_port))
+    io.stdout:flush()
+    server:start()
+  end)
+  split:stop()
+  if not ok then error(err, 0) end
+  return 0
+end
+
 function M:run(argv)
   local cmd, pos, flags = parse_args(argv or {})
 
@@ -105,7 +153,7 @@ function M:run(argv)
     self.out("  new <dir> [--minimal|--api|--saas]   Scaffold a new Lyn Lua app")
     self.out("  compile <file.lynl>                Compile a single .lynl file and inspect output")
     self.out("  build [dir]                          Compile all .lynl files and write cache")
-    self.out("  serve [dir] [--host=127.0.0.1] [--port=8000] [--no-hot] [--split] [--service=name]")
+    self.out("  serve [dir] [--host=127.0.0.1] [--port=8000] [--no-hot] [--split [--replicas=1]] [--service=name]")
     self.out("  check [dir]                          Static diagnostics across all .lynl files")
     self.out("  list [dir]                           List pages, endpoints, and RPC functions")
     self.out("  cache [dir] / clear [dir]            Pre-warm or clear .lyn/cache")
@@ -351,10 +399,16 @@ function M:run(argv)
 
   if cmd == "serve" then
     local app = App.new(project)
+    if flags.service == true or flags.service == "" then self.err("--service needs a name: --service=billing"); return 1 end
     if flags.service then Mesh.identify(flags.service) end
-    if not flags["no-hot"] then app:hot() end
     local host = flags.host or "127.0.0.1"
     local port = tonumber(flags.port) or 8000
+    if Mesh.is_isolated_service() then
+      if flags.split then self.err("--split starts the services itself: leave out --service and LYN_SERVICE_NAME"); return 1 end
+      return self:_serve_node(app, host, port)
+    end
+    if not flags["no-hot"] then app:hot() end
+    if flags.split then return self:_serve_split(project, app, host, port, flags) end
     self.out(string.format("Lyn Lua dev server listening on http://%s:%d (Studio: /_lyn/studio, Admin: /_lyn/admin)", host, port))
     app:serve({ host = host, port = port })
     return 0

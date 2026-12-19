@@ -73,6 +73,7 @@ function M.new(project, opts)
   })
   local RateLimiter = require("lyn.auth.rate_limiter")
   RateLimiter.use_default_directory(fs.join(project:cache_path(), "ratelimit"))
+  require("lyn.service.mesh").boot_from_env() -- LYN_SERVICE_NAME and LYN_SERVICE_MAP; bootstrap.lua can add to it
   project:boot()
   -- bootstrap.lua may have set LYN_ENV/APP_ENV itself (Env.load of another file, Env.set): check the key again.
   Signing.require_app_key()
@@ -349,6 +350,16 @@ function M:_handle(req_or_method, uri, headers, body)
   require("lyn.runtime.z_index").begin_request()
 
   local path = req.path
+
+  -- 0. The node of one service answers its own server functions (and whether it is up), nothing else: no pages,
+  -- endpoints, files, live updates, Studio or admin console. ServerRegistry.handle asks for the service token.
+  local Mesh = require("lyn.service.mesh")
+  if Mesh.is_isolated_service() and path ~= self.rpc_path then
+    local up = path == "/_lyn/health" and (req.method == "GET" or req.method == "HEAD")
+    return self:apply_security_headers(
+      Response.json(up and { ok = true } or { ok = false, error = "Not Found" }, up and 200 or 404,
+        { ["Cache-Control"] = "no-store" }), req), req
+  end
 
   -- 1. Studio (bypass app middlewares; uses raw_peer for localhost check)
   if self._studio and self._studio:handles(path) then

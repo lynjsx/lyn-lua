@@ -205,6 +205,7 @@ function M.new(app, opts)
     host = opts.host or "127.0.0.1",
     port = tonumber(opts.port) or 8080,
     quiet = opts.quiet == true,
+    on_tick = opts.on_tick, -- called between requests (at least every 50 ms); true ends start()
     hmr_interval_ms = tonumber(opts.hmr_interval_ms) or 120,
     listen_fd = nil,
     bound_port = nil,
@@ -412,6 +413,11 @@ local function open_stream(app, req, channels)
 end
 
 function M:dispatch_request(cfd, req)
+  -- The node of one service has no streams (App:handle refuses them)
+  if require("lyn.service.mesh").is_isolated_service() then
+    return self:write(cfd, self.app:handle(req):to_http_bytes(req.method == "HEAD"), true)
+  end
+
   -- Push-first SSE upgrade for GET /_lyn/hmr (Accept: text/event-stream)
   local hmr = self.app:hmr()
   if hmr and req.method == "GET" and req.path == "/_lyn/hmr" and req:is_sse() then
@@ -722,6 +728,7 @@ function M:start(max_steps)
   local steps = 0
   while self.running do
     self:step(50)
+    if self.on_tick and self.on_tick() then break end
     steps = steps + 1
     if max_steps and steps >= max_steps then break end
   end

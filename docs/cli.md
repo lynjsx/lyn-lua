@@ -74,7 +74,8 @@ Starts the native LuaJIT FFI non-blocking HTTP/1.1 + SSE server (`lyn.http.dev_s
 
 - Default mode enables `app:hot()`, which activates SSE HMR (`/_lyn/hmr`), Lyn Studio (`/_lyn/studio`), and Admin Console (`/_lyn/admin`).
 - `--no-hot`: disables hot reload, Studio, and dev error overlay (useful when testing production behavior).
-- `--service=<name>`: calls `Mesh.identify(name)` so this instance runs as an isolated microservice node.
+- `--split`: also starts a process for every `-- @service('name')`, `--replicas=N` of each (1 to 8), on free ports or from `--service-port=8101` on ([Microservices](microservices.md)).
+- `--service=<name>`: this process answers only the server functions of that service; needs `LYN_SERVICE_SECRET`.
 
 ```bash
 ./bin/lynlua serve examples/kanban --host=127.0.0.1 --port=8000

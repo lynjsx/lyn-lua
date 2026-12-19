@@ -21,4 +21,5 @@ return {
   "test_schedule_work",
   "test_middleware",
   "test_smtp_tls",
+  "test_split",
 }
