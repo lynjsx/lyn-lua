@@ -113,7 +113,7 @@ Also install OpenSSL's `libcrypto` on the server if it isn't there (it almost al
 | --- | --- | --- |
 | **An unregistered `-- @middleware('name')` is a `500`** (it was skipped, so the route ran unprotected). | v0.1.0 | Register it with `Attributes.register_middleware` in `bootstrap.lua`. |
 | **Guarded components can't be used in reactive markup** (`{open and <Salaries /> or nil}`): their content would be part of the page's JavaScript. | v0.3.0 | Render them outside that expression, or load the data from a guarded server function. |
-| **`@auth`, `@middleware` and `@rate_limit` on a layout or the 404 page are compile errors**, and so are guards on a function nobody outside can call. | v0.3.0 | Put them on the pages. ([Where the guard annotations work](auth-and-middleware.md#where-the-guard-annotations-work)) |
+| **`@auth` and `@rate_limit` on a layout, and guards on the 404 page, are compile errors** (`@middleware` on a layout works again after v0.5.1: it runs for the pages in the folder), and so are guards on a function nobody outside can call. | v0.3.0 | Put them on the pages. ([Where the guard annotations work](auth-and-middleware.md#where-the-guard-annotations-work)) |
 | **`Permissions.grant` and `resolve_using` called while handling a request last only for that request** (they gave the permission to every later visitor). | v0.3.0 | Call them in `bootstrap.lua`. ([Admin & RBAC](admin.md#programmatic-rbac-api-bootstraplua-seeding)) |
 | **Annotation arguments are plain values** (strings, numbers, booleans), finite numbers only. | v0.3.0 | Replace expressions with literal values. |
 

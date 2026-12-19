@@ -37,7 +37,7 @@ local app = Lyn.App.new(project, {
   -- trusted_proxies = { "10.0.0.0/8" },     -- only if a load balancer sits in front of nginx
 })
 
--- Optional global middleware
+-- Middleware only this server needs (the app's own belongs in bootstrap.lua: project:use)
 app:use(Cors.new({ allowed_origins = { "https://app.example.com" }, credentials = true }))
 
 -- Enable production Admin Console (requires ability, guard, authenticate, or LYN_ADMIN_PASSWORD)

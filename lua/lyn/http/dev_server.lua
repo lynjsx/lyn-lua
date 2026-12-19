@@ -5,6 +5,7 @@ local ffi = require("ffi")
 local bit = require("bit")
 local Request = require("lyn.http.request")
 local Response = require("lyn.http.response")
+local Pipeline = require("lyn.http.pipeline")
 local Security = require("lyn.http.security")
 local ServerRegistry = require("lyn.runtime.server_registry")
 local fs = require("lyn.util.fs")
@@ -392,6 +393,24 @@ local function may_stream(req, channels)
   return true
 end
 
+-- may_stream behind the app's middlewares, as for every other request. Returns true, or false and the response.
+local function open_stream(app, req, channels)
+  local allowed = false
+  may_stream(req, {}) -- the middlewares see the session of this request
+  local res = Pipeline.run(req, app.middlewares or {}, function(r)
+    local user = require("lyn.auth.auth").user()
+    for _, ch in ipairs(channels) do
+      if not require("lyn.live.live").can_subscribe(ch, user) then
+        return Response.json({ ok = false, error = "Forbidden channel: " .. ch }, 403)
+      end
+    end
+    allowed = true
+    return Response.new(200, {}, "")
+  end)
+  if allowed and res.status == 200 then return true end
+  return false, res
+end
+
 function M:dispatch_request(cfd, req)
   -- Push-first SSE upgrade for GET /_lyn/hmr (Accept: text/event-stream)
   local hmr = self.app:hmr()
@@ -435,9 +454,9 @@ function M:dispatch_request(cfd, req)
       self:write(cfd, Response.json({ ok = false, error = "Specify between 1 and 32 channels" }, 400):to_http_bytes(false), true)
       return
     end
-    local allowed, denied = may_stream(req, channels)
+    local allowed, refusal = open_stream(self.app, req, channels)
     if not allowed then
-      self:write(cfd, Response.json({ ok = false, error = "Forbidden channel: " .. denied }, 403):to_http_bytes(false), true)
+      self:write(cfd, refusal:to_http_bytes(false), true)
       return
     end
     if self:streams_full(req.ip) then
@@ -672,6 +691,10 @@ function M:step(timeout_ms)
       if now - (cl.checked_ms or cl.last_ping_ms) >= 15000 then
         cl.checked_ms = now
         local ok, allowed = pcall(may_stream, cl.req, cl.names)
+        -- A user that a middleware signed in (a bearer token) is known only behind the middlewares
+        if ok and not allowed and #(self.app.middlewares or {}) > 0 then
+          ok, allowed = pcall(open_stream, self.app, cl.req, cl.names)
+        end
         if not ok or not allowed then
           self:close_client(fd)
         elseif self:write(fd, ": ping\n\n") then

@@ -292,9 +292,40 @@ local function page_url_for(rel_under_pages, params)
   return url
 end
 
+-- Middleware for every request of this app (pages, endpoints, server functions, live updates, files in public/),
+-- from bootstrap.lua: functions (req, next_fn) or tables with :handle(req, next_fn). The first one is the outermost.
+function M:use(...)
+  self.middlewares = self.middlewares or {}
+  for i = 1, select("#", ...) do
+    local mw = select(i, ...)
+    if type(mw) ~= "function" and not (type(mw) == "table" and type(mw.handle) == "function") then
+      error("project:use: argument " .. i .. " is a " .. type(mw) .. ", not a middleware: give a function(req, next_fn)"
+        .. " or a table with :handle(req, next_fn)", 2)
+    end
+    self.middlewares[#self.middlewares + 1] = mw
+  end
+  return self
+end
+
 function M:rebuild_routes()
   local rt = RouteTable.new()
   local layouts_by_dir = {}
+  local middlewares_of = {} -- component fqn -> its @middleware names
+  for _, abs in ipairs(self._files) do
+    for _, c in ipairs(self._compiled[abs] and self._compiled[abs].components or {}) do
+      middlewares_of[c.fqn] = c.meta and c.meta.middlewares
+    end
+  end
+  -- The @middleware names of a stack of layouts, outermost first, each once
+  local function layout_middlewares(stack)
+    local names = {}
+    for _, fqn in ipairs(stack) do
+      for _, name in ipairs(middlewares_of[fqn] or {}) do
+        if not str.contains_value(names, name) then names[#names + 1] = name end
+      end
+    end
+    return names
+  end
 
   -- Pass 1: find Layout.lynl / layout.lynl and NotFound.lynl / not_found.lynl
   if self.pages_dir and fs.is_dir(self.pages_dir) then
@@ -439,19 +470,26 @@ function M:rebuild_routes()
   rt:finalize()
   self._routes = rt
 
-  -- @rate_limit, @middleware and @csrf apply to a request. On a component that no route leads to (a part of a page, a
-  -- layout, the 404 page) they would do nothing. Neither would @auth on a layout or the 404 page: the pages in a
+  for _, p in ipairs(rt.pages) do p.layout_middlewares = layout_middlewares(p.layouts or {}) end
+  if rt.not_found then
+    -- Set here: a layout.lynl comes after NotFound.lynl in the file order
+    rt.not_found.layouts = layouts_by_dir[""] and { layouts_by_dir[""] } or {}
+    rt.not_found.layout_middlewares = layout_middlewares(rt.not_found.layouts)
+  end
+
+  -- @rate_limit, @middleware and @csrf apply to a request. On a component that no route leads to (a part of a page,
+  -- the 404 page) they would do nothing; a layout's @middleware runs for the pages in it. Neither would @auth on a layout or the 404 page: the pages in a
   -- layout are routes of their own.
-  local routed, wrapper = {}, {}
+  local routed, wrapper, is_layout = {}, {}, {}
   for _, p in ipairs(rt.pages) do routed[p.component] = true end
-  for _, fqn in pairs(layouts_by_dir) do wrapper[fqn] = true end
+  for _, fqn in pairs(layouts_by_dir) do wrapper[fqn], is_layout[fqn] = true, true end
   if rt.not_found then wrapper[rt.not_found.component] = true end
   self._wrappers = str.keys(wrapper)
   for _, abs in ipairs(self._files) do
     local comp = self._compiled[abs]
     for _, c in ipairs(comp and comp.components or {}) do
       local m = c.meta or {}
-      local tag = (m.rate_limit and "@rate_limit") or (#(m.middlewares or {}) > 0 and "@middleware") or (m.csrf ~= nil and "@csrf")
+      local tag = (m.rate_limit and "@rate_limit") or (#(m.middlewares or {}) > 0 and not is_layout[c.fqn] and "@middleware") or (m.csrf ~= nil and "@csrf")
         or (m.auth and wrapper[c.fqn] and "@auth")
       if tag and not routed[c.fqn] then
         self._problems[#self._problems + 1] = CompileError.new(tag .. " has no effect on " .. c.name

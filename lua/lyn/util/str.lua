@@ -512,4 +512,11 @@ function M.map(list, fn)
   return out
 end
 
+function M.contains_value(list, value)
+  for _, v in ipairs(list or {}) do
+    if v == value then return true end
+  end
+  return false
+end
+
 return M

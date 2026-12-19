@@ -303,7 +303,7 @@ function M:_api_routes()
   local rt = self.project:routes()
   local pages = json.array({})
   for _, p in ipairs(rt.pages) do
-    pages[#pages + 1] = { path = p.path, component = p.component, attributes = json.array(Attributes.describe(p.meta)) }
+    pages[#pages + 1] = { path = p.path, component = p.component, attributes = json.array(Attributes.describe_page(p)) }
   end
   local endpoints = json.array({})
   for _, e in ipairs(rt.endpoints) do
@@ -342,7 +342,7 @@ function M:_api_middlewares()
   local rt = self.project:routes()
   local routes = json.array({})
   for _, p in ipairs(rt.pages) do
-    local mws = Attributes.describe(p.meta)
+    local mws = Attributes.describe_page(p)
     routes[#routes + 1] = {
       kind = "page",
       method = "GET",

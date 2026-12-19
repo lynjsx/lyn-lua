@@ -19,4 +19,5 @@ return {
   "test_cache",
   "test_tokens",
   "test_schedule_work",
+  "test_middleware",
 }

@@ -76,13 +76,15 @@ function M.new(project, opts)
   project:boot()
   -- bootstrap.lua may have set LYN_ENV/APP_ENV itself (Env.load of another file, Env.set): check the key again.
   Signing.require_app_key()
+  local middlewares = {}
+  for i, mw in ipairs(project.middlewares or {}) do middlewares[i] = mw end
   return setmetatable({
     project = project,
     rpc_path = opts.rpc_path or "/_lyn/rpc",
     runtime_path = opts.runtime_path or "/_lyn/lyn.js",
     live_path = opts.live_path or "/_lyn/live",
     lang = opts.lang or "en",
-    middlewares = {},
+    middlewares = middlewares, -- those of project:use() in bootstrap.lua, then those of app:use()
     security_headers = true,
     hsts = opts.hsts,
     _hmr = nil,

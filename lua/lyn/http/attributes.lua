@@ -38,6 +38,14 @@ function M.describe(meta)
   return out
 end
 
+-- A page's guards, with the middlewares its layouts bring
+function M.describe_page(route)
+  local out = {}
+  for _, name in ipairs(route.layout_middlewares or {}) do out[#out + 1] = "@middleware(" .. name .. ") on the layout" end
+  for _, text in ipairs(M.describe(route.meta)) do out[#out + 1] = text end
+  return out
+end
+
 function M.has_middleware(name)
   return named_middlewares[name] ~= nil
 end
@@ -73,6 +81,11 @@ local function resolve_middlewares(meta)
     list[#list + 1] = mw
   end
   return list
+end
+
+-- Runs the named middlewares around fn (those of a page's layouts).
+function M.run_named(names, req, fn)
+  return Pipeline.run(req, resolve_middlewares({ middlewares = names }), fn)
 end
 
 -- Enforce attributes for an RPC / Admin invoke call (raises RpcError on 401/403/429).
@@ -127,8 +140,8 @@ end
 
 -- Enforce attributes for HTTP Page or JSON Endpoint. `route` is the matched route's pattern: the rate limit counts
 -- per client and route, so "/login", "/login/" and "/login//" (all the same route) share one budget, as do the
--- values of a {param}.
-function M.wrap_http(meta, is_page, req, fn, route)
+-- values of a {param}. `already_run`: middleware names that run around this one (a layout's), not run again.
+function M.wrap_http(meta, is_page, req, fn, route, already_run)
   meta = meta or {}
   local RateLimiter = require("lyn.auth.rate_limiter")
   local Auth = require("lyn.auth.auth")
@@ -175,8 +188,11 @@ function M.wrap_http(meta, is_page, req, fn, route)
     end
   end
 
-  local mws = resolve_middlewares(meta)
-  return Pipeline.run(req, mws, fn)
+  local names = {}
+  for _, name in ipairs(meta.middlewares or {}) do
+    if not str.contains_value(already_run, name) then names[#names + 1] = name end
+  end
+  return Pipeline.run(req, resolve_middlewares({ middlewares = names }), fn)
 end
 
 return M
