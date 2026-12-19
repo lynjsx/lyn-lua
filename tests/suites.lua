@@ -20,4 +20,5 @@ return {
   "test_tokens",
   "test_schedule_work",
   "test_middleware",
+  "test_smtp_tls",
 }

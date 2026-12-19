@@ -275,9 +275,8 @@ say, or makes the server and the browser agree.
   (`apt install libssl3`, `dnf install openssl-libs`, `brew install openssl@3`) or set `LYN_LIBCRYPTO` to the library's
   path. On macOS the system `/usr/lib/libcrypto.dylib` is never loaded (it aborts the process), so Homebrew or MacPorts
   OpenSSL is needed.
-- **`SMTP: refusing to send AUTH credentials over an unencrypted connection to ...`**: your `stream_factory` returns a
-  plain TCP stream and the server didn't offer STARTTLS (or the stream has no `starttls()`). Use port 465 with a TLS
-  stream (`tls = true`), a stream with a verifying `starttls()`, an HTTP provider (Resend, Postmark, Mailgun), or a
+- **`SMTP: refusing to send AUTH credentials over an unencrypted connection to ...`**: use `encryption = "tls"` or
+  `"ssl"` in `Mailer.use_smtp` (Lyn then connects through `curl`), an HTTP provider (Resend, Postmark, Mailgun), or a
   local relay on `127.0.0.1`. `allow_insecure_auth = true` is only for a relay on a network you trust.
 - **`Outbound request to private/loopback address is blocked: ...`**: the host resolves to an internal address. For
   your own internal service, pass `allow_private = true` on that call; never for URLs a user typed.
