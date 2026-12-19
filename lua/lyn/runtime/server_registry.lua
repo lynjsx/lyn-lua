@@ -87,8 +87,11 @@ function M.register(fqn, fn, info)
   M.expose_rpc(fqn)
 end
 
+local BUILT_IN = {} -- name -> symbol of Lyn's own RPCs
+
 function M.get_symbol(fqn)
   if symbols[fqn] then return symbols[fqn] end
+  if BUILT_IN[fqn] and exposed_rpcs[fqn] then return BUILT_IN[fqn] end
   local suffix = "." .. fqn
   for k, v in pairs(symbols) do
     if k == fqn or k:sub(-#suffix) == suffix then
@@ -97,6 +100,23 @@ function M.get_symbol(fqn)
   end
   return nil
 end
+
+-- live("job:" .. id, job_progress(id)) re-reads the job through this RPC. The compiler exposes it only in an app that
+-- writes that; who may call it is who may subscribe to the job's channel (its owner, or Queue.job_guard).
+BUILT_IN.job_progress = {
+  fqn = "job_progress",
+  fn = function(job_id)
+    local Auth = require("lyn.auth.auth")
+    if not require("lyn.live.live").can_subscribe("job:" .. string.format("%.0f", job_id or 0), Auth.user()) then
+      RpcError.raise("Forbidden", 403)
+    end
+    return require("lyn.queue.queue").progress(job_id)
+  end,
+  params = { { name = "job_id", type = "int" } },
+  meta = {},
+  source = "",
+  line = 0,
+}
 
 function M.symbols()
   return symbols

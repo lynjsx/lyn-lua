@@ -112,7 +112,7 @@ function M.generate_crud(project, opts)
     "-- Auto-generated CRUD page for " .. pascal
       .. (opts.auth and "" or "\n-- WARNING: without @auth, everyone can list, create and delete these rows. Add -- @auth(...) above each function."),
     "",
-    auth_line .. "-- @route('GET', '/" .. slug .. "')",
+    auth_line .. "-- @route('GET', '/api/" .. slug .. "')",
     "function list_" .. tbl .. "()",
     '  return db("' .. tbl .. '"):select(' .. table.concat(col_names, ", ") .. '):order_by("id", "desc"):limit(200):get()',
     "end",

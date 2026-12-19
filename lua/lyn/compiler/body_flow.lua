@@ -474,6 +474,11 @@ function M.analyze(opts)
       call_as("__pe:context(" .. q(var.name) .. ", ", "nil")
     elseif decl == "live" then
       if not args[1] then raise("live() needs a query: live(list_orders()), or live('orders', list_orders())", stmt.s) end
+      if args[2] and expr_dep(args[1], node.sink, stmt.scope, vals) then
+        raise("The channel of live() reads state, but a page subscribes once, when it loads: it would stay on the first "
+          .. "channel. Give the component the value as a parameter (a page at /jobs/{job_id}) and go there with "
+          .. "navigate()", args[1].s)
+      end
       register(var, "live")
       local init = args[2] or args[1]
       local rpc, rpc_args = text_of(init):match("^([a-z_][%w_]*)%s*%((.*)%)$")

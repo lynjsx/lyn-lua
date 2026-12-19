@@ -388,4 +388,40 @@ function M.table_merge(a, b)
   return str.merge(a, b)
 end
 
+-- ---------------------------------------------------------------------------------------------------------------
+-- bootstrap.lua and test files see the names a .lynl file has (db, dispatch, Queue, Schedule, ...), as their own
+-- environment: nothing is added to _G, a global of the app with the same name wins, and what the file assigns is an
+-- ordinary global.
+-- ---------------------------------------------------------------------------------------------------------------
+local SCRIPT_HELPERS = {
+  "validate", "env", "config", "db", "dispatch", "job_progress", "is_allowed", "isAllowed", "number_format", "sprintf",
+  "urlencode", "rawurlencode", "escape_html", "trim", "split", "str_contains", "str_starts_with", "str_ends_with",
+  "str_replace", "table_map", "table_filter", "table_reduce", "table_find", "table_contains", "table_keys",
+  "table_values", "table_sum", "table_slice", "table_reverse", "table_merge", "count", "len", "json_encode",
+  "json_decode",
+}
+local SCRIPT_MODULES = {
+  Lyn = "lyn", Db = "lyn.db.db", Schema = "lyn.db.schema", Model = "lyn.db.model", Auth = "lyn.auth.auth",
+  Session = "lyn.auth.session", Live = "lyn.live.live", Queue = "lyn.queue.queue", Mailer = "lyn.mail.mailer",
+  Storage = "lyn.storage.storage", Schedule = "lyn.schedule.schedule", Admin = "lyn.admin.admin",
+  Permissions = "lyn.permissions", Attributes = "lyn.http.attributes", Mesh = "lyn.service.mesh",
+  Cache = "lyn.cache", Context = "lyn.runtime.context", RpcError = "lyn.runtime.rpc_error",
+  Response = "lyn.http.response", UploadedFile = "lyn.http.uploaded_file", Page = "lyn.runtime.page",
+}
+local script_helpers = {}
+for _, name in ipairs(SCRIPT_HELPERS) do script_helpers[name] = true end
+
+function M.script_scope()
+  return setmetatable({}, {
+    __index = function(_, name)
+      local v = _G[name]
+      if v ~= nil then return v end
+      if script_helpers[name] then return M[name] end
+      if SCRIPT_MODULES[name] then return require(SCRIPT_MODULES[name]) end
+      return nil
+    end,
+    __newindex = _G,
+  })
+end
+
 return M

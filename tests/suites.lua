@@ -15,4 +15,5 @@ return {
   "test_hardening_round3",
   "test_doc_challenge",
   "test_reactive_if",
+  "test_align_bugs",
 }

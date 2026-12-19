@@ -260,6 +260,13 @@ function M.extend_lease(job_id, extra_seconds, connection, attempts)
   return Db.execute("UPDATE _lyn_jobs SET reserved_until = ? WHERE id = ?", { until_ts, job_id }, connection)
 end
 
+-- Tells the pages that follow the job (live("job:" .. id, ...))
+local function publish(job_id, event)
+  event.job_id = job_id
+  local ok_live, Live = pcall(require, "lyn.live.live")
+  if ok_live and Live and Live.publish then pcall(Live.publish, "job:" .. tostring(job_id), event) end
+end
+
 function M.report_progress(job_id, pct, message, extra, connection)
   if type(job_id) == "number" and current_job and job_id <= 100 and (type(pct) == "string" or pct == nil) then
     -- Shorthand inside job handler: Queue.report_progress(pct, message)
@@ -278,16 +285,12 @@ function M.report_progress(job_id, pct, message, extra, connection)
     { clamped, tostring(message or ""), now, job_id },
     connection
   )
-  local ok_live, Live = pcall(require, "lyn.live.live")
-  if ok_live and Live and Live.publish then
-    pcall(Live.publish, "job:" .. tostring(job_id), {
-      job_id = job_id,
-      status = "running",
-      progress = clamped,
-      message = tostring(message or ""),
-      extra = extra,
-    })
-  end
+  publish(job_id, {
+    status = "running",
+    progress = clamped,
+    message = tostring(message or ""),
+    extra = extra,
+  })
 end
 
 function M.work_next(opts)
@@ -302,7 +305,7 @@ function M.work_next(opts)
   -- every lease and takes a worker down each time, for ever.
   if job.attempts > job.max_attempts then
     local err = "Gave up after " .. job.max_attempts .. " attempts (the worker stopped or the lease ran out each time)"
-    fail_job(job, conn, err)
+    if fail_job(job, conn, err) then publish(job.id, { status = "failed", error = public_error(err) }) end
     return { id = job.id, name = job.name, status = "failed", error = err }
   end
 
@@ -339,16 +342,14 @@ function M.work_next(opts)
       )
     end)
     if not mine then return { id = job.id, name = job.name, status = "superseded" } end
-    local ok_live, Live = pcall(require, "lyn.live.live")
-    if ok_live then
-      pcall(Live.publish, "job:" .. tostring(job.id), { job_id = job.id, status = "completed", progress = 100, result = result })
-    end
+    publish(job.id, { status = "completed", progress = 100, result = result })
     return { id = job.id, name = job.name, status = "completed", result = result }
   end
 
   local err_str = tostring(result)
   if job.attempts >= job.max_attempts then
     if not fail_job(job, conn, result) then return { id = job.id, name = job.name, status = "superseded", error = err_str } end
+    publish(job.id, { status = "failed", error = public_error(result) })
     return { id = job.id, name = job.name, status = "failed", error = err_str }
   end
 
@@ -365,6 +366,7 @@ function M.work_next(opts)
     { public_error(result), "Retry in " .. backoff .. "s", now, job.id },
     conn
   )
+  publish(job.id, { status = "retrying", error = public_error(result), message = "Retry in " .. backoff .. "s" })
   return { id = job.id, name = job.name, status = "retrying", error = err_str, backoff = backoff }
 end
 

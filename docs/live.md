@@ -108,7 +108,20 @@ function ChatRoom(roomId)
 end
 ```
 
+The channel can use parameters and plain locals, but not state: a page subscribes once, when it loads, so a channel that reads state is a compile error. Give the component the value as a parameter, as `roomId` above.
+
 ### Built-In Job Progress Channels (`job:{id}`)
+
+```lua
+-- @route('/report/{job_id}')
+-- @param job_id int
+function ReportProgress(job_id)
+  local job = live("job:" .. job_id, job_progress(job_id))
+  return <progress value={job.progress} max="100">{job.progress}%</progress>
+end
+```
+
+Start the job with `dispatch(...)` and send the visitor there with `navigate("/report/" .. id)`. The page also hears when the job fails or will be retried (`job.status`).
 
 You do not need to register a channel rule for `"job:{id}"`! `Live.can_subscribe` automatically delegates `"job:<id>"` authorization to `Queue.can_view_job(progress_row, user)` so only the user who dispatched the job (or an admin allowed by `Queue.job_guard`) can watch its live progress. Jobs without an owner can't be watched unless `Queue.job_guard` allows it.
 

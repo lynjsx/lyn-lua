@@ -538,8 +538,9 @@ T.test("DC docs: the new examples compile and render as documented", function()
   local strings = doc_block("browser-stdlib.md", 'local s = "héllo"')
   local add_all = doc_block("browser-stdlib.md", "local function addAll()")
   local app = make_app({
-    ["ui/pages/notes.lynl"] = doc_block("getting-started.md", "function NotesPage()"),
-    ["ui/pages/noteform.lynl"] = doc_block("browser-stdlib.md", "function NoteForm()")
+    -- (one app holds them all here, and a name can only be used once in an app)
+    ["ui/pages/notes.lynl"] = (doc_block("getting-started.md", "function NotesPage()"):gsub("save_note", "save_note_1")),
+    ["ui/pages/noteform.lynl"] = doc_block("browser-stdlib.md", "function NoteForm()"):gsub("save_note", "save_note_2")
       .. "\n-- @route('/noteform')\nfunction NoteFormPage()\n  return <main><NoteForm /></main>\nend\n",
     ["ui/pages/rename.lynl"] = doc_block("components.md", "function RenameForm()")
       .. "\n-- @route('/rename')\nfunction RenamePage()\n  return <main><RenameForm /></main>\nend\n",
@@ -557,7 +558,8 @@ T.test("DC docs: the new examples compile and render as documented", function()
       .. "  local items = {}\n  local first, last = 1, 2\n" .. add_all
       .. "  return <button onClick={addAll}>{#items} {first}</button>\nend\n",
   })
-  T.eq(#app.project:check(), 0, "doc examples don't compile")
+  local problems = app.project:check()
+  T.eq(#problems, 0, "doc examples don't compile: " .. tostring(problems[1]) .. tostring(problems[2]))
   for _, path in ipairs({ "/notes", "/noteform", "/rename", "/namecheck", "/addall", "/signup" }) do
     T.eq(quiet(req, app, "GET", path).status, 200, path)
   end

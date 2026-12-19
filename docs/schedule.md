@@ -57,6 +57,8 @@ return function(project)
 end
 ```
 
+`bootstrap.lua` sees the names `.lynl` files have: `db`, `dispatch`, `validate`, `env`, `Db`, `Queue`, `Schedule` and so on. Other Lua files `require` what they use.
+
 ## Fluent Frequency Methods & Cron Syntax
 
 ### Fluent Methods on `Task`

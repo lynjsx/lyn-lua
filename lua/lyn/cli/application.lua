@@ -67,6 +67,25 @@ function M:_load_project(dir_opt)
   return Project.new(root)
 end
 
+-- Runs the tasks that are due at `ts` and says what happened. Returns false when one failed.
+function M:_run_schedule(ts)
+  local done, failed, skipped = 0, 0, 0
+  for _, r in ipairs(Schedule.run_due(ts)) do
+    if r.status == "error" then
+      failed = failed + 1
+      self.err("Scheduled task '" .. r.name .. "' failed: " .. tostring(r.error))
+    elseif r.status == "skipped_overlap" then
+      skipped = skipped + 1
+      self.out("Skipped '" .. r.name .. "': its last run hasn't finished")
+    else
+      done = done + 1
+    end
+  end
+  self.out("Ran " .. done .. " scheduled task(s)" .. (failed > 0 and ", " .. failed .. " failed" or "")
+    .. (skipped > 0 and ", " .. skipped .. " skipped" or ""))
+  return failed == 0
+end
+
 function M:run(argv)
   local cmd, pos, flags = parse_args(argv or {})
 
@@ -283,8 +302,7 @@ function M:run(argv)
         self.out(string.format("  %-15s %s %s", t.expression, t.name, t.description))
       end
     else
-      local ran = Schedule.run_due()
-      self.out("Ran " .. #ran .. " scheduled task(s)")
+      if not self:_run_schedule() then return 1 end
     end
     return 0
   end

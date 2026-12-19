@@ -89,6 +89,8 @@ Lyn Lua dev server listening on http://127.0.0.1:8000 (Studio: /_lyn/studio, Adm
 
 Compiles every `.lynl` file in the project and reports any JSX, annotation, or Lua compilation problems. Exits with code `0` on success and `1` on errors (ideal for CI checks).
 
+It also reports two functions or two components with one name in different files (with both places), and two routes that answer the same method and path. Names are shared by the whole app; a `local function` belongs to its file.
+
 It also reports every guard annotation that could not do anything: a misspelled `-- @atuh`, an annotation separated from its function, `@auth` on a layout, a guarded component inside reactive markup, and so on. Each one names the file and line. Run it after upgrading Lyn Lua: whatever it reports was not protected before (see [Upgrading](upgrading.md)).
 
 ```bash
@@ -155,7 +157,7 @@ Compiles a single `.lynl` file and prints both byte sizes (Lua SSR output and br
 - `lynlua make <Name> [--force]`: creates `ui/components/<PascalName>.lynl`.
 - `lynlua make:model <Name> [--force]`: creates `app/models/<snake_name>.lua` with `Model.define(...)`.
 - `lynlua make:migration <name>`: creates `database/migrations/<YYYYMMDD_HHMMSS>_<name>.lua`.
-- `lynlua make:crud <ModelOrTable> [--fields=name:string,price:float] [--auth] [--force]`: introspects existing SQLite columns (or parses `--fields`) and writes (without columns that look like passwords or tokens; without `--auth` **everyone** can list, create and delete the rows) a ready-to-run CRUD page in `ui/pages/<PascalName>Page.lynl`.
+- `lynlua make:crud <ModelOrTable> [--fields=name:string,price:float] [--auth] [--force]`: a page at `/<name>` and its rows as JSON at `/api/<name>`. It introspects existing SQLite columns (or parses `--fields`) and writes (without columns that look like passwords or tokens; without `--auth` **everyone** can list, create and delete the rows) a ready-to-run CRUD page in `ui/pages/<PascalName>Page.lynl`.
 
 ```bash
 ./bin/lynlua make TaskBadge --dir=my-app

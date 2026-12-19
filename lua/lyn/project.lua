@@ -213,6 +213,7 @@ function M:boot()
   if self.bootstrap_file and fs.is_file(self.bootstrap_file) then
     local chunk, err = loadfile(self.bootstrap_file, "t")
     if not chunk then error("Bootstrap syntax error (" .. self.bootstrap_file .. "): " .. tostring(err)) end
+    setfenv(chunk, require("lyn.runtime.helpers").script_scope())
     require("lyn.permissions").for_startup(function()
       local ret = chunk(self)
       if type(ret) == "function" then ret(self) end
@@ -445,6 +446,7 @@ function M:rebuild_routes()
   for _, p in ipairs(rt.pages) do routed[p.component] = true end
   for _, fqn in pairs(layouts_by_dir) do wrapper[fqn] = true end
   if rt.not_found then wrapper[rt.not_found.component] = true end
+  self._wrappers = str.keys(wrapper)
   for _, abs in ipairs(self._files) do
     local comp = self._compiled[abs]
     for _, c in ipairs(comp and comp.components or {}) do
@@ -475,6 +477,53 @@ function M:check_unreachable_guards()
       end
     end
   end
+end
+
+function M:add_problem(message, path, line)
+  self._problems[#self._problems + 1] = CompileError.new(message, path, line or 1, 1)
+end
+
+-- Functions and components have one name in the whole app: <Counter /> in a third file, or a call of delete_note() in
+-- Lua, would reach whichever file was loaded last. (Layouts and the 404 page are found by their file, not their name.)
+-- Two routes that answer the same requests are the same kind of mistake.
+function M:check_duplicates()
+  local wrapper = {}
+  for _, fqn in ipairs(self._wrappers or {}) do wrapper[fqn] = true end
+  local first = {}
+  for _, abs in ipairs(self._files) do
+    local comp = self._compiled[abs]
+    for _, list in ipairs(comp and { comp.components, comp.functions } or {}) do
+      for _, f in ipairs(list) do
+        local at = comp.path .. ":" .. (f.line or 1)
+        local other = first[f.name]
+        if wrapper[f.fqn] then -- not called by its name
+        elseif other then
+          self:add_problem("Two " .. (f.name:match("^%u") and "components" or "functions") .. " are called " .. f.name
+            .. ": " .. other .. " and " .. at .. ". Names are shared by the whole app, so the one loaded last would be used "
+            .. "everywhere: rename one, or make it a `local function` if only this file uses it", comp.path, f.line)
+        else
+          first[f.name] = at
+        end
+      end
+    end
+  end
+
+  local lines = {}
+  for _, c in pairs(self:components()) do lines[c.fqn] = c.line end
+  for fqn, f in pairs(self:functions()) do lines[fqn] = f.line end
+  local seen = {}
+  local function route(method, r, fqn, what)
+    local key = method .. " " .. r.pattern
+    local at = r.source .. ":" .. (lines[fqn] or 1)
+    if seen[key] then
+      self:add_problem(method .. " " .. r.path .. " has two answers: " .. seen[key] .. " and the " .. what .. " at " .. at
+        .. ". Only one of them would ever run: give one another path", r.source, lines[fqn])
+    else
+      seen[key] = "the " .. what .. " at " .. at
+    end
+  end
+  for _, e in ipairs(self._routes.endpoints) do route(e.method, e, e.fn, "endpoint") end
+  for _, p in ipairs(self._routes.pages) do route("GET", p, p.component, "page") end
 end
 
 -- A Lua error message from a compiled file ("ui/pages/x.lynl:12: msg") as a CompileError at that line of the .lynl
@@ -515,7 +564,6 @@ function M:refresh(force)
   local files = self:discover_files()
   self._files = files
   self._recompiled = {}
-  self._problems = {}
 
   -- Pre-scan file declarations so cross-file server functions and components resolve cleanly
   local global_fns = {}
@@ -565,8 +613,9 @@ function M:refresh(force)
   end
   -- Nothing new, gone or edited: the routes and server functions are the ones already registered
   if not changed and self._routes_built then
-    return self._recompiled
+    return self._recompiled -- and so are the problems found then: they stay until a file changes
   end
+  self._problems = {}
 
   -- Remove deleted files from cache
   local current_set = {}
@@ -613,6 +662,7 @@ function M:refresh(force)
 
   self:rebuild_routes()
   self:check_unreachable_guards()
+  self:check_duplicates()
   self._routes_built = true
   return self._recompiled
 end

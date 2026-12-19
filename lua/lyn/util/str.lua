@@ -311,7 +311,10 @@ end
 
 function M.pascal_case(s)
   local res = tostring(s or ""):gsub("[^A-Za-z0-9]+", " ")
-  return (res:gsub("(%a)([%w]*)", function(a, b) return a:upper() .. b:lower() end):gsub("%s+", ""))
+  return (res:gsub("(%a)([%w]*)", function(a, b)
+    -- "NoteCard" keeps its capitals; "NOTE" has none to keep
+    return a:upper() .. (b:find("%l") and b or b:lower())
+  end):gsub("%s+", ""))
 end
 
 function M.pluralize(word)
