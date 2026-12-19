@@ -50,9 +50,9 @@ If you are new to Lyn Lua, follow these four stages in order:
 | --- | --- |
 | [JSON Endpoints & Validation](endpoints.md) | Building REST APIs with `-- @route`, typed `-- @param` coercion, cross-site (CSRF) protection with `@csrf(false)` and `allowed_origins`, local-only redirects and `redirect_external`, body limits (`413`), `RpcError`, and all 27 `validate()` rules including wildcards, custom closures, DB `unique`/`exists`, and HTTP 422 error formatting. |
 | [Database, Migrations & ORM](database.md) | Zero-dependency LuaJIT FFI `libsqlite3`, WAL mode, fluent immutable `db(table)` Query Builder, joins, `BEGIN IMMEDIATE` transactions, `Schema`, `Migrator`, and ActiveRecord `Model` with N+1-free eager loading. |
-| [Caching Patterns](cache.md) | How Lyn Lua caches compiled `.lynl` chunks (`.lyn/cache`), HTTP `ETag`/`304`, in-process LuaJIT TTL tables, SQLite cache tables, pure-Lua Redis RESP2, OpenResty `ngx.shared`, and internal cache resets. |
+| [Caching Patterns](cache.md) | How Lyn Lua caches compiled `.lynl` chunks (`.lyn/cache`), HTTP `ETag`/`304`, and the application cache: `Cache.remember` in memory, files, Redis or OpenResty's `ngx.shared`. |
 | [File Uploads & Cloud Storage](uploads-and-storage.md) | Parsing `multipart/form-data` with `UploadedFile`, validating magic bytes, tracking `call()` progress (0-100%), path-safe `LocalDisk` signed URLs, and pure-Lua AWS SigV4 `S3Disk` (S3, Cloudflare R2, MinIO). |
-| [Mail & Notifications](mail.md) | RFC 5322 `Message` builder, UTF-8 header safety, rendering `.lynl` components as HTML emails, SMTP/Resend/Postmark/Mailgun/Log/Array transports, deferred `Mailer.queue()`, and `Mailer.fake()`. |
+| [Mail & Notifications](mail.md) | RFC 5322 `Message` builder, UTF-8 header safety, rendering `.lynl` components as HTML emails, SMTP over TLS/Resend/Postmark/Mailgun/Log/Array transports, deferred `Mailer.queue()`, and `Mailer.fake()`. |
 | [Auth, Sessions, OAuth & Middleware](auth-and-middleware.md) | PBKDF2 password hashing (600k iterations, fast with OpenSSL's `libcrypto`), HMAC-signed `Session` cookies, per-purpose signing keys, Bearer tokens with `TokenRevocations`, OAuth 2.0 PKCE (`S256`), `trusted_proxies`, `RateLimiter`, `Cors`, `SecurityHeaders`, and SSRF-safe `Outbound`. |
 
 ### 4. Realtime & Scale
@@ -61,9 +61,9 @@ If you are new to Lyn Lua, follow these four stages in order:
 | --- | --- |
 | [Realtime `live()` Subscriptions](live.md) | One-argument `live(get_board())`, SQLite write hooks, deny-by-default `Live.channel()`, ETag `304`, cross-tab `BroadcastChannel`, SSE push, pure-Lua Redis RESP2, and Mercure HS256 JWT hubs. |
 | [Background Job Queue](queue.md) | Durable SQLite `_lyn_jobs` queue, `dispatch()`, priorities, delays, unique keys, visibility leases, exponential backoff retries, dead-letter management, live progress reporting, and `JobGuard`. |
-| [Scheduled Tasks (Cron)](schedule.md) | Five-field Vixie Cron evaluator (`lyn.schedule`), fluent intervals (`every_minute`, `daily`, `weekly`), POSIX `flock` overlap prevention (`without_overlapping`), and `schedule:list`/`schedule:run`. |
-| [Microservices & `--split` Mode](microservices.md) | Splitting an app into isolated services with `-- @service`, `Mesh` round-robin failover, `X-Lyn-Hop` loop protection, HS256 `ServiceAuth` JWT propagation, `split:plan`, and `service:keygen`. |
-| [OpenResty & Nginx-Lua](openresty.md) | Serving a full Lyn Lua app inside OpenResty via `OpenResty.handle_ngx(app, ngx)` or embedding individual reactive `.lynl` islands into existing Lapis or Sailor templates with `OpenResty.island()`. |
+| [Scheduled Tasks (Cron)](schedule.md) | Five-field Vixie Cron evaluator (`lyn.schedule`), fluent intervals (`every_minute`, `daily`, `weekly`), POSIX `flock` overlap prevention (`without_overlapping`), and `schedule:list`/`schedule:run`/`schedule:work`. |
+| [Microservices & `--split` Mode](microservices.md) | Splitting an app into isolated services with `-- @service`, `Mesh` round-robin failover, `X-Lyn-Hop` loop protection, HS256 `ServiceAuth` JWT propagation, `serve --split`, `split:plan`, and `service:keygen`. |
+| [OpenResty & Nginx-Lua](openresty.md) | A folder to deploy without OpenResty (`build --out`), serving a full Lyn Lua app inside OpenResty via `OpenResty.handle_ngx(app, ngx)` or embedding individual reactive `.lynl` islands into existing Lapis or Sailor templates with `OpenResty.island()`. |
 
 ### 5. Developer Experience
 
@@ -72,7 +72,7 @@ If you are new to Lyn Lua, follow these four stages in order:
 | [Hot Reloading (HMR)](hot-reloading.md) | Push-first SSE + JSON polling HMR (`GET /_lyn/hmr`), state-preserving DOM swaps, instant CSS reloads, Ignition-style `ErrorPage` overlay, and production safety checks. |
 | [Lyn Studio (`/_lyn/studio`)](studio.md) | Full tour of the 7-tab dev console: Overview, Routes & RPC Playground, Account Impersonation & Middleware Matrix, SQLite Browser/SQL Runner/Queue Monitor, UI Kit & Generator, Profiler, and Diagnostics. |
 | [Editor Support & LSP Server](editors.md) | Built-in LSP 3.17 language server (`./bin/lynlua lsp`) with diagnostics, completions, hover docs, go-to-definition, and ready-to-paste setups for VS Code, Neovim, Helix, Zed, and Sublime Text. |
-| [Testing & Coverage](testing.md) | Fast HTTP/RPC/auth integration tests with `AppTester` and `TestResponse`, headless DOM hydration tests with `BrowserSession`, LuaJIT bytecode line coverage (`tests/coverage.lua`), and browser JS tests. |
+| [Testing & Coverage](testing.md) | Testing your app with `lynlua test`, fast HTTP/RPC/upload/live tests with `AppTester`, pages in a test browser that can call the server, LuaJIT bytecode line coverage (`tests/coverage.lua`), and browser JS tests. |
 | [Upgrading an Existing App](upgrading.md) | Every security-hardening change from v0.1.0 and v0.3.0, grouped by who it affects (everyone, proxies, APIs, mail, storage, mesh, tests), with the fix for each new error. |
 | [Admin Console (`/_lyn/admin`) & Granular RBAC](admin.md) | Auto-discovered `-- @admin(...)` tabbed consoles, all 9 typed renderers (including CSV Import/Export), built-in login + Localhost Quick Sign-In, fail-closed prod guards, Permission Objects, Roles, and User Groups. |
 
