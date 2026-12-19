@@ -1262,12 +1262,17 @@ function M.compile(C)
       if a.kind == "string" then js = json.encode(a.value)
       elseif a.kind == "bool" then js = "true"
       elseif a.kind == "expr" then
-        local named = node.is_component and is_event_attr(a.name) and Flow.code_node(a.expr)
-        if named and not (named.name and env.props[named.name]) then
+        local given = node.is_component and is_event_attr(a.name) and Flow.code_node(a.expr)
+        local name = given and given.name
+        if given and (given.fn or name and not env.props[name] and (env.local_handlers[name] or env.calls[name] ~= nil)) then
           -- A handler given to a component changes the state of who wrote it, when an element in the component calls it
           -- (which leaves that state in __s: see LuaToJs.transpile_handler; s here is only for reading)
           local h = LuaToJs.transpile_handler(a.expr.code, env.site and with_need(env, later(env), false, true) or sub_env(env, { child = false }), attr_line(a))
           js = "function(...__a){return(" .. h .. ")(this&&this.__s||s,p,...__a);}"
+        elseif given and not name then
+          -- A handler or none, such as {open and close or nil}: the component may ask which, so nil stays nil
+          js = "((__h)=>{const __f=__h(s);return typeof __f==='function'?function(...__a){const __g=__h(this&&this.__s||s);"
+            .. "return typeof __g==='function'?__g.apply(this,__a):undefined;}:__f;})((s)=>" .. expr_js(a.expr, env, attr_line(a)) .. ")"
         elseif a.name == "permission" or a.name == "key" or node.is_component then
           js = expr_js(a.expr, env, attr_line(a))
         elseif is_event_attr(a.name) then
