@@ -29,6 +29,17 @@ local function cli(dir)
   return c, function() return table.concat(log, "\n") end
 end
 
+T.test("a local that a handler changes may have a comment behind it", function()
+  for i, line in ipairs({ "local z = 4 -- 0: closed", "local z = 4 --[[ 0: closed ]]", "local z = -- first\n    4 -- 0: closed",
+    "local z, y = 4, 1 -- 0: closed", "local z = state(4) -- 0: closed" }) do
+    local proj = project({ ["ui/pages/index.lynl"] = "function Index()\n  " .. line
+      .. "\n  return (<button onClick={function() z = z + 1 end}>at {z}</button>)\nend\n" })
+    T.eq(problem_text(proj), "", i .. ": " .. line)
+    local page = AppTester.new(Lyn.App.new(proj)):get("/"):assert_ok()
+    T.ok(page.body:gsub("<!%-%-.-%-%->", ""):gsub("<[^>]*>", ""):find("at 4", 1, true), i .. ": " .. line)
+  end
+end)
+
 T.test("make:crud: the page answers at /notes, its rows as JSON at /api/notes", function()
   local proj, dir = project({})
   Lyn.Db.connect("sqlite::memory:")
