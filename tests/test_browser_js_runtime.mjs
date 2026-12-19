@@ -634,4 +634,71 @@ end
   assert.equal(browser.$('[id="broken"]').textContent, '0', 'the broken one stays as the server rendered it');
 });
 
+await test('18. A component of the file follows a prop that reads state, and the handlers it is given change their owner\'s state', async () => {
+  const html = renderCompiledPage(`
+function Btn(id, text, onPick)
+  return (<button id={id} onClick={function() onPick(text) end}>{text}</button>)
+end
+
+function Row(id, item, onPick)
+  return (<p><Btn id={id} text={item} onPick={onPick} /></p>)
+end
+
+-- @route('/')
+function Index()
+  local got = state("-")
+  local rows = state({ "a", "b" })
+  local add = function(t) got = got .. t end
+  return (
+    <main>
+      <button id="go" onClick={function() rows = { "c", "d" } end}>go</button>
+      <i id="got">{got}</i>
+      <div>{table_map(rows, function(r, i) return <Row key={r} id={"row" .. i} item={r} onPick={function(t) got = got .. t end} /> end)}</div>
+      <Btn id="prop" text={"n" .. #got} onPick={add} />
+    </main>
+  )
+end
+`);
+  const { browser, settle } = bootPage(html);
+  await settle(20);
+  const text = (id) => browser.$('[id="' + id + '"]').textContent;
+  const click = async (id) => { browser.$('[id="' + id + '"]').dispatchEvent({ type: 'click' }); await settle(10); };
+  assert.deepEqual([text('got'), text('prop'), text('row1')], ['-', 'n1', 'a']);
+  await click('row1');
+  assert.deepEqual([text('got'), text('prop')], ['-a', 'n2'], 'a handler given in a list, through two components');
+  await click('prop');
+  assert.deepEqual([text('got'), text('prop')], ['-an2', 'n4'], 'a handler kept in a local');
+  await click('go');
+  await click('row2');
+  assert.deepEqual([text('got'), text('prop'), text('row2')], ['-an2d', 'n5', 'd']);
+  assert.deepEqual(browser.errors, []);
+});
+
+await test('19. A component the browser can\'t render in a list is a compile error, not an unknown tag', () => {
+  const page = `
+-- @route('/')
+function Index()
+  local rows = state({ "a" })
+  return (<main onClick={function() rows = { "b" } end}>{table_map(rows, function(r) return <Chip text={r} /> end)}</main>)
+end
+`;
+  const check = (files) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lyn-lua-check-'));
+    try {
+      fs.mkdirSync(path.join(dir, 'ui/pages'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'lyn.json'), '{"name":"check","sourceDir":"ui"}');
+      for (const [name, code] of Object.entries(files)) fs.writeFileSync(path.join(dir, 'ui/pages', name), code);
+      const res = spawnSync(path.join(root, 'bin/lynlua'), ['check', dir], { encoding: 'utf8' });
+      assert.notEqual(res.status, 0, 'lynlua check finds it');
+      return res.stdout + res.stderr;
+    } finally {
+      fs.rmSync(dir, { recursive: true });
+    }
+  };
+  assert.match(check({ 'index.lynl': page, 'chip.lynl': 'function Chip(text)\n  return (<b>{text}</b>)\nend\n' }),
+    /index\.lynl:5:\d+: <Chip> is in another file, so the browser can't render it/);
+  assert.match(check({ 'index.lynl': 'function Chip(text)\n  local n = state(0)\n  return (<b onClick={function() n = n + 1 end}>{n}</b>)\nend\n' + page }),
+    /index\.lynl:9:\d+: <Chip> has state of its own, so the browser can't render it/);
+});
+
 console.log(`ALL ${passed} BROWSER JS RUNTIME TESTS PASSED!`);

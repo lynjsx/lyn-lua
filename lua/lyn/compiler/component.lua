@@ -1262,7 +1262,13 @@ function M.compile(C)
       if a.kind == "string" then js = json.encode(a.value)
       elseif a.kind == "bool" then js = "true"
       elseif a.kind == "expr" then
-        if a.name == "permission" or a.name == "key" or node.is_component then
+        local named = node.is_component and is_event_attr(a.name) and Flow.code_node(a.expr)
+        if named and not (named.name and env.props[named.name]) then
+          -- A handler given to a component changes the state of who wrote it, when an element in the component calls it
+          -- (which leaves that state in __s: see LuaToJs.transpile_handler; s here is only for reading)
+          local h = LuaToJs.transpile_handler(a.expr.code, env.site and with_need(env, later(env), false, true) or sub_env(env, { child = false }), attr_line(a))
+          js = "function(...__a){return(" .. h .. ")(this&&this.__s||s,p,...__a);}"
+        elseif a.name == "permission" or a.name == "key" or node.is_component then
           js = expr_js(a.expr, env, attr_line(a))
         elseif is_event_attr(a.name) then
           local n = Flow.code_node(a.expr)
@@ -1372,11 +1378,12 @@ function M.compile(C)
       elseif cfn or C.known_component(node.tag) ~= false then
         slot = server_component(node, env)
         if slot and not cfn and C.known_component(node.tag) == nil then slot = nil end -- (an editor: no other files)
-        if not slot and env.strict and (cfn or C.known_component(node.tag)) then
+        if not slot and (cfn or C.known_component(node.tag)) then
           raise_at("<" .. node.tag .. "> " .. (cfn and "has state of its own" or "is in another file") .. ", so the browser can't render it "
             .. "again, and this markup depends on state" .. (env.inlined and " (in <" .. env.inlined .. ">)" or "")
-            .. ". Keep <" .. node.tag .. "> outside the condition, with what changes inside it: "
-            .. "return <" .. node.tag .. ">{body}</" .. node.tag .. ">", node.start_offset)
+            .. (env.strict and ". Keep <" .. node.tag .. "> outside the condition, with what changes inside it: "
+              .. "return <" .. node.tag .. ">{body}</" .. node.tag .. ">"
+              or ". Write its markup here" .. (cfn and "" or ", or put the component in this file")), node.start_offset)
         end
       end
       if slot then
@@ -1533,6 +1540,16 @@ function M.compile(C)
     return node ~= nil and rows_live(node.sink, ctx.site, nil, {})
   end
 
+  -- Whether a child is a component of this file, without state, guards or server calls, with a prop that reads state
+  local function follows_state(node, ctx)
+    local cfn = node.is_component and not ctx.block and interactive and C.local_components[node.tag]
+    if not cfn or C.is_stateful(cfn) or Analyzer.is_guarded(cfn.meta) then return false end
+    for _, a in ipairs(node.attrs) do
+      if a.kind == "expr" and not is_event_attr(a.name) and is_dep(a.expr, ctx) then return true end
+    end
+    return false
+  end
+
   -- A child {...} that isn't a binding, in markup the browser renders: marked when it may be the server's markup
   local function slot_lua(c, ctx, code)
     if not ctx.block or ctx.kept then return nil end
@@ -1549,6 +1566,15 @@ function M.compile(C)
   local function child_lua(c, ctx, of_component)
     if c.kind == "text" then return lq(c.value) end
     if c.kind == "element" then
+      if follows_state(c, ctx) then
+        -- A block of its own: the browser renders the component again when the state its props read changes
+        local slot, need = P.n_block, {}
+        P.n_block = slot + 1
+        local js = emit_js(c, env_at(ctx, need))
+        P.blocks[#P.blocks + 1] = { id = slot, js = "(s,p)=>{return " .. js .. ";}" }
+        P.need.b[slot] = need
+        return "__pe:block(" .. slot .. ", " .. emit_lua(c, merged(ctx, { block = true })) .. ")"
+      end
       local lua = emit_lua(c, ctx)
       if ctx.block and not ctx.kept and c.is_component and P.leaf_ids[c] then
         lua = "__pe:slot(" .. lq(slot_of(c, P.leaf_ids[c]).part) .. ", __pe:when(" .. P.leaf_ids[c] .. ", " .. lua .. "))"

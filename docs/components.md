@@ -232,6 +232,39 @@ what to do, when browser code reads the value.
 | A component from another file with parts that change, in a return the browser renders | Keep it outside the choice: `local body ... return <Layout>{body}</Layout>` |
 | A handler that came in as a prop, in markup the browser renders | Write the handler in this component |
 
+### Components in Lists and with Props That Change
+
+A component of the same file, without state of its own, is also rendered by the browser: in a list over state, in a
+condition on state, and when a prop reads state. Handlers it is given change the state of the component that wrote them.
+
+```lua
+function TaskRow(title, done, onFinish)
+  return (
+    <li class={done and "done" or "open"}>{title} <button onClick={onFinish}>Finish</button></li>
+  )
+end
+
+-- @route('/tasks')
+function Tasks()
+  local tasks = state({ { id = 1, title = "Write docs", done = false } })
+  return (
+    <ul>
+      {table_map(tasks, function(t)
+        return <TaskRow key={t.id} title={t.title} done={t.done} onFinish={function()
+          tasks = table_map(tasks, function(x) return { id = x.id, title = x.title, done = x.done or x.id == t.id } end)
+        end} />
+      end)}
+    </ul>
+  )
+end
+```
+
+| Component | In a list, with the row's values | With a prop that reads state |
+|---|---|---|
+| Of this file, without state | Works | Follows the state |
+| Of this file, with state of its own | Compile error: write its markup in the list | Keeps the first value: share a value that changes with `context()` |
+| In another file | Compile error: put the component in this file | Keeps the first value: put the component in this file, or share it with `context()` |
+
 For example:
 
 ```text

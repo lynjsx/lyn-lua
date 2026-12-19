@@ -1361,7 +1361,18 @@ function M.transpile_expr(expr_code, env, base_line)
 end
 
 -- Compile an event handler attribute expression into `(s, p, e) => ...`
+local transpile_handler
+
 function M.transpile_handler(expr_code, env, base_line)
+  local js, is_async = transpile_handler(expr_code, env, base_line)
+  if env.inlined and env.prop_ref then
+    -- For the handlers the component was given, which it may call here
+    js = js:gsub("=>{", function() return "=>{" .. env.prop_ref .. ".__s=s;" end, 1)
+  end
+  return js, is_async
+end
+
+transpile_handler = function(expr_code, env, base_line)
   local h_env = str.merge(env, { in_handler = true })
   local trimmed = str.trim(expr_code)
 
