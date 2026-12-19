@@ -46,6 +46,12 @@ end
 -- API bearer tokens use the "api" purpose (H-17): a Live token, OAuth state or session signature never verifies here.
 local TOKEN_PURPOSE = "api"
 
+-- The type a sign-in token has. Tokens for something else (a password reset, an e-mail confirmation) name their own.
+M.TOKEN_ACCESS = "access"
+-- How many seconds the clocks of two servers may differ, unless verify_token is given another `leeway`.
+M.CLOCK_LEEWAY = 30
+local MAX_LEEWAY = 300 -- a revoked token stays revoked this long after its `exp`
+
 local function get_revocations()
   if not config.revocations then
     config.revocations = TokenRevocations.new(nil)
@@ -258,31 +264,56 @@ function M.guest()
   return M.user() == nil
 end
 
+local function token_word(value, what)
+  if value == nil then return nil end
+  if type(value) ~= "string" or value == "" or #value > 255 then
+    error("Auth: a token's " .. what .. " is a string of 1 to 255 characters", 3)
+  end
+  return value
+end
+
 -- Bearer token: base64url(payload_json) .. "." .. base64url(hmac_sha256)
+-- opts: ttl (seconds, default a day), type (default "access": a sign-in), audience (who it is for), claims (more
+-- fields), not_before (a Unix time), jti. `claims` can't set the fields the options set.
 function M.issue_token(user_or_id, opts)
   opts = opts or {}
+  local typ = token_word(opts.type, "type") or M.TOKEN_ACCESS
+  local aud = token_word(opts.audience, "audience")
   local id = type(user_or_id) == "table" and user_or_id[config.id_column] or user_or_id
   local now = os.time()
   local ttl = tonumber(opts.ttl) or 86400
-  local payload = {
-    sub = id,
-    jti = opts.jti or crypto.uuid4(),
-    iat = now,
-    exp = now + ttl,
-  }
-  if opts.claims then
-    for k, v in pairs(opts.claims) do
-      if payload[k] == nil then payload[k] = v end
-    end
-  end
+  local payload = {}
+  for k, v in pairs(opts.claims or {}) do payload[k] = v end
+  payload.sub = id
+  payload.jti = opts.jti or crypto.uuid4()
+  payload.iat = now
+  payload.exp = now + ttl
+  payload.typ = typ
+  payload.aud = aud
+  payload.nbf = opts.not_before and math.floor(tonumber(opts.not_before) or error("Auth: not_before is a Unix time", 2)) or nil
   payload.pur = nil
   local token, signed = Signing.sign(TOKEN_PURPOSE, payload, config.token_secret)
   return token, signed
 end
 
-function M.verify_token(token)
-  local claims, err = Signing.verify(TOKEN_PURPOSE, token, config.token_secret)
+-- The claims of a good token, or nil and the reason. opts: type (default "access"), audience, leeway (seconds,
+-- at most 300). A token that names an audience is good only for that audience, and one of another type never is.
+function M.verify_token(token, opts)
+  opts = opts or {}
+  local want_type = token_word(opts.type, "type") or M.TOKEN_ACCESS
+  local want_aud = token_word(opts.audience, "audience")
+  local leeway = math.min(MAX_LEEWAY, math.max(0, tonumber(opts.leeway) or M.CLOCK_LEEWAY))
+  local claims, err = Signing.verify(TOKEN_PURPOSE, token, config.token_secret, leeway)
   if not claims then return nil, err end
+  -- Tokens of builds before types existed have none: they were sign-ins.
+  if (claims.typ == nil and M.TOKEN_ACCESS or claims.typ) ~= want_type then return nil, "Wrong token type" end
+  if claims.aud ~= want_aud then return nil, "Wrong token audience" end
+  if type(claims.exp) ~= "number" then return nil, "Token expired" end
+  local now = os.time()
+  for _, name in ipairs({ "nbf", "iat" }) do
+    local at = claims[name]
+    if at ~= nil and (type(at) ~= "number" or at - leeway > now) then return nil, "Token not valid yet" end
+  end
   local rev = get_revocations()
   if claims.jti and rev:is_revoked(claims.jti) then
     return nil, "Token revoked"
@@ -296,14 +327,16 @@ function M.verify_token(token)
   return claims, nil
 end
 
+-- Revokes a token of any type or audience (or a `jti` with its `exp`). Kept for MAX_LEEWAY seconds after `exp`,
+-- so no leeway brings it back.
 function M.revoke_token(token_or_jti, expires_at)
   local rev = get_revocations()
-  local claims = M.verify_token(token_or_jti)
+  local claims = Signing.verify(TOKEN_PURPOSE, token_or_jti, config.token_secret, MAX_LEEWAY)
   if claims and claims.jti then
-    rev:revoke(claims.jti, claims.exp)
+    rev:revoke(claims.jti, (tonumber(claims.exp) or os.time()) + MAX_LEEWAY)
     return true
   end
-  rev:revoke(token_or_jti, expires_at)
+  rev:revoke(token_or_jti, (tonumber(expires_at) or os.time() + 3600) + MAX_LEEWAY)
   return true
 end
 
@@ -311,10 +344,12 @@ function M.revoke_user_tokens(user_id)
   get_revocations():revoke_user(user_id, os.time())
 end
 
-function M.use_stateless_token(req)
+-- Signs the request in with its `Authorization: Bearer` token of type "access". opts: audience, leeway.
+function M.use_stateless_token(req, opts)
   local token = req and req:bearer_token()
   if not token then return nil end
-  local claims = M.verify_token(token)
+  opts = opts or {}
+  local claims = M.verify_token(token, { audience = opts.audience, leeway = opts.leeway })
   if not claims or claims.sub == nil then return nil end
   local u = load_user_by_id(claims.sub)
   if u then stateless_user = u end

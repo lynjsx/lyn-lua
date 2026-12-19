@@ -112,7 +112,7 @@ function M.generate_crud(project, opts)
     "-- Auto-generated CRUD page for " .. pascal
       .. (opts.auth and "" or "\n-- WARNING: without @auth, everyone can list, create and delete these rows. Add -- @auth(...) above each function."),
     "",
-    auth_line .. "-- @route('GET', '/" .. slug .. "')",
+    auth_line .. "-- @route('GET', '/api/" .. slug .. "')",
     "function list_" .. tbl .. "()",
     '  return db("' .. tbl .. '"):select(' .. table.concat(col_names, ", ") .. '):order_by("id", "desc"):limit(200):get()',
     "end",
@@ -323,6 +323,15 @@ function HomePage()
 end
 ]])
   end
+
+  -- `lynlua test` runs it
+  fs.write_atomic(fs.join(dir, "tests", "test_app.lua"), preset == "api" and [[test("the API answers", function(t)
+  t:get("/api/health"):assert_ok():assert_json({ ok = true })
+end)
+]] or [[test("the home page opens", function(t)
+  t:get("/"):assert_ok():assert_see("Welcome")
+end)
+]])
 
   if preset == "saas" then
     fs.mkdir_p(fs.join(dir, "database", "migrations"))

@@ -9,7 +9,7 @@ Lyn Lua lets you keep writing normal Lua function calls while annotating functio
 - How to tag server functions with `-- @service('name')` and inspect the topology with `./bin/lynlua split:plan`.
 - How `ServiceAuth` signs and verifies short-lived HS256 JWTs with `jti` replay protection and `Auth.user()` propagation.
 - How `Mesh` performs round-robin replica routing, automatic failover, and `X-Lyn-Hop` (`MAX_HOPS = 4`) loop detection.
-- How to run gateway and isolated service nodes using `LYN_SERVICE_SECRET`, `LYN_SERVICE_NAME`, and `LYN_SERVICE_MAP`.
+- How to run everything on one machine with `serve --split`, and on several with `LYN_SERVICE_SECRET`, `LYN_SERVICE_NAME` and `LYN_SERVICE_MAP`.
 
 ## Step 1: Tag Functions with `-- @service('name')`
 
@@ -49,48 +49,39 @@ Microservice split plan (1 service(s)):
   billing: ui.actions.billing.charge_subscription, ui.actions.billing.refund_invoice
 ```
 
-## Step 2: Generate a Shared Service Secret (`service:keygen`)
-
-Nodes authenticate inter-service calls using an HMAC-SHA256 JWT (`ServiceAuth`) backed by a shared secret `LYN_SERVICE_SECRET` (minimum 16 bytes; `service:keygen` generates 64 hex chars / 256 bits):
+## Step 2: Run the Services on One Machine
 
 ```bash
-./bin/lynlua service:keygen
-# e.g. 8c3f9a12d4b0... (64 hex characters)
+./bin/lynlua serve my-app --split --replicas=2
+# Lyn Lua services:
+#   billing      http://127.0.0.1:53411, http://127.0.0.1:53412 (2 functions)
+#   gateway      http://127.0.0.1:8000
 ```
 
-Place this secret in `.env` (or inject via your container orchestrator's secrets manager) on every node in the mesh:
+`--split` starts one process per service (or several, up to 8, with `--replicas`) and the gateway in front of them, with a secret made for this run unless `LYN_SERVICE_SECRET` is set. Your pages don't change: when a browser calls `charge_subscription("pro")`, the gateway signs the call with the current user and sends it to a `billing` process.
 
-```dotenv
-LYN_SERVICE_SECRET=8c3f9a12d4b0...
-```
+- The services listen on `127.0.0.1` only, on free ports, or from `--service-port=8101` on.
+- One that stops is started again, with longer pauses when it keeps stopping; the other replicas take its calls meanwhile. When the gateway ends, they end too.
+- They share the app's files and database, so this is several processes on one machine, not isolation between teams.
+- An app without `-- @service` functions runs in one process, as without `--split`.
 
-## Step 3: Boot Service Nodes & Gateway
-
-### Format of `LYN_SERVICE_MAP`
-
-`Mesh.parse_split_map` parses semicolon-separated services, each with one or more comma-separated replica base URLs:
-
-```dotenv
-LYN_SERVICE_MAP=billing=http://127.0.0.1:8081,http://127.0.0.1:8082;notifications=http://127.0.0.1:8083
-```
-
-Call `Mesh.boot_from_env()` in `bootstrap.lua` (or register replicas programmatically via `Mesh.register("billing", { "http://127.0.0.1:8081", "http://127.0.0.1:8082" })`).
-
-Now start your isolated service replicas and your gateway:
+## Step 3: Run Them on Several Machines
 
 ```bash
-# Terminal 1: Billing replica 1
-LYN_SERVICE_NAME=billing ./bin/lynlua serve my-app --service=billing --port=8081 --no-hot
+# every machine: the same secret, made once with ./bin/lynlua service:keygen
+export LYN_SERVICE_SECRET=8c3f9a12d4b0...
 
-# Terminal 2: Billing replica 2
-LYN_SERVICE_NAME=billing ./bin/lynlua serve my-app --service=billing --port=8082 --no-hot
+# the billing machines
+./bin/lynlua serve my-app --service=billing --host=10.0.0.11 --port=8081
 
-# Terminal 3: Gateway serving web pages + routing @service('billing') RPCs
-LYN_SERVICE_MAP="billing=http://127.0.0.1:8081,http://127.0.0.1:8082" \
-  ./bin/lynlua serve my-app --port=8000
+# the gateway: the pages, and who answers for which service
+LYN_SERVICE_MAP="billing=http://10.0.0.11:8081,http://10.0.0.12:8081;reports=http://10.0.0.13:8081" \
+  ./bin/lynlua serve my-app --port=8000 --no-hot
 ```
 
-Your `.lynl` UI pages do **not** change a single line! When a browser triggers `charge_subscription("pro")`, the gateway resolves `billing`, mints a 30-second HS256 service JWT carrying the current `Auth.user()`, forwards the RPC over HTTP `POST /_lyn/rpc` with `X-Lyn-Service-Token: 1`, and returns the result seamlessly.
+`LYN_SERVICE_NAME` (the same as `--service`), `LYN_SERVICE_MAP` and the secret can also live in `.env`, and OpenResty reads them too; `Mesh.register("billing", { "http://10.0.0.11:8081" })` in `bootstrap.lua` does it in code. The calls are plain HTTP unless you use `https://` addresses, so keep the machines on a private network.
+
+**A service node answers its own server functions and nothing else**: pages, endpoints, files, live updates, Studio and the admin console are `404` there, and a call without a valid service token is `401`. `GET /_lyn/health` answers `200` for load balancers. Middleware from `project:use` runs on the nodes too, where a request comes from the gateway, without the visitor's cookies.
 
 ## How Mesh Reliability & Security Work (`lyn.service.mesh` & `service_auth`)
 
@@ -145,11 +136,13 @@ ServiceAuth.reset()
 
 - **`LYN_SERVICE_SECRET is not configured`**: Every node (gateway AND isolated services) must share the exact same `LYN_SERVICE_SECRET` of at least 16 characters (32 in production).
 - **`Max microservice hop depth (4) exceeded` (HTTP `508`)**: Two services are calling each other in a cycle (for example `billing` -> `orders` -> `billing`). Break the cycle by passing required data as arguments or dispatching an async job on `Queue`.
-- **Forgetting `Mesh.boot_from_env()` in `bootstrap.lua`**: Without calling `Mesh.boot_from_env()` (or `Mesh.register(...)`), the gateway runs all functions locally in monolith mode.
+- **A function runs in the gateway though it has `-- @service`**: the service has no address. Start with `--split`, or set `LYN_SERVICE_MAP`.
+- **`LYN_SERVICE_SECRET is not set, so this node would refuse every call`**: `--service` needs the gateway's secret in its environment or `.env`.
+- **A call from Lua code stays local**: only calls from the browser go to another service. From server code, use `Mesh.call("billing", "ui.actions.billing.charge_subscription", { plan_id })`.
 
 ## Try It Yourself
 
-Annotate two functions in your starter app with `-- @service('reports')`, run `./bin/lynlua split:plan my-app`, generate a key with `./bin/lynlua service:keygen`, and test starting two terminals (`--service=reports --port=8081` and gateway on `--port=8000`).
+Annotate two functions in your starter app with `-- @service('reports')`, look at `./bin/lynlua split:plan my-app`, and start it with `./bin/lynlua serve my-app --split`. Stop the `reports` process by its pid and watch it come back.
 
 ## Next Steps
 

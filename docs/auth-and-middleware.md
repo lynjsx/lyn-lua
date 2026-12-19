@@ -187,6 +187,24 @@ Auth.revoke_token(token)
 Auth.revoke_user_tokens(user.id)
 ```
 
+### Type, Audience and Leeway
+
+```lua
+-- A link that resets a password, good for one hour
+local token = Auth.issue_token(user, { type = "password-reset", ttl = 3600 })
+local claims, why = Auth.verify_token(token, { type = "password-reset" })
+
+-- A sign-in for one API only
+local api_token = Auth.issue_token(user, { audience = "billing" })
+local signed_in = Auth.use_stateless_token(req, { audience = "billing" })
+```
+
+- **Type**: without `type`, a token is a sign-in (`"access"`), and only those pass `Auth.use_stateless_token`. A reset token can't sign anyone in, and a sign-in token can't reset a password.
+- **Audience**: a token that names one is refused everywhere that doesn't ask for exactly that one, and a check that asks for one refuses tokens without it.
+- **Leeway**: `verify_token` allows clocks to differ by 30 seconds, for `exp`, `iat` and `nbf` (`not_before` in `issue_token`). Pass `leeway = 0` to be strict; 300 is the most.
+
+A verified token can be used again until it expires. Call `Auth.revoke_token(token)` after a one-time token did its work.
+
 ---
 
 ## 3. OAuth 2.0 + PKCE (`S256`) Social Sign-In (`lyn.auth.oauth`)
@@ -276,40 +294,48 @@ end
 
 `Attributes` (`lyn.http.attributes`) enforces them in order: rate limit (`429` with `Retry-After`) -> authentication & ability gate (`401`/`403` or page redirect) -> granular RBAC `-- @permission` (`401`/`403`) -> named middlewares.
 
-### Global & Named Middleware (`app:use`, `Attributes.register_middleware`)
-
-A middleware is either a function `function(req, next_fn) ... return next_fn(req) end` or a table with `:handle(req, next_fn)`:
+### Middleware for Every Request (`project:use`)
 
 ```lua
+-- bootstrap.lua
 local Cors = require("lyn.http.cors")
-local SecurityHeaders = require("lyn.http.security_headers")
-local Attributes = require("lyn.http.attributes")
-local Auth = require("lyn.auth.auth")
 
--- Global middlewares applied to every HTTP request
-app:use(
-  Cors.new({
-    allowed_origins = { "https://app.example.com" },
-    allowed_methods = { "GET", "POST", "PUT", "DELETE", "OPTIONS" },
-    credentials = true,
-    max_age = 600,
-  }),
-  function(req, next_fn)
-    -- Authenticate Bearer tokens automatically on /api/* requests
-    if req.path:sub(1, 5) == "/api/" then
-      Auth.use_stateless_token(req)
+return function(project)
+  project:use(
+    Cors.new({ allowed_origins = { "https://app.example.com" }, credentials = true }),
+    function(req, next_fn)
+      if req.path:sub(1, 5) == "/api/" then Auth.use_stateless_token(req) end -- bearer tokens on the API
+      return next_fn(req)
     end
-    return next_fn(req)
-  end
-)
-
--- Named middleware referenced via `-- @middleware('audit_log')`
-Attributes.register_middleware("audit_log", function(req, next_fn)
-  local res = next_fn(req)
-  -- record method, path, status, user id
-  return res
-end)
+  )
+end
 ```
+
+A middleware is a function `function(req, next_fn) ... return next_fn(req) end`, or a table with `:handle(req, next_fn)`; the first one is the outermost. They run for pages, endpoints, server functions, live updates and files in `public/`, under `lynlua serve`, OpenResty and in tests; only Lyn's own browser files, Studio, hot reloading and the admin console stay outside. In your own start script, `app:use(...)` adds more after them.
+
+### Middleware for One Route or One Folder (`@middleware`)
+
+```lua
+-- bootstrap.lua
+local Attributes = require("lyn.http.attributes")
+
+return function(project)
+  Attributes.register_middleware("members", function(req, next_fn)
+    if Auth.guest() then return Response.redirect("/login") end
+    return next_fn(req)
+  end)
+end
+```
+
+```jsx
+-- ui/pages/members/Layout.lynl: runs for every page in ui/pages/members/ and the folders in it
+-- @middleware('members')
+function MembersLayout(children)
+  return (<main>{children}</main>)
+end
+```
+
+Write `-- @middleware('members')` above a page, an endpoint or a server function to guard only that one. On a layout it guards the **pages** in the folder, outer layouts first and each name once; the server functions those pages call are routes of their own, so each needs its own guard.
 
 Register named middleware in `bootstrap.lua`, before the first request. A route whose `-- @middleware('name')` was never registered answers `500` and logs `Unknown middleware 'name'`: the guard you wrote is missing, so the route fails closed instead of running unprotected.
 
@@ -317,7 +343,7 @@ Register named middleware in `bootstrap.lua`, before the first request. A route 
 
 ### Default Security Headers (`lyn.http.security_headers`)
 
-`App` applies `SecurityHeaders` automatically to every response (opt out with `app:without_security_headers()` or customize by passing your own `SecurityHeaders.new(overrides)` into `app:use(...)`):
+`App` applies `SecurityHeaders` automatically to every response (opt out with `app:without_security_headers()` or customize by passing your own `SecurityHeaders.new(overrides)` to `project:use(...)`):
 
 | Header | Default Value |
 | --- | --- |
@@ -332,12 +358,12 @@ Responses to a request with a cookie or `Authorization` header, or that set a co
 
 ### Changing a Default Header
 
-To change one default, add your own `SecurityHeaders` middleware: when the app sees one in `app:use(...)`, it doesn't add its own. A value of `""` removes a header. For example, an OAuth or payment popup that talks back through `window.opener` needs a looser opener policy:
+To change one default, add your own `SecurityHeaders` middleware: when the app sees one in `project:use(...)` or `app:use(...)`, it doesn't add its own. A value of `""` removes a header. For example, an OAuth or payment popup that talks back through `window.opener` needs a looser opener policy:
 
 ```lua
 local SecurityHeaders = require("lyn.http.security_headers")
 
-app:use(SecurityHeaders.new(
+project:use(SecurityHeaders.new( -- in bootstrap.lua
   { ["Cross-Origin-Opener-Policy"] = "same-origin-allow-popups" },
   { hsts = true } -- your own middleware doesn't read App.new's hsts option, so pass it here
 ))
@@ -381,7 +407,7 @@ local app = Lyn.App.new(project, {
 | --- | --- | --- |
 | Page, endpoint, RPC (also in a batch), admin function called from the console | refused with a redirect, `401`, `403` | refused, `429` |
 | Component inside a page | not rendered (a `@permission` fallback is shown) | compile error |
-| `Layout` | `@permission` hides the layout and the page in it; `@auth` is a compile error: put it on the pages | compile error |
+| `Layout` | `@permission` hides the layout and the page in it; `@auth` is a compile error: put it on the pages | `@middleware` runs for every page in the folder; `@rate_limit` is a compile error |
 | `NotFound` | `@permission` hides it; `@auth` is a compile error | compile error |
 | A server function your own Lua code calls, also `live(get_orders())` while a page renders | runs: guards check calls from outside, so guard the page too | runs |
 | A server function only your own code can reach | compile error | compile error |

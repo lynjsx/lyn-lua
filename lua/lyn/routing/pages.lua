@@ -66,7 +66,7 @@ function M.render(project, route, route_params, req, opts)
       if raw == nil then raw = req.query[p.name] end
       local v, fits = coerce_param(raw, p)
       if not fits then
-        if from_path then return M.render_not_found(project, req, opts) end
+        if from_path then return M.render_not_found(project, req, opts, true) end
         v = coerce_param(nil, p)
       end
       props[p.name] = v
@@ -90,7 +90,7 @@ function M.render(project, route, route_params, req, opts)
         return Response.redirect(body_res.url, body_res.status)
       end
       if Page.is_not_found_signal(body_res) then
-        return M.render_not_found(project, req, opts)
+        return M.render_not_found(project, req, opts, true)
       end
       error(body_res, 0)
     end
@@ -110,7 +110,7 @@ function M.render(project, route, route_params, req, opts)
           return Response.redirect(lres.url, lres.status)
         end
         if Page.is_not_found_signal(lres) then
-          return M.render_not_found(project, req, opts)
+          return M.render_not_found(project, req, opts, true)
         end
         error(lres, 0)
       end
@@ -177,19 +177,23 @@ function M.render(project, route, route_params, req, opts)
     return Response.new(opts.force_status or snap.status or 200, headers, doc)
   end
 
-  if opts.skip_attributes then
-    return execute_render()
-  end
-  return Attributes.wrap_http(route.meta, true, req, execute_render, "page " .. tostring(route.path))
+  -- The middlewares of the layouts (outermost first) run before the page's own guards
+  local outer = opts.inside_page and {} or route.layout_middlewares or {}
+  return Attributes.run_named(outer, req, function()
+    if opts.skip_attributes then return execute_render() end
+    return Attributes.wrap_http(route.meta, true, req, execute_render, "page " .. tostring(route.path), outer)
+  end)
 end
 
-function M.render_not_found(project, req, opts)
+-- inside_page: a page found out that there is nothing to show; the layouts' middlewares have run already.
+function M.render_not_found(project, req, opts, inside_page)
   local nf = project:routes().not_found
   if nf then
     local nf_opts = {}
     for k, v in pairs(opts or {}) do nf_opts[k] = v end
     nf_opts.force_status = 404
     nf_opts.skip_attributes = true
+    nf_opts.inside_page = inside_page
     return M.render(project, nf, {}, req, nf_opts)
   end
   return Response.html("<!doctype html><html><head><meta charset=\"utf-8\"><title>404 Not Found</title></head><body><h1>404 — Not Found</h1></body></html>", 404)

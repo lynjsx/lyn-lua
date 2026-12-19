@@ -26,6 +26,7 @@ The **Since** column says when a change arrived:
 - **v0.4.0**: the documentation review's changes.
 - **v0.5.0**: reactive `if`s, and conditions the server decides.
 - **v0.5.1**: the server relates conditions on state to each other.
+- **v0.6.0**: adds the cache, `lynlua test`, `serve --split` and `build --out` (below).
 
 ---
 
@@ -101,7 +102,7 @@ Also install OpenSSL's `libcrypto` on the server if it isn't there (it almost al
 | Change | Since | What you do |
 | --- | --- | --- |
 | **CSRF on endpoints.** `POST`, `PUT`, `PATCH` and `DELETE` endpoints refuse a browser request from another site with `403` (`Sec-Fetch-Site`, `Origin` or `Referer` says so), before the function runs. Same-origin pages, the browser runtime, clients without browser headers and Bearer-only requests without cookies aren't affected. | v0.1.0 | For a cross-origin API: list callers in `allowed_origins` / `LYN_ALLOWED_ORIGINS`, send `X-CSRF-Token`, or put `-- @csrf(false)` on a function that checks its own credentials (a webhook signature). ([Cross-site requests](endpoints.md#cross-site-requests)) |
-| **CORS mistakes are errors**: unknown options, and `*` (any origin) together with `credentials = true`. `null` never matches, and responses carry `Vary: Origin`. | v0.3.0 | List the exact origins. ([Auth & Middleware](auth-and-middleware.md#global--named-middleware-appuse-attributesregister_middleware)) |
+| **CORS mistakes are errors**: unknown options, and `*` (any origin) together with `credentials = true`. `null` never matches, and responses carry `Vary: Origin`. | v0.3.0 | List the exact origins. ([Auth & Middleware](auth-and-middleware.md#middleware-for-every-request-projectuse)) |
 | **RPC arguments are checked.** They are coerced to their `-- @param` types (`422` when they don't fit); extra positional or unknown named arguments are a `400` (variadic functions excepted). | v0.1.0 | Send what the function declares. ([How RPC arguments are checked](components.md#how-rpc-arguments-are-checked)) |
 | **A `@middleware` that refuses an RPC is heard**: the call fails with its status and its message (the `error` of a JSON response, or plain text), not always `Forbidden`. | v0.3.0 | Nothing, unless a client matched the text `Forbidden`. ([Where the guard annotations work](auth-and-middleware.md#where-the-guard-annotations-work)) |
 | **Each `@rate_limit` RPC has its own counter** (they shared one), and `@rate_limit` on routes counts per route and address: `/api/x/` and `/api/x` share one budget, an IPv6 `/64` is one address. | v0.1.0, v0.4.0 | Nothing. ([Rate limiting](auth-and-middleware.md#ratelimiter)) |
@@ -113,7 +114,7 @@ Also install OpenSSL's `libcrypto` on the server if it isn't there (it almost al
 | --- | --- | --- |
 | **An unregistered `-- @middleware('name')` is a `500`** (it was skipped, so the route ran unprotected). | v0.1.0 | Register it with `Attributes.register_middleware` in `bootstrap.lua`. |
 | **Guarded components can't be used in reactive markup** (`{open and <Salaries /> or nil}`): their content would be part of the page's JavaScript. | v0.3.0 | Render them outside that expression, or load the data from a guarded server function. |
-| **`@auth`, `@middleware` and `@rate_limit` on a layout or the 404 page are compile errors**, and so are guards on a function nobody outside can call. | v0.3.0 | Put them on the pages. ([Where the guard annotations work](auth-and-middleware.md#where-the-guard-annotations-work)) |
+| **`@auth` and `@rate_limit` on a layout, and guards on the 404 page, are compile errors** (`@middleware` on a layout works again since v0.6.0: it runs for the pages in the folder), and so are guards on a function nobody outside can call. | v0.3.0 | Put them on the pages. ([Where the guard annotations work](auth-and-middleware.md#where-the-guard-annotations-work)) |
 | **`Permissions.grant` and `resolve_using` called while handling a request last only for that request** (they gave the permission to every later visitor). | v0.3.0 | Call them in `bootstrap.lua`. ([Admin & RBAC](admin.md#programmatic-rbac-api-bootstraplua-seeding)) |
 | **Annotation arguments are plain values** (strings, numbers, booleans), finite numbers only. | v0.3.0 | Replace expressions with literal values. |
 
@@ -237,6 +238,25 @@ say, or makes the server and the browser agree.
 | **`lynlua check` reports a Lua syntax error at the `.lynl` line**, and the dev error page shows that source. | v0.4.0 | Nothing. |
 | **The dev profiler writes its file at most once a second**, and an unchanged project isn't reread on every request (a dev-mode request was several times slower than with `--no-hot`). | v0.4.0 | Nothing. |
 
+### Release v0.6.0
+
+Run `./bin/lynlua check` first: the first three rows can stop pages that worked by luck.
+
+| Change | Since | What you do |
+| --- | --- | --- |
+| **A name used twice is an error**: two server functions or two components with one name in different files. Calls from other files silently got the file loaded last. The message names both places, and pages don't open until it is fixed. | v0.6.0 | Rename one. Layouts and the 404 page may share names. |
+| **Two routes with the same method and path are an error**, also a page and a `GET` endpoint. One of them never answered. | v0.6.0 | Change one path. A page made by an older `make:crud` has this mistake: move its endpoint to `/api/...`. |
+| **`live(channel, value)` with state in the channel is a compile error.** The page stayed on the first channel. | v0.6.0 | Put the id in the page's path, as in [Live](live.md). |
+| **Guard problems stay until they are fixed**: they were reported on the first request only, and later requests ran. | v0.6.0 | Fix what `check` names. |
+| **`Cache` is a name in every `.lynl` file**, like `Page`. | v0.6.0 | Nothing; a `Cache` of your own in a file still wins there. |
+| **API tokens have a type and an audience.** `Auth.verify_token` refuses a token with an `aud` claim unless you ask for that audience, and one whose `typ` claim isn't `access` unless you ask for that type. Clocks may differ by 30 seconds, so a token lives up to 30 seconds longer. Older tokens without these claims still work. | v0.6.0 | Pass `{ audience = ..., type = ... }`, or `leeway = 0`. ([Tokens](auth-and-middleware.md#type-audience-and-leeway)) |
+| **`schedule:run` exits with 1 when a task failed**, and `schedule:work` keeps running (it was one pass). | v0.6.0 | In a crontab use `schedule:run`, not `schedule:work`. |
+| **Jobs publish `failed` and `retrying`** on their `job:` channel too. | v0.6.0 | Handle them if you read these events yourself. |
+| **A `--service` node answers only its own server functions** and `/_lyn/health`; pages, endpoints and files are `404`. It doesn't start without `LYN_SERVICE_SECRET`. | v0.6.0 | Point health checks at `/_lyn/health`, and serve pages from the gateway. ([Microservices](microservices.md)) |
+| **`LYN_SERVICE_NAME` and `LYN_SERVICE_MAP` count without `Mesh.boot_from_env()`.** | v0.6.0 | Unset them where they shouldn't apply. The call may stay. |
+| **`Mailer.use_smtp` without a `stream_factory` sends** through `curl`, encrypted to every host but this one (it raised an error). | v0.6.0 | Nothing. ([Mail](mail.md#encrypting-smtp-tls-and-starttls)) |
+| **Live streams go through the app's middleware** (`app:use`, `project:use`). | v0.6.0 | Let `/_lyn/live` pass where it should. |
+
 ### Reactive `if`s
 
 | Change | Since | What you do |
@@ -275,9 +295,8 @@ say, or makes the server and the browser agree.
   (`apt install libssl3`, `dnf install openssl-libs`, `brew install openssl@3`) or set `LYN_LIBCRYPTO` to the library's
   path. On macOS the system `/usr/lib/libcrypto.dylib` is never loaded (it aborts the process), so Homebrew or MacPorts
   OpenSSL is needed.
-- **`SMTP: refusing to send AUTH credentials over an unencrypted connection to ...`**: your `stream_factory` returns a
-  plain TCP stream and the server didn't offer STARTTLS (or the stream has no `starttls()`). Use port 465 with a TLS
-  stream (`tls = true`), a stream with a verifying `starttls()`, an HTTP provider (Resend, Postmark, Mailgun), or a
+- **`SMTP: refusing to send AUTH credentials over an unencrypted connection to ...`**: use `encryption = "tls"` or
+  `"ssl"` in `Mailer.use_smtp` (Lyn then connects through `curl`), an HTTP provider (Resend, Postmark, Mailgun), or a
   local relay on `127.0.0.1`. `allow_insecure_auth = true` is only for a relay on a network you trust.
 - **`Outbound request to private/loopback address is blocked: ...`**: the host resolves to an internal address. For
   your own internal service, pass `allow_private = true` on that call; never for URLs a user typed.

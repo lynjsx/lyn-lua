@@ -126,8 +126,51 @@ M.HttpApiTransport = HttpApiTransport
 local SmtpTransport = {}
 SmtpTransport.__index = SmtpTransport
 
+local function is_loopback_host(h)
+  h = tostring(h or ""):lower()
+  return h == "localhost" or h == "127.0.0.1" or h == "::1" or h == "[::1]"
+end
+
+local ENCRYPTION = { tls = "tls", starttls = "tls", ssl = "ssl", smtps = "ssl", none = "none" }
+local DEFAULT_PORTS = { tls = 587, ssl = 465, none = 25 }
+
+-- "tls": STARTTLS, required; "ssl": TLS from the start (port 465); "none": plain text. Without a choice: "ssl" on
+-- port 465, plain text to this machine, "tls" to every other host.
+local function pick_encryption(opts)
+  local want = opts.encryption
+  if want == nil or want == "" then
+    if tonumber(opts.port) == 465 then return "ssl" end
+    if opts.require_tls ~= true and is_loopback_host(opts.host or "127.0.0.1") then return "none" end
+    return "tls"
+  end
+  local got = type(want) == "string" and ENCRYPTION[want:lower()]
+  if not got then error("SMTP: encryption is \"tls\" (STARTTLS), \"ssl\" (port 465) or \"none\", not " .. tostring(want), 3) end
+  if got == "none" and opts.require_tls then error("SMTP: require_tls and encryption = \"none\" contradict each other", 3) end
+  return got
+end
+
+-- With a stream_factory the mail goes over your own connection (see below); without one, through curl.
 function SmtpTransport.new(opts)
   opts = opts or {}
+  if not opts.stream_factory then
+    local mode = opts.auth_mode
+    if mode ~= nil and mode ~= "plain" and mode ~= "login" then
+      error("SMTP: auth_mode is \"plain\" or \"login\", not " .. tostring(mode), 2)
+    end
+    local encryption = pick_encryption(opts)
+    return setmetatable({
+      host = opts.host or "127.0.0.1",
+      port = tonumber(opts.port) or DEFAULT_PORTS[encryption],
+      encryption = encryption,
+      username = opts.username ~= "" and opts.username or nil,
+      password = opts.password,
+      helo = opts.helo,
+      auth_mode = mode,
+      ca_file = opts.ca_file,
+      timeout = opts.timeout,
+      allow_insecure_auth = opts.allow_insecure_auth == true,
+    }, SmtpTransport)
+  end
   return setmetatable({
     host = opts.host or "127.0.0.1",
     port = tonumber(opts.port) or 25,
@@ -146,11 +189,6 @@ end
 -- offers it and the stream has starttls() (which must do the TLS handshake AND verify the certificate), it is used
 -- automatically. AUTH over plain text is refused unless the host is loopback or allow_insecure_auth is set.
 -- require_tls refuses to send anything over an unencrypted connection.
-local function is_loopback_host(h)
-  h = tostring(h or ""):lower()
-  return h == "localhost" or h == "127.0.0.1" or h == "::1" or h == "[::1]"
-end
-
 local function check_address(addr)
   addr = tostring(addr or "")
   if addr == "" or addr:find("[%z\1-\32<>\127]") then
@@ -188,10 +226,25 @@ function SmtpTransport:_cmd(stream, cmd, expected_code)
   return self:_expect(stream, expected_code)
 end
 
-function SmtpTransport:send(message)
-  if not self.stream_factory then
-    error("SmtpTransport requires stream_factory or configure Resend/Postmark/Mailgun/Log transport")
+function SmtpTransport:_send_with_curl(message)
+  if self.username and self.encryption == "none" and not self.allow_insecure_auth and not is_loopback_host(self.host) then
+    error("SMTP: refusing to send AUTH credentials over an unencrypted connection to " .. tostring(self.host)
+      .. " (use encryption = \"tls\" or \"ssl\", or allow_insecure_auth for a trusted relay)", 0)
   end
+  local recipients = {}
+  for _, rcpt in ipairs(message:all_recipients()) do recipients[#recipients + 1] = check_address(rcpt) end
+  if #recipients == 0 then error("SMTP: the message has no recipients", 0) end
+  return require("lyn.mail.smtp_curl").send({
+    host = self.host, port = self.port, encryption = self.encryption, helo = self.helo,
+    username = self.username, password = self.password, auth_mode = self.auth_mode,
+    ca_file = self.ca_file, timeout = self.timeout,
+    from = check_address(message._from and message._from.email or "noreply@localhost"),
+    recipients = recipients, mime = message:to_mime(),
+  })
+end
+
+function SmtpTransport:send(message)
+  if not self.stream_factory then return self:_send_with_curl(message) end
   local stream = self.stream_factory(self.host, self.port)
   local ok, err = pcall(function()
     self:_expect(stream, 220)

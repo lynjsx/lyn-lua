@@ -2031,6 +2031,8 @@ function M.compile(C)
       local tail = ""
       if l.rpc_fn then
         local fqn = C.resolve_server_fn(l.rpc_fn)
+        -- job_progress() is Lyn's own: the registry has an RPC for it that checks who may see the job
+        if not fqn and l.rpc_fn == "job_progress" then fqn = "job_progress" end
         if fqn then C.server_functions[fqn] = true end
         tail = ", " .. lq(fqn or l.rpc_fn) .. ", {" .. one_line(l.rpc_args or "") .. "}"
       end

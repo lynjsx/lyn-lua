@@ -258,6 +258,8 @@ local function cfg_quote(s)
   return '"' .. tostring(s):gsub("[\r\n%z]", ""):gsub("\\", "\\\\"):gsub('"', '\\"') .. '"'
 end
 
+M.cfg_quote = cfg_quote
+
 local function curl_path()
   if curl_checked == nil then
     local ChildProcess = require("lyn.util.child_process")
@@ -265,6 +267,7 @@ local function curl_path()
   end
   return curl_checked or nil
 end
+M.curl_path = curl_path
 
 -- Execute an HTTP request: accepts either request(opts) or request(method, url, opts)
 function M.request(method_or_opts, url_opt, opts)

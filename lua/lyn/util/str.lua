@@ -311,7 +311,10 @@ end
 
 function M.pascal_case(s)
   local res = tostring(s or ""):gsub("[^A-Za-z0-9]+", " ")
-  return (res:gsub("(%a)([%w]*)", function(a, b) return a:upper() .. b:lower() end):gsub("%s+", ""))
+  return (res:gsub("(%a)([%w]*)", function(a, b)
+    -- "NoteCard" keeps its capitals; "NOTE" has none to keep
+    return a:upper() .. (b:find("%l") and b or b:lower())
+  end):gsub("%s+", ""))
 end
 
 function M.pluralize(word)
@@ -507,6 +510,18 @@ function M.map(list, fn)
   local out = {}
   for i, v in ipairs(list or {}) do out[i] = fn(v, i) end
   return out
+end
+
+-- `s` as a Lua pattern that matches exactly `s`
+function M.lua_pattern(s)
+  return (s:gsub("%%", "%%%%"):gsub("[%^%$%(%)%.%[%]%*%+%-%?]", "%%%0"):gsub("%z", "%%z"))
+end
+
+function M.contains_value(list, value)
+  for _, v in ipairs(list or {}) do
+    if v == value then return true end
+  end
+  return false
 end
 
 return M

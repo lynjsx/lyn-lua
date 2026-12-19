@@ -13,6 +13,20 @@ The built-in `./bin/lynlua serve` server is awesome for local development, proto
 - How to embed single reactive `.lynl` islands inside Lapis or other Lua template engines via `OpenResty.island()`.
 - Production checklists for `project:freeze()`, `APP_ENV=production`, static assets, and `App:admin()`.
 
+## Without Nginx: A Folder You Can Copy (`build --out`)
+
+```bash
+./bin/lynlua build my-app --out=dist
+rsync -a dist/ server:/srv/my-app/          # without --delete: the server's own files stay
+ssh server 'cd /srv/my-app && ./lynlua migrate && ./start --host=127.0.0.1 --port=8000'
+```
+
+`dist` holds the app, the framework and two scripts: `./start` serves the app in production mode, with every page compiled once at the start, and `./lynlua` runs the other commands (`migrate`, `queue:work`, `schedule:work`). The server needs LuaJIT 2.1, `libsqlite3`, `libcrypto` and `curl`, but no lyn-lua checkout.
+
+- **Left out**: `.env` files, keys, databases and logs (the command lists them), and the folders `storage/`, `tests/`, `node_modules/` and hidden ones. Put the server's settings in `app/.env`; without an `APP_KEY` of 32 bytes it doesn't start.
+- **Building again** into the same folder replaces what the last build wrote and leaves everything else, so `app/.env` and `app/storage/` survive an update. Restart the app afterwards.
+- It is one process that answers one request at a time, over plain HTTP. Put a proxy with HTTPS in front (and set `LYN_TRUSTED_PROXIES`); for several workers use OpenResty, with `lua_package_path` on `lyn/lua` and the app in `app/`.
+
 ## Full-App Deployment in OpenResty (`handle_ngx`)
 
 ### 1. Create a Production Boot Module (`openresty_app.lua`)
@@ -37,7 +51,7 @@ local app = Lyn.App.new(project, {
   -- trusted_proxies = { "10.0.0.0/8" },     -- only if a load balancer sits in front of nginx
 })
 
--- Optional global middleware
+-- Middleware only this server needs (the app's own belongs in bootstrap.lua: project:use)
 app:use(Cors.new({ allowed_origins = { "https://app.example.com" }, credentials = true }))
 
 -- Enable production Admin Console (requires ability, guard, authenticate, or LYN_ADMIN_PASSWORD)

@@ -1,7 +1,14 @@
 #!/usr/bin/env luajit
-local script_path = arg[0] or "bin/lynlua"
-local dir = script_path:match("^(.*)/[^/]+$") or "."
-local root = dir:gsub("/bin$", "")
+-- The real path of this file, so it finds its lua/ folder however it was called: from any folder, or through a symlink
+local ffi = require("ffi")
+ffi.cdef("char *realpath(const char *path, char *resolved_path); void free(void *ptr);")
+local path = arg[0] or "bin/lynlua"
+local real = ffi.C.realpath(path, nil)
+if real ~= nil then
+  path = ffi.string(real)
+  ffi.C.free(real)
+end
+local root = path:match("^(.*)/bin/[^/]+$") or ".."
 package.path = root .. "/lua/?.lua;" .. root .. "/lua/?/init.lua;" .. package.path
 
 local Cli = require("lyn.cli.application")

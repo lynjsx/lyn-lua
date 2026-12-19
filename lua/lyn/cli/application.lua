@@ -20,6 +20,12 @@ local str = require("lyn.util.str")
 local M = {}
 M.__index = M
 
+-- Flags without a value: what follows them is an argument of its own.
+local BOOLEAN_FLAGS = {
+  ["no-hot"] = true, force = true, virtual = true, auth = true, minimal = true, api = true, saas = true, all = true,
+  once = true, split = true, freeze = true,
+}
+
 local function parse_args(argv)
   local cmd = argv[1] or "help"
   local pos = {}
@@ -33,7 +39,7 @@ local function parse_args(argv)
         flags[k] = v
       else
         local key = a:sub(3)
-        if argv[i + 1] and argv[i + 1]:sub(1, 1) ~= "-" and key ~= "no-hot" and key ~= "force" and key ~= "virtual" and key ~= "auth" and key ~= "minimal" and key ~= "api" and key ~= "saas" and key ~= "all" and key ~= "once" then
+        if argv[i + 1] and argv[i + 1]:sub(1, 1) ~= "-" and not BOOLEAN_FLAGS[key] then
           flags[key] = argv[i + 1]
           i = i + 1
         else
@@ -67,6 +73,82 @@ function M:_load_project(dir_opt)
   return Project.new(root)
 end
 
+-- Runs the tasks that are due now and says what happened. Returns false when one failed.
+function M:_run_schedule()
+  return self:_report_schedule(Schedule.run_due())
+end
+
+function M:_report_schedule(results)
+  local done, failed, skipped = 0, 0, 0
+  for _, r in ipairs(results) do
+    if r.status == "error" then
+      failed = failed + 1
+      self.err("Scheduled task '" .. r.name .. "' failed: " .. tostring(r.error))
+    elseif r.status == "skipped_overlap" then
+      skipped = skipped + 1
+      self.out("Skipped '" .. r.name .. "': its last run hasn't finished")
+    else
+      done = done + 1
+    end
+  end
+  self.out("Ran " .. done .. " scheduled task(s)" .. (failed > 0 and ", " .. failed .. " failed" or "")
+    .. (skipped > 0 and ", " .. skipped .. " skipped" or ""))
+  return failed == 0
+end
+
+-- The lyn-lua folder this file is in
+local function framework_dir()
+  return fs.realpath((debug.getinfo(1, "S").source:gsub("^@", ""):gsub("lua/lyn/cli/application%.lua$", "") .. "."))
+end
+
+-- The node of one service: no hot reloading, Studio or admin console.
+function M:_serve_node(app, host, port)
+  local Split = require("lyn.service.split")
+  if not ServiceAuth.secret() then
+    self.err("LYN_SERVICE_SECRET is not set, so this node would refuse every call: give it the gateway's (lynlua service:keygen makes one)")
+    return 1
+  end
+  local orphaned = Split.orphan_check()
+  if not orphaned then self.out(string.format("Service '%s' listening on http://%s:%d", Mesh.self_name(), host, port)) end
+  io.stdout:flush()
+  app:serve({ host = host, port = port, quiet = true, on_tick = orphaned })
+  return 0
+end
+
+-- The gateway, with the node(s) of every @service next to it.
+function M:_serve_split(project, app, host, port, flags)
+  local Split = require("lyn.service.split")
+  local DevServer = require("lyn.http.dev_server")
+  project:refresh()
+  local luajit = arg and arg[-1] or "luajit"
+  local framework = framework_dir()
+  self.out("Lyn Lua services:")
+  local split = Split.new({
+    replicas = flags.replicas, first_port = tonumber(flags["service-port"]), taken = port,
+    out = self.out, err = self.err,
+    command = function(service, node_port)
+      return { luajit, fs.join(framework, "bin", "lynlua"), "serve", "--dir=" .. project.root,
+        "--service=" .. service, "--port=" .. node_port, flags.freeze and "--freeze" or "--no-hot" }
+    end,
+  })
+  if not split then
+    self.out("  none: no function has -- @service('name'), so everything runs in this process")
+    app:serve({ host = host, port = port })
+    return 0
+  end
+  local server = DevServer.new(app, { host = host, port = port, on_tick = function() split:tick() end })
+  server:bind() -- before the nodes start: a port in use shows first
+  local ok, err = pcall(function()
+    split:start()
+    self.out(string.format("  %-12s http://%s:%d", "gateway", host, server.bound_port))
+    io.stdout:flush()
+    server:start()
+  end)
+  split:stop()
+  if not ok then error(err, 0) end
+  return 0
+end
+
 function M:run(argv)
   local cmd, pos, flags = parse_args(argv or {})
 
@@ -75,16 +157,17 @@ function M:run(argv)
     self.out("Commands:")
     self.out("  new <dir> [--minimal|--api|--saas]   Scaffold a new Lyn Lua app")
     self.out("  compile <file.lynl>                Compile a single .lynl file and inspect output")
-    self.out("  build [dir]                          Compile all .lynl files and write cache")
-    self.out("  serve [dir] [--host=127.0.0.1] [--port=8000] [--no-hot] [--split] [--service=name]")
+    self.out("  build [dir] [--out=dist]             Compile all .lynl files; --out writes a folder to deploy")
+    self.out("  serve [dir] [--host=127.0.0.1] [--port=8000] [--no-hot] [--split [--replicas=1]] [--service=name]")
     self.out("  check [dir]                          Static diagnostics across all .lynl files")
+    self.out("  test [file...] [--filter=text]       Run the app's tests/test_*.lua")
     self.out("  list [dir]                           List pages, endpoints, and RPC functions")
     self.out("  cache [dir] / clear [dir]            Pre-warm or clear .lyn/cache")
     self.out("  make <Name> | make:model | make:crud | make:migration")
     self.out("  ui:list | ui:add | ui:export | ui:install")
     self.out("  migrate | migrate:rollback | migrate:status")
     self.out("  queue:work | queue:status | queue:failed | queue:retry")
-    self.out("  schedule:list | schedule:run | schedule:work")
+    self.out("  schedule:list | schedule:run | schedule:work [--once]")
     self.out("  split:plan | service:keygen | lsp | hmr | version")
     return 0
   end
@@ -122,6 +205,24 @@ function M:run(argv)
     return 0
   end
 
+  if cmd == "test" then
+    -- Before .env is read: a test never runs as production
+    for _, name in ipairs({ "APP_ENV", "LYN_ENV" }) do fs.setenv(name, "testing") end
+    local Runner = require("lyn.testing.runner")
+    local root = self:_load_project(flags.dir).root
+    local files, why = Runner.resolve(root, pos, self.cwd)
+    if not files then self.err(why); return 1 end
+    if #files == 0 then
+      self.err("No tests: write one in tests/test_*.lua (see docs/testing.md)")
+      return 1
+    end
+    local _, failed = Runner.run({
+      root = root, files = files, filter = type(flags.filter) == "string" and flags.filter or nil,
+      out = self.out, err = self.err, make_project = function() return self:_load_project(flags.dir) end,
+    })
+    return failed == 0 and 0 or 1
+  end
+
   if cmd == "lsp" then
     LspServer.new():run_stdio()
     return 0
@@ -136,6 +237,16 @@ function M:run(argv)
       return 1
     end
     self.out(string.format("Built %d file(s) in %.1f ms", res.compiled_files, res.duration_ms))
+    if flags.out then
+      if cmd ~= "build" or flags.out == true or flags.out == "" then self.err("Usage: lynlua build [dir] --out=dist"); return 1 end
+      local out = str.starts_with(flags.out, "/") and flags.out or fs.join(self.cwd, flags.out)
+      local ok, made = pcall(require("lyn.cli.deploy").build, project, framework_dir(), out)
+      if not ok then self.err(tostring(made)); return 1 end
+      self.out(string.format("Wrote %d file(s) to %s: copy it to the server and run ./start there", made.files, made.out))
+      if #made.left_out > 0 then
+        self.out("Left out (secrets or local data): " .. table.concat(made.left_out, ", "))
+      end
+    end
     return 0
   end
 
@@ -282,9 +393,22 @@ function M:run(argv)
       for _, t in ipairs(Schedule.tasks()) do
         self.out(string.format("  %-15s %s %s", t.expression, t.name, t.description))
       end
+    elseif cmd == "schedule:run" or flags.once then
+      if not self:_run_schedule() then return 1 end
     else
-      local ran = Schedule.run_due()
-      self.out("Ran " .. #ran .. " scheduled task(s)")
+      if #Schedule.tasks() == 0 then
+        self.err("No scheduled tasks: register them in bootstrap.lua with Schedule.call or Schedule.job")
+        return 1
+      end
+      self.out("Running " .. #Schedule.tasks() .. " scheduled task(s) when they are due. Ctrl-C stops.")
+      io.stdout:flush()
+      Schedule.work({ report = function(results, minute)
+        if #results > 0 then
+          self.out(os.date("%Y-%m-%d %H:%M", minute))
+          self:_report_schedule(results)
+          io.stdout:flush()
+        end
+      end })
     end
     return 0
   end
@@ -308,12 +432,29 @@ function M:run(argv)
   end
 
   if cmd == "serve" then
+    if flags.freeze then flags["no-hot"] = true end
     local app = App.new(project)
+    if flags.freeze then
+      -- Compiled once, here: later changes to the files are not looked at
+      local problems = project:freeze()
+      if #problems > 0 then
+        for _, p in ipairs(problems) do self.err(tostring(p)) end
+        return 1
+      end
+    end
+    if flags.service == true or flags.service == "" then self.err("--service needs a name: --service=billing"); return 1 end
     if flags.service then Mesh.identify(flags.service) end
-    if not flags["no-hot"] then app:hot() end
     local host = flags.host or "127.0.0.1"
     local port = tonumber(flags.port) or 8000
-    self.out(string.format("Lyn Lua dev server listening on http://%s:%d (Studio: /_lyn/studio, Admin: /_lyn/admin)", host, port))
+    if Mesh.is_isolated_service() then
+      if flags.split then self.err("--split starts the services itself: leave out --service and LYN_SERVICE_NAME"); return 1 end
+      return self:_serve_node(app, host, port)
+    end
+    if not flags["no-hot"] then app:hot() end
+    if flags.split then return self:_serve_split(project, app, host, port, flags) end
+    self.out(string.format("Lyn Lua %s on http://%s:%d%s", flags["no-hot"] and "serving" or "dev server listening", host, port,
+      flags["no-hot"] and "" or " (Studio: /_lyn/studio, Admin: /_lyn/admin)"))
+    io.stdout:flush()
     app:serve({ host = host, port = port })
     return 0
   end

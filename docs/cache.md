@@ -6,18 +6,16 @@ Caching avoids doing the same expensive work twice — whether that is recompili
 
 - How Lyn Lua's built-in `.lynl` compilation cache (`.lyn/cache` or `.lyn-cache`) works and how to freeze it for production.
 - How HTTP caching (`ETag` / `304 Not Modified` and `Cache-Control`) reduces bandwidth for static files, browser runtime assets, and `live()` polling.
-- How to implement a clean TTL in-process LuaJIT cache and a persistent SQLite cache table using `db()`.
-- How to talk to Redis over pure-Lua TCP RESP2 (`lyn.live.redis_transport`) and use `ngx.shared` when deployed on OpenResty.
+- How to keep slow results with `Cache.remember`, in memory, in files, in Redis or in an OpenResty shared dictionary.
 - How internal caches (`Auth`, `Permissions`, `RemoteRegistry`, `BrowserRuntime`) behave and when to call `clear_cache()`.
 
-## Mental Model: Four Caching Layers
+## Mental Model: Three Caching Layers
 
 | Layer | Lifetime | Shared Across Processes? | Best For |
 | --- | --- | --- | --- |
 | **1. Compiler Cache (`.lyn/cache`)** | Disk (across restarts) | Yes | Compiled `.lynl` -> `.lua` files (`lynlua build`, `project:freeze()`) |
 | **2. HTTP Cache (`Cache-Control`, `ETag`)** | Browser / CDN | N/A (client-side) | Static files in `public/`, `/_lyn/lyn.js?v=...`, `GET /_lyn/live` `304` responses |
-| **3. In-Process LuaJIT Table** | Worker memory | Single process (or `ngx.shared` in OpenResty) | Fast read-heavy lookups (config, computed stats, feature flags) |
-| **4. Persistent SQLite / Redis** | Disk / Network | Yes (multi-worker / multi-node) | Cross-restart caches, rate limits, distributed state |
+| **3. Application cache (`Cache`)** | Memory, files or Redis | Depends on the store | Slow queries, answers of other companies' APIs |
 
 ---
 
@@ -90,174 +88,65 @@ end
 
 ---
 
-## 3. In-Process LuaJIT TTL Cache Pattern (Read-Through `remember`)
-
-Because LuaJIT runs inside a persistent long-lived server process (both `./bin/lynlua serve` and OpenResty workers), a tiny Lua module gives you nanosecond-speed in-memory caching with TTL expiration and tag invalidation:
+## 3. The Application Cache (`Cache`)
 
 ```lua
--- app/cache.lua
-local M = {}
-local entries = {} -- key -> { value = any, expires_at = int, tags = { [tag] = true } }
-
-function M.get(key)
-  local item = entries[key]
-  if not item then return nil end
-  if item.expires_at and item.expires_at <= os.time() then
-    entries[key] = nil
-    return nil
-  end
-  return item.value
-end
-
-function M.put(key, value, ttl_seconds, tags)
-  local tag_set = {}
-  for _, t in ipairs(tags or {}) do tag_set[t] = true end
-  entries[key] = {
-    value = value,
-    expires_at = ttl_seconds and (os.time() + ttl_seconds) or nil,
-    tags = tag_set,
-  }
-  return value
-end
-
-function M.remember(key, ttl_seconds, compute_fn, tags)
-  local hit = M.get(key)
-  if hit ~= nil then return hit end
-  return M.put(key, compute_fn(), ttl_seconds, tags)
-end
-
-function M.forget(key)
-  entries[key] = nil
-end
-
-function M.flush_tag(tag)
-  for k, item in pairs(entries) do
-    if item.tags[tag] then entries[k] = nil end
-  end
-end
-
-function M.flush()
-  entries = {}
-end
-
-return M
-```
-
-Use it inside any server function or endpoint — and invalidate it whenever you write to the underlying table:
-
-```lua
-local AppCache = require("app.cache")
-
 function dashboard_metrics()
-  return AppCache.remember("dashboard:metrics", 60, function()
+  return Cache.remember("dashboard:metrics", 60, function()
     return {
       users = db("users"):count(),
       open_tasks = db("tasks"):where("status", "!=", "done"):count(),
-      completed = db("tasks"):where("status", "done"):count(),
     }
-  end, { "tasks" })
+  end)
 end
 
 function complete_task(id)
   db("tasks"):where("id", id):update({ status = "done" })
-  AppCache.flush_tag("tasks") -- immediately invalidate stale metrics!
+  Cache.forget("dashboard:metrics") -- the next visitor sees the new numbers
   return { ok = true }
 end
 ```
 
----
+`Cache.remember(key, seconds, fn)` gives the kept value, or runs `fn` and keeps what it returns. `Cache` is there in every `.lynl` file and in `bootstrap.lua`; other Lua files use `require("lyn.cache")`.
 
-## 4. Persistent SQLite Cache Table Pattern
+| Call | What it does |
+| --- | --- |
+| `Cache.remember(key, ttl, fn)` | The kept value, or `fn()`'s, kept for `ttl` seconds. An error in `fn` is raised and nothing is kept; nor is `nil`. |
+| `Cache.get(key, default)` | The value, or `default` (or `nil`) when there is none. |
+| `Cache.put(key, value, ttl)` | Keeps a value for `ttl` seconds; without `ttl`, until it is forgotten. `false` when the store couldn't take it. |
+| `Cache.has(key)` | Whether there is a value. |
+| `Cache.forget(key)` | Deletes one value. `false` when the store couldn't be reached: the old value may come back. |
+| `Cache.flush()` | Deletes every value of this cache. |
 
-When you want cached values to survive server restarts or be shared across multiple processes (such as your web server and a `queue:work` process) without adding Redis, store them in a SQLite table using `Schema` and `db():upsert(...)`:
+Values are kept as JSON in every store: strings (UTF-8), numbers, booleans and tables of them. You get a copy, so changing it doesn't change the cache; functions and binary data are refused with an error.
+
+### Choosing a Store
+
+Memory is the default and needs no setup. Choose another one in `bootstrap.lua`:
 
 ```lua
--- app/db_cache.lua
-local Schema = require("lyn.db.schema")
-local Db = require("lyn.db.db")
-local json = require("lyn.util.json")
-
-local M = {}
-
-function M.ensure_table()
-  Schema.create("_app_cache", function(t)
-    t:string("key", 191):unique()
-    t:text("value")
-    t:integer("expires_at")
-    t:index("expires_at")
-  end, { if_not_exists = true })
+return function(project)
+  Cache.use_file(project.root .. "/storage/cache")     -- or one of these:
+  -- Cache.use_memory({ max_entries = 10000 })
+  -- Cache.use_redis({ host = env("REDIS_HOST", "127.0.0.1"), password = env("REDIS_PASSWORD"), prefix = "shop:" })
+  -- Cache.use_shared("lyn_cache")                     -- OpenResty: lua_shared_dict lyn_cache 32m;
 end
-
-function M.put(key, value, ttl_seconds)
-  M.ensure_table()
-  local exp = os.time() + (tonumber(ttl_seconds) or 300)
-  Db.table("_app_cache"):upsert(
-    { key = key, value = json.encode(value), expires_at = exp },
-    { "key" },
-    { "value", "expires_at" }
-  )
-end
-
-function M.get(key)
-  M.ensure_table()
-  local row = Db.table("_app_cache"):where("key", key):first()
-  if not row then return nil end
-  if tonumber(row.expires_at) <= os.time() then
-    Db.table("_app_cache"):where("key", key):delete()
-    return nil
-  end
-  local val, err = json.decode(row.value)
-  return not err and val or nil
-end
-
-function M.prune()
-  M.ensure_table()
-  return Db.table("_app_cache"):where("expires_at", "<=", os.time()):delete()
-end
-
-return M
 ```
 
-Combine `M.prune()` with a scheduled task (`Schedule.call("cache:prune", DbCache.prune):hourly()`) so expired rows stay tidy automatically!
+| Store | Who shares it | Notes |
+| --- | --- | --- |
+| `use_memory` | This process | Gone after a restart. When it is full, the tenth that was stored longest ago makes room. |
+| `use_file` | All processes of one machine | Survives restarts. Private files (0600) in a private directory. |
+| `use_redis` | All machines | `host`, `port`, `username`, `password`, `db`, `prefix` (`"lyn:cache:"`), `timeout_ms` (1000). |
+| `use_shared` | All workers of one OpenResty server | Nginx drops the least used values when the dictionary is full. |
+
+Redis is spoken to over a plain TCP socket, **without TLS**: keep it on the same machine or a private network. When it can't be reached, every read is a miss for the next 2 seconds and the error goes to the log, so pages get slower but still work. Under OpenResty that socket blocks the worker while it waits; pass `executor = function(cmd, ...) ... end` with `lua-resty-redis` there.
+
+Two processes that miss at the same moment both run `fn`. `Cache.flush()` on Redis deletes only the keys under `prefix`, so give each app its own.
 
 ---
 
-## 5. Pure-Lua Redis RESP2 & OpenResty `ngx.shared`
-
-### Pure-Lua RESP2 Codec (`lyn.live.redis_transport`)
-
-Lyn Lua ships a zero-dependency RESP2 wire encoder/decoder (`RedisTransport.encode_command(...)` and `RedisTransport.decode_reply(buf)`) for talking to Redis, Valkey, or Dragonfly over raw sockets or an OpenResty `resty.redis` executor:
-
-```lua
-local RedisTransport = require("lyn.live.redis_transport")
-
--- Encode standard Redis RESP2 frames with zero external libraries:
-local wire_set = RedisTransport.encode_command("SET", "pricing:v1", '{"pro":29}', "EX", "300")
-local wire_get = RedisTransport.encode_command("GET", "pricing:v1")
-
--- Decode RESP2 replies (+Simple, -Error, :Integer, $Bulk, *Array):
-local value, next_pos, err = RedisTransport.decode_reply("$10\r\n{\"pro\":29}\r\n")
-```
-
-### Shared-Memory Cache on OpenResty (`ngx.shared.DICT`)
-
-When deploying on OpenResty with multiple Nginx worker processes, Lua module locals are per-worker, whereas `ngx.shared.DICT` is shared atomically across **all** workers on that host:
-
-```nginx
-http {
-  lua_shared_dict lyn_cache 32m;
-}
-```
-
-```lua
-local dict = ngx.shared.lyn_cache
-dict:set("catalog:v1", json.encode(data), 300) -- TTL 300 seconds
-local raw = dict:get("catalog:v1")
-```
-
----
-
-## 6. Built-In Framework Internal Caches
+## 4. Built-In Framework Internal Caches
 
 Lyn Lua maintains small internal caches for speed and clears request-scoped ones automatically at the start of every `App:handle(req)` call:
 
@@ -272,12 +161,12 @@ Lyn Lua maintains small internal caches for speed and clears request-scoped ones
 ## Common Mistakes & Troubleshooting
 
 - **Caching per-user private data under a shared key**: Never cache user-specific data under `"dashboard"`; always scope the key by user ID (`"dashboard:user:" .. tostring(user.id)`), and never set `Cache-Control: public` on authenticated responses (use `Cache-Control: private, no-store`).
-- **Forgetting to invalidate on write**: Whenever you add a cache read (`AppCache.remember("tasks:summary", ...)`), immediately write the matching invalidation (`AppCache.flush_tag("tasks")`) in every create/update/delete function.
-- **Unbounded in-memory cache growth**: Always set a TTL and avoid caching unbounded keys derived directly from raw query strings or arbitrary user IDs without an upper bound.
+- **Forgetting to invalidate on write**: Whenever you add a cache read (`Cache.remember("tasks:summary", ...)`), immediately write the matching invalidation (`Cache.forget("tasks:summary")`) in every create/update/delete function.
+- **Unbounded in-memory cache growth**: The memory store has a limit (`max_entries`); files and Redis don't. Always set a TTL, and don't build keys from raw query strings.
 
 ## Try It Yourself
 
-Add `app/cache.lua` to your starter app, wrap an expensive query in `AppCache.remember("stats", 30, ...)`, and check Lyn Studio's **Profiler** tab (`/_lyn/studio`) before and after — watch the SQL query count drop to `0` on cached requests!
+Wrap an expensive query in `Cache.remember("stats", 30, ...)`, and check Lyn Studio's **Profiler** tab (`/_lyn/studio`) before and after — watch the SQL query count drop to `0` on cached requests!
 
 ## Next Steps
 

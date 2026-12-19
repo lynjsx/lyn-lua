@@ -10,6 +10,7 @@ Good tests let junior developers refactor confidently without breaking login flo
 ## What You Will Learn
 
 - How to run Lyn Lua's full Lua coverage suite and browser JS runtime suite.
+- How to test your own app with `lynlua test`.
 - How to write fast HTTP, JSON API, RPC, auth, and RBAC tests with `AppTester` and `TestResponse`.
 - How to fake storage, mail, outbound HTTP, and microservice mesh calls in tests.
 - How to run headless DOM hydration tests with `BrowserSession:visit_and_run()`.
@@ -44,6 +45,38 @@ The built-in Lua suites (`tests/suites.lua`) are:
 - `test_demo_apps`
 - `test_parity`
 - `test_common_hardening`, `test_hardening_round2`, `test_hardening_round3` (security regressions)
+- `test_doc_challenge`, `test_reactive_if`, `test_align_bugs`
+- `test_cache`, `test_tokens`, `test_schedule_work`, `test_middleware`, `test_smtp_tls`, `test_split`, `test_app_testing`, `test_build_out`
+
+---
+
+## Testing Your App: `lynlua test`
+
+```lua
+-- my-app/tests/test_notes.lua
+test("a member can add a note", function(t)
+  db("users"):insert({ id = 1, name = "Ann", role = "member" })
+  t:acting_as({ id = 1 })
+  t:post("/api/notes", { title = "Milk" }):assert_status(201)
+  assert_eq(db("notes"):count(), 1)
+end)
+```
+
+```bash
+./bin/lynlua test --dir=my-app                 # every tests/test_*.lua and tests/*_test.lua
+./bin/lynlua test test_notes --dir=my-app      # one file
+./bin/lynlua test --filter="add a note" --dir=my-app
+```
+
+Every `test` gets a fresh app and `t`, an [`AppTester`](#testing-pages-json-endpoints-rpcs--auth-apptester) for it. The command exits with `1` when a test fails.
+
+A test can't touch your data or the outside world:
+
+- Each SQLite file `bootstrap.lua` connects to is an empty database in memory, with your `database/migrations` run on it.
+- Mail, storage disks, the cache and rate limits are fakes of that test; `APP_ENV` and `LYN_ENV` are `testing`.
+- `Outbound` calls fail until the test answers them with `Outbound.use_sender(fn)`.
+
+Test files know the names `bootstrap.lua` knows (`db`, `Auth`, `Mailer`, `Storage`, `Queue`, ...), plus `assert_eq(got, want)`, which compares tables by content, and `assert_error(fn, "text in the message")`.
 
 ---
 
@@ -119,7 +152,11 @@ Permissions.reset()
 | `AppTester.new(app)` | Creates a stateful tester with an empty cookie jar and `Host: localhost:8000`. |
 | `t:get(uri, headers)` | Sends `GET` request and returns `TestResponse`. |
 | `t:post(uri, body, headers)` | Sends `POST` (auto-encodes Lua tables as `application/json`). |
-| `t:delete(uri, body, headers)` | Sends `DELETE` request. |
+| `t:put(...)`, `t:patch(...)`, `t:delete(uri, body, headers)` | The same for the other methods. |
+| `t:upload(uri, files, fields, headers)` | Sends a form with files: `t:upload("/api/avatar", { file = UploadedFile.fake("a.png", bytes, "image/png") }, { note = "new" })`. A list of files goes as `name[]`. |
+| `t:live(channels, since)` | What a page that watches those channels is answered (`403` when this user may not). |
+| `t:live_events(channels, since)` | The events as a list, and the number to pass as `since` next time. |
+| `t:browser(uri, js)` | Opens the page in the [test browser](#headless-browser-dom-hydration-tests-browsersession), signed in as `t` is. |
 | `t:request(method, uri, opts)` | Sends any HTTP method with `{ headers, body, ip, raw_peer }`. |
 | `t:rpc(fn_name, args, headers)` | Sends `POST /_lyn/rpc` with `X-Lyn-Rpc: 1`, `Origin`, and `Sec-Fetch-Site: same-origin`. |
 | `t:acting_as(user)` | Logs in `user` via `Auth.login(user)` and stores the real signed session cookie in the jar. |
@@ -151,26 +188,22 @@ Every I/O subsystem in Lyn Lua includes a built-in test double so your tests sta
 
 ## Headless Browser DOM Hydration Tests (`BrowserSession`)
 
-Sometimes you want to verify that a compiled `.lynl` component actually hydrates in JavaScript, updates the DOM when you click a button, and keeps Lua semantics (1-based lists, derived locals, conditionals). `BrowserSession` (`lyn.testing.browser_session`) renders a page from your real `App` and runs JavaScript assertions against it using Node.js and `tests/js/fake-browser.js`:
-
 ```lua
-local Lyn = require("lyn")
-local BrowserSession = require("lyn.testing.browser_session")
-
-local project = Lyn.Project.from_config("examples/site/lyn.json")
-local app = Lyn.App.new(project)
-local browser = BrowserSession.new(app)
-
-local ok, result = browser:visit_and_run("/products", [[
-  const btn = document.querySelector('button');
-  assert.ok(btn, 'Expected Add to Cart button');
-  btn.click();
-  await settle();
-  assert.ok(document.body.textContent.includes('Cart (1)'), 'Cart badge should update to 1');
-]])
-
-assert(ok, "Browser E2E failed: " .. tostring(result))
+test("adding a note shows it at once", function(t)
+  t:browser("/notes", [[
+    $('#title').value = 'Milk';
+    $('#title').dispatchEvent({ type: 'input' });
+    $('#add').click();                                   // calls the server function
+    await until(() => $$('li').length === 1);            // live() brings the new row
+    assert.equal($('li').textContent, 'Milk');
+  ]])
+  assert_eq(db("notes"):count(), 1)                      -- the same database as the browser's
+end)
 ```
+
+The page's own JavaScript runs in Node.js on a small stand-in for a browser, and its calls reach your app in the test's process. Server functions, `live()`, navigation, cookies and redirects work; `$`, `$$`, `document`, `assert`, `settle(ms)` and `until(condition, ms)` are there.
+
+It isn't a real browser: there is no layout or CSS, `$` knows simple selectors only (`#id`, `.class`, `tag`, `[attr="v"]`), upload progress isn't reported, and only your app can be fetched. Outside `lynlua test`, `BrowserSession.new(app):visit_and_run(uri, js)` returns `true` and `{ text, url, status }`, or `false` and the error.
 
 ## Resetting Lyn Between Tests
 

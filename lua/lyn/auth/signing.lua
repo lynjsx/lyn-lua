@@ -76,8 +76,9 @@ function M.sign(purpose, claims, configured)
   return body .. "." .. M.mac(purpose, body, configured), payload
 end
 
--- Returns claims, or nil and a reason. Checks the signature, the purpose claim and "exp".
-function M.verify(purpose, token, configured)
+-- Returns claims, or nil and a reason. Checks the signature, the purpose claim and "exp" (a token is good for
+-- `leeway` more seconds, for servers whose clocks differ a little).
+function M.verify(purpose, token, configured, leeway)
   if type(token) ~= "string" then return nil, "Missing token" end
   local body, sig = token:match("^([A-Za-z0-9_%-]+)%.([A-Za-z0-9_%-]+)$")
   if not body or not sig then return nil, "Malformed token" end
@@ -87,7 +88,7 @@ function M.verify(purpose, token, configured)
   local claims, err = json.decode(decoded)
   if err or type(claims) ~= "table" then return nil, "Invalid claims" end
   if claims.pur ~= purpose then return nil, "Wrong token purpose" end
-  if claims.exp ~= nil and (type(claims.exp) ~= "number" or claims.exp < os.time()) then
+  if claims.exp ~= nil and (type(claims.exp) ~= "number" or claims.exp + (leeway or 0) < os.time()) then
     return nil, "Token expired"
   end
   return claims, nil

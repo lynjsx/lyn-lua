@@ -12,7 +12,7 @@ Lyn Lua ships a complete, zero-dependency command-line interface at `bin/lynlua`
 
 Most project commands accept either a positional directory argument (`./bin/lynlua check examples/kanban`) or a `--dir=/path/to/app` flag. If you omit both, `lynlua` uses your current working directory. If `<dir>/lyn.json` exists, it loads `Project.from_config(...)`; otherwise it falls back to `Project.new(dir)`.
 
-Boolean flags (`--no-hot`, `--force`, `--virtual`, `--auth`, `--minimal`, `--api`, `--saas`, `--all`, `--once`) take no value. Key-value flags accept either `--port=8000` or `--port 8000`.
+Boolean flags (`--no-hot`, `--force`, `--virtual`, `--auth`, `--minimal`, `--api`, `--saas`, `--all`, `--once`, `--split`, `--freeze`) take no value. Key-value flags accept either `--port=8000` or `--port 8000`.
 
 ## Quick Reference Table
 
@@ -26,6 +26,7 @@ Boolean flags (`--no-hot`, `--force`, `--virtual`, `--auth`, `--minimal`, `--api
 | `lynlua list [dir]` | Introspection | List all pages, HTTP endpoints, and RPC functions |
 | `lynlua compile <file.lynl>` | Compiler | Compile one `.lynl` file and print generated Lua + sizes |
 | `lynlua build [dir]` / `cache [dir]` | Build | Compile all `.lynl` files and populate cache |
+| `lynlua build [dir] --out=dist` | Build | Also write a folder that runs on a server without lyn-lua installed ([Deploying](openresty.md#without-nginx-a-folder-you-can-copy-build---out)) |
 | `lynlua clear [dir]` | Build | Delete the project's cache directory |
 | `lynlua make <Name>` | Generators | Generate a component under `ui/components/<Name>.lynl` |
 | `lynlua make:model <Name>` | Generators | Generate an ActiveRecord model under `app/models/<name>.lua` |
@@ -43,7 +44,9 @@ Boolean flags (`--no-hot`, `--force`, `--virtual`, `--auth`, `--minimal`, `--api
 | `lynlua queue:failed` | Queue | Print JSON list of dead-letter failed jobs |
 | `lynlua queue:retry <id>` / `--all` | Queue | Re-enqueue one failed job or all failed jobs |
 | `lynlua schedule:list` | Schedule | List registered cron tasks and expressions |
-| `lynlua schedule:run` / `schedule:work` | Schedule | Execute all cron tasks due at the current minute |
+| `lynlua test [file...] [--filter=text]` | Testing | Run the app's `tests/test_*.lua` on an empty database in memory ([Testing](testing.md#testing-your-app-lynlua-test)) |
+| `lynlua schedule:run` | Schedule | Run the tasks due in the current minute |
+| `lynlua schedule:work [--once]` | Schedule | Stay running and run every task when it is due |
 | `lynlua split:plan [dir]` | Microservices | Inspect `-- @service` groupings for `--split` deployment |
 | `lynlua service:keygen` | Microservices | Generate a 64-hex-character `LYN_SERVICE_SECRET` |
 | `lynlua hmr [dir]` | Dev Tools | Print the current HMR source and CSS fingerprint JSON |
@@ -73,7 +76,9 @@ Starts the native LuaJIT FFI non-blocking HTTP/1.1 + SSE server (`lyn.http.dev_s
 
 - Default mode enables `app:hot()`, which activates SSE HMR (`/_lyn/hmr`), Lyn Studio (`/_lyn/studio`), and Admin Console (`/_lyn/admin`).
 - `--no-hot`: disables hot reload, Studio, and dev error overlay (useful when testing production behavior).
-- `--service=<name>`: calls `Mesh.identify(name)` so this instance runs as an isolated microservice node.
+- `--freeze`: compiles everything once at the start and doesn't look at the files again, without hot reloading: for production.
+- `--split`: also starts a process for every `-- @service('name')`, `--replicas=N` of each (1 to 8), on free ports or from `--service-port=8101` on ([Microservices](microservices.md)).
+- `--service=<name>`: this process answers only the server functions of that service; needs `LYN_SERVICE_SECRET`.
 
 ```bash
 ./bin/lynlua serve examples/kanban --host=127.0.0.1 --port=8000
@@ -88,6 +93,8 @@ Lyn Lua dev server listening on http://127.0.0.1:8000 (Studio: /_lyn/studio, Adm
 #### `lynlua check [dir]`
 
 Compiles every `.lynl` file in the project and reports any JSX, annotation, or Lua compilation problems. Exits with code `0` on success and `1` on errors (ideal for CI checks).
+
+It also reports two functions or two components with one name in different files (with both places), and two routes that answer the same method and path. Names are shared by the whole app; a `local function` belongs to its file.
 
 It also reports every guard annotation that could not do anything: a misspelled `-- @atuh`, an annotation separated from its function, `@auth` on a layout, a guarded component inside reactive markup, and so on. Each one names the file and line. Run it after upgrading Lyn Lua: whatever it reports was not protected before (see [Upgrading](upgrading.md)).
 
@@ -155,7 +162,7 @@ Compiles a single `.lynl` file and prints both byte sizes (Lua SSR output and br
 - `lynlua make <Name> [--force]`: creates `ui/components/<PascalName>.lynl`.
 - `lynlua make:model <Name> [--force]`: creates `app/models/<snake_name>.lua` with `Model.define(...)`.
 - `lynlua make:migration <name>`: creates `database/migrations/<YYYYMMDD_HHMMSS>_<name>.lua`.
-- `lynlua make:crud <ModelOrTable> [--fields=name:string,price:float] [--auth] [--force]`: introspects existing SQLite columns (or parses `--fields`) and writes (without columns that look like passwords or tokens; without `--auth` **everyone** can list, create and delete the rows) a ready-to-run CRUD page in `ui/pages/<PascalName>Page.lynl`.
+- `lynlua make:crud <ModelOrTable> [--fields=name:string,price:float] [--auth] [--force]`: a page at `/<name>` and its rows as JSON at `/api/<name>`. It introspects existing SQLite columns (or parses `--fields`) and writes (without columns that look like passwords or tokens; without `--auth` **everyone** can list, create and delete the rows) a ready-to-run CRUD page in `ui/pages/<PascalName>Page.lynl`.
 
 ```bash
 ./bin/lynlua make TaskBadge --dir=my-app

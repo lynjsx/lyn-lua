@@ -1,6 +1,6 @@
-# Lyn Lua (.lynl · v0.5.1)
+# Lyn Lua (.lynl · v0.6.0)
 
-> Version: v0.5.1 · Canonical: https://lynjsx.com/lua/llms.txt · Pinned: https://lynjsx.com/lua/v0.5.1/llms.txt · Umbrella: https://lynjsx.com/llms.txt
+> Version: v0.6.0 · Canonical: https://lynjsx.com/lua/llms.txt · Pinned: https://lynjsx.com/lua/v0.6.0/llms.txt · Umbrella: https://lynjsx.com/llms.txt
 > Full-stack reactive web framework for **LuaJIT 2.1+** with **zero LuaRocks dependencies** and no bundler or Node.js required at runtime. Components are capitalized Lua functions returning inline JSX in `.lynl` files. Static components ship **0 bytes of JS**; interactive islands compile Lua handlers & derived locals to minimal tree-shaken JavaScript with SourceMap v3 VLQ maps, and backend functions called from event handlers become CSRF-protected server RPCs (`POST /_lyn/rpc`) with zero `async`/`await`.
 
 ## Quickstart
@@ -66,10 +66,14 @@ end
 - **Full-Stack Zero-Dependency Batteries (LuaJIT `ffi` + `bit`)**:
   - SQLite FFI `Db` + `Query` + `Schema` + `Migrator` + ActiveRecord `Model`
   - `Auth` + `Session` + `OAuth` PKCE + `RateLimiter` + `Permissions` + 27-rule `Validator`
-  - `LocalDisk` + pure-Lua AWS SigV4 `S3Disk` Storage + RFC 5322 `Mailer` (SMTP/Resend/Postmark/Mailgun/Log/Array)
+  - `LocalDisk` + pure-Lua AWS SigV4 `S3Disk` Storage + RFC 5322 `Mailer` (SMTP over TLS: `use_smtp({ host, encryption = "tls"|"ssl", username, password })`/Resend/Postmark/Mailgun/Log/Array)
   - SQL `Queue` + live progress, 5-field Cron `Schedule`, Realtime `Live` (SQLite/SSE/Redis/Mercure)
+  - `Cache.remember(key, seconds, fn)`, `get/put/has/forget/flush`; stores `use_memory`, `use_file(dir)`, `use_redis{}`, `use_shared(dict)`
+  - Middleware: `project:use(fn)` in `bootstrap.lua` for every request, `-- @middleware('name')` on a page, endpoint, server function or a folder's layout (its pages only)
+  - Tokens: `Auth.issue_token(user, { ttl, type, audience })`, `Auth.verify_token(token, { type, audience, leeway })`
+  - `lynlua schedule:work` (loop), `lynlua serve --split --replicas=N`, `lynlua build --out=dist` (deployable folder)
   - `--split` Microservices `Mesh` + `ServiceAuth`, OpenResty / Nginx-Lua adapter (`handle_ngx`, `island`)
-  - Instant push-first SSE + poll **HMR** (`/_lyn/hmr`), **Lyn Studio** (`/_lyn/studio`), LSP 3.17 (`lynlua lsp`), `AppTester` & `BrowserSession`
+  - Instant push-first SSE + poll **HMR** (`/_lyn/hmr`), **Lyn Studio** (`/_lyn/studio`), LSP 3.17 (`lynlua lsp`), `lynlua test` runs `tests/test_*.lua`: `test(name, function(t) t:get/post/rpc/upload/live_events/browser ... end)`, `assert_eq`, `assert_error`
 
 ## Secure Defaults
 

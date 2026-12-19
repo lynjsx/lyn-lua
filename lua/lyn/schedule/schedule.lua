@@ -76,11 +76,20 @@ function M.tasks()
   return tasks
 end
 
-function M.run_due(ts)
+local function due_between(task, from, to)
+  for minute = to, from, -60 do
+    if task:is_due(minute) then return true end
+  end
+  return false
+end
+
+-- Runs the tasks due in the minute of `ts` (default: now). With `since`, also those that were due in an earlier
+-- minute from `since` on, each once.
+function M.run_due(ts, since)
   ts = ts or os.time()
   local ran = {}
   for _, t in ipairs(tasks) do
-    if t:is_due(ts) then
+    if due_between(t, since or ts, ts) then
       local fd = nil
       local skipped = false
       if t.no_overlap then
@@ -107,6 +116,38 @@ function M.run_due(ts)
     end
   end
   return ran
+end
+
+M.MAX_CATCH_UP = 3600 -- seconds
+
+-- The loop of `schedule:work`: runs what is due in every minute, until opts.stop() says so. When tasks took longer
+-- than a minute, those that were due meanwhile run once, late; after a longer pause (a sleeping laptop) only those
+-- of the last hour. opts.report(results, minute) gets what ran; opts.now and opts.sleep_ms are for tests.
+-- SIGTERM and SIGINT wait until the running tasks are done.
+function M.work(opts)
+  opts = opts or {}
+  local Signals = require("lyn.util.signals")
+  local now, sleep_ms = opts.now or os.time, opts.sleep_ms or fs.sleep_ms
+  local last = nil
+  while not (opts.stop and opts.stop()) do
+    local ts = now()
+    local minute = ts - ts % 60
+    if last == nil or minute > last then
+      local since = last and math.max(last + 60, minute - M.MAX_CATCH_UP) or minute
+      last = minute
+      Signals.hold()
+      local ok, err = pcall(function()
+        local results = M.run_due(minute, since)
+        if opts.report then opts.report(results, minute) end
+      end)
+      Signals.release()
+      if not ok then error(err, 0) end
+    elseif minute < last - 120 then
+      last = minute -- the clock was set back
+    end
+    local left = 60 - now() % 60
+    sleep_ms(math.min(left, 5) * 1000) -- short naps: a clock that jumps is noticed
+  end
 end
 
 function M.reset()

@@ -15,4 +15,13 @@ return {
   "test_hardening_round3",
   "test_doc_challenge",
   "test_reactive_if",
+  "test_align_bugs",
+  "test_cache",
+  "test_tokens",
+  "test_schedule_work",
+  "test_middleware",
+  "test_smtp_tls",
+  "test_split",
+  "test_app_testing",
+  "test_build_out",
 }

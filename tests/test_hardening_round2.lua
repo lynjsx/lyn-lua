@@ -1222,7 +1222,8 @@ end)
 T.test("H-45 a guard on a layout or the 404 page, where it can't work, is an error", function()
   for _, case in ipairs({
     { "ui/pages/Layout.lynl", "-- @auth\nfunction Layout(children)\n  return (<main>{children}</main>)\nend\n", "@auth has no effect on Layout" },
-    { "ui/pages/Layout.lynl", "-- @middleware('x')\nfunction Layout(children)\n  return (<main>{children}</main>)\nend\n", "@middleware has no effect on Layout" },
+    { "ui/pages/Layout.lynl", "-- @rate_limit(1, 60)\nfunction Layout(children)\n  return (<main>{children}</main>)\nend\n", "@rate_limit has no effect on Layout" },
+    { "ui/pages/NotFound.lynl", "-- @middleware('x')\nfunction NotFound()\n  return (<i>no</i>)\nend\n", "@middleware has no effect on NotFound" },
     { "ui/pages/NotFound.lynl", "-- @rate_limit(1, 60)\nfunction NotFound()\n  return (<i>no</i>)\nend\n", "@rate_limit has no effect on NotFound" },
   }) do
     local _, dir = make_app({ [case[1]] = case[2] })
