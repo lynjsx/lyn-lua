@@ -701,4 +701,50 @@ end
     /index\.lynl:9:\d+: <Chip> has state of its own, so the browser can't render it/);
 });
 
+await test('20. A component that is given a handler or none, by a condition, can tell which', async () => {
+  const html = renderCompiledPage(`
+function Card(id, title, onMove)
+  return (<p>{title}{onMove and <button id={"move" .. id} onClick={function() onMove(id) end}>move</button> or ""}</p>)
+end
+
+function Wrap(id, title, onMove)
+  return (<div><Card id={id} title={title} onMove={onMove} /></div>)
+end
+
+-- @route('/')
+function Index()
+  local items = state({ { id = 1, col = "todo" }, { id = 2, col = "todo" } })
+  local moves = state(0)
+  local function move(id)
+    moves = moves + 1
+    items = table_map(items, function(t) if t.id == id then return { id = t.id, col = "done" } end return t end)
+  end
+  return (
+    <main>
+      <i id="moves">{moves}</i>
+      {table_map({ "todo", "done" }, function(col)
+        return (<section id={col}>{table_map(table_filter(items, function(t) return t.col == col end), function(t)
+          return <Wrap key={t.id} id={t.id} title={"#" .. t.id} onMove={col ~= "done" and move or nil} />
+        end)}</section>)
+      end)}
+      <Card id={9} title={"n" .. moves} onMove={moves < 3 and function() moves = moves + 1 end or nil} />
+    </main>
+  )
+end
+`);
+  const { browser, settle } = bootPage(html);
+  await settle(20);
+  const el = (id) => browser.$('[id="' + id + '"]');
+  const click = async (id) => { el(id).dispatchEvent({ type: 'click' }); await settle(10); };
+  assert.equal(el('done').textContent, '');
+  await click('move1');
+  assert.deepEqual([el('moves').textContent, el('todo').textContent, el('done').textContent], ['1', '#2move', '#1'], 'moved, and without a button there');
+  await click('move2');
+  assert.deepEqual([el('moves').textContent, el('todo').textContent, el('done').textContent], ['2', '', '#1#2']);
+  await click('move9');
+  assert.equal(el('moves').textContent, '3', 'a function in the condition');
+  assert.ok(!el('move9'), 'gone when the condition no longer gives one');
+  assert.deepEqual(browser.errors, []);
+});
+
 console.log(`ALL ${passed} BROWSER JS RUNTIME TESTS PASSED!`);
