@@ -23,4 +23,5 @@ return {
   "test_smtp_tls",
   "test_split",
   "test_app_testing",
+  "test_build_out",
 }

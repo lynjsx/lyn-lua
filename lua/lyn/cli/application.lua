@@ -23,7 +23,7 @@ M.__index = M
 -- Flags without a value: what follows them is an argument of its own.
 local BOOLEAN_FLAGS = {
   ["no-hot"] = true, force = true, virtual = true, auth = true, minimal = true, api = true, saas = true, all = true,
-  once = true, split = true,
+  once = true, split = true, freeze = true,
 }
 
 local function parse_args(argv)
@@ -96,6 +96,11 @@ function M:_report_schedule(results)
   return failed == 0
 end
 
+-- The lyn-lua folder this file is in
+local function framework_dir()
+  return fs.realpath((debug.getinfo(1, "S").source:gsub("^@", ""):gsub("lua/lyn/cli/application%.lua$", "") .. "."))
+end
+
 -- The node of one service: no hot reloading, Studio or admin console.
 function M:_serve_node(app, host, port)
   local Split = require("lyn.service.split")
@@ -116,14 +121,14 @@ function M:_serve_split(project, app, host, port, flags)
   local DevServer = require("lyn.http.dev_server")
   project:refresh()
   local luajit = arg and arg[-1] or "luajit"
-  local framework = fs.realpath((debug.getinfo(1, "S").source:gsub("^@", ""):gsub("/lua/lyn/cli/application%.lua$", "")))
+  local framework = framework_dir()
   self.out("Lyn Lua services:")
   local split = Split.new({
     replicas = flags.replicas, first_port = tonumber(flags["service-port"]), taken = port,
     out = self.out, err = self.err,
     command = function(service, node_port)
       return { luajit, fs.join(framework, "bin", "lynlua"), "serve", "--dir=" .. project.root,
-        "--service=" .. service, "--port=" .. node_port, "--no-hot" }
+        "--service=" .. service, "--port=" .. node_port, flags.freeze and "--freeze" or "--no-hot" }
     end,
   })
   if not split then
@@ -152,7 +157,7 @@ function M:run(argv)
     self.out("Commands:")
     self.out("  new <dir> [--minimal|--api|--saas]   Scaffold a new Lyn Lua app")
     self.out("  compile <file.lynl>                Compile a single .lynl file and inspect output")
-    self.out("  build [dir]                          Compile all .lynl files and write cache")
+    self.out("  build [dir] [--out=dist]             Compile all .lynl files; --out writes a folder to deploy")
     self.out("  serve [dir] [--host=127.0.0.1] [--port=8000] [--no-hot] [--split [--replicas=1]] [--service=name]")
     self.out("  check [dir]                          Static diagnostics across all .lynl files")
     self.out("  test [file...] [--filter=text]       Run the app's tests/test_*.lua")
@@ -232,6 +237,16 @@ function M:run(argv)
       return 1
     end
     self.out(string.format("Built %d file(s) in %.1f ms", res.compiled_files, res.duration_ms))
+    if flags.out then
+      if cmd ~= "build" or flags.out == true or flags.out == "" then self.err("Usage: lynlua build [dir] --out=dist"); return 1 end
+      local out = str.starts_with(flags.out, "/") and flags.out or fs.join(self.cwd, flags.out)
+      local ok, made = pcall(require("lyn.cli.deploy").build, project, framework_dir(), out)
+      if not ok then self.err(tostring(made)); return 1 end
+      self.out(string.format("Wrote %d file(s) to %s: copy it to the server and run ./start there", made.files, made.out))
+      if #made.left_out > 0 then
+        self.out("Left out (secrets or local data): " .. table.concat(made.left_out, ", "))
+      end
+    end
     return 0
   end
 
@@ -417,7 +432,16 @@ function M:run(argv)
   end
 
   if cmd == "serve" then
+    if flags.freeze then flags["no-hot"] = true end
     local app = App.new(project)
+    if flags.freeze then
+      -- Compiled once, here: later changes to the files are not looked at
+      local problems = project:freeze()
+      if #problems > 0 then
+        for _, p in ipairs(problems) do self.err(tostring(p)) end
+        return 1
+      end
+    end
     if flags.service == true or flags.service == "" then self.err("--service needs a name: --service=billing"); return 1 end
     if flags.service then Mesh.identify(flags.service) end
     local host = flags.host or "127.0.0.1"
@@ -428,7 +452,9 @@ function M:run(argv)
     end
     if not flags["no-hot"] then app:hot() end
     if flags.split then return self:_serve_split(project, app, host, port, flags) end
-    self.out(string.format("Lyn Lua dev server listening on http://%s:%d (Studio: /_lyn/studio, Admin: /_lyn/admin)", host, port))
+    self.out(string.format("Lyn Lua %s on http://%s:%d%s", flags["no-hot"] and "serving" or "dev server listening", host, port,
+      flags["no-hot"] and "" or " (Studio: /_lyn/studio, Admin: /_lyn/admin)"))
+    io.stdout:flush()
     app:serve({ host = host, port = port })
     return 0
   end

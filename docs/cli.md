@@ -12,7 +12,7 @@ Lyn Lua ships a complete, zero-dependency command-line interface at `bin/lynlua`
 
 Most project commands accept either a positional directory argument (`./bin/lynlua check examples/kanban`) or a `--dir=/path/to/app` flag. If you omit both, `lynlua` uses your current working directory. If `<dir>/lyn.json` exists, it loads `Project.from_config(...)`; otherwise it falls back to `Project.new(dir)`.
 
-Boolean flags (`--no-hot`, `--force`, `--virtual`, `--auth`, `--minimal`, `--api`, `--saas`, `--all`, `--once`, `--split`) take no value. Key-value flags accept either `--port=8000` or `--port 8000`.
+Boolean flags (`--no-hot`, `--force`, `--virtual`, `--auth`, `--minimal`, `--api`, `--saas`, `--all`, `--once`, `--split`, `--freeze`) take no value. Key-value flags accept either `--port=8000` or `--port 8000`.
 
 ## Quick Reference Table
 
@@ -26,6 +26,7 @@ Boolean flags (`--no-hot`, `--force`, `--virtual`, `--auth`, `--minimal`, `--api
 | `lynlua list [dir]` | Introspection | List all pages, HTTP endpoints, and RPC functions |
 | `lynlua compile <file.lynl>` | Compiler | Compile one `.lynl` file and print generated Lua + sizes |
 | `lynlua build [dir]` / `cache [dir]` | Build | Compile all `.lynl` files and populate cache |
+| `lynlua build [dir] --out=dist` | Build | Also write a folder that runs on a server without lyn-lua installed ([Deploying](openresty.md#without-nginx-a-folder-you-can-copy-build---out)) |
 | `lynlua clear [dir]` | Build | Delete the project's cache directory |
 | `lynlua make <Name>` | Generators | Generate a component under `ui/components/<Name>.lynl` |
 | `lynlua make:model <Name>` | Generators | Generate an ActiveRecord model under `app/models/<name>.lua` |
@@ -75,6 +76,7 @@ Starts the native LuaJIT FFI non-blocking HTTP/1.1 + SSE server (`lyn.http.dev_s
 
 - Default mode enables `app:hot()`, which activates SSE HMR (`/_lyn/hmr`), Lyn Studio (`/_lyn/studio`), and Admin Console (`/_lyn/admin`).
 - `--no-hot`: disables hot reload, Studio, and dev error overlay (useful when testing production behavior).
+- `--freeze`: compiles everything once at the start and doesn't look at the files again, without hot reloading: for production.
 - `--split`: also starts a process for every `-- @service('name')`, `--replicas=N` of each (1 to 8), on free ports or from `--service-port=8101` on ([Microservices](microservices.md)).
 - `--service=<name>`: this process answers only the server functions of that service; needs `LYN_SERVICE_SECRET`.
 
