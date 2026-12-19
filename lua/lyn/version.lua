@@ -1,6 +1,6 @@
 local M = {}
 
-M.VERSION = "0.6.1"
+M.VERSION = "0.6.2"
 M.EXTENSION = ".lynl"
 M.FRAMEWORK = "lyn-lua"
 
