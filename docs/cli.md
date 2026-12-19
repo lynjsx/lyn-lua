@@ -12,7 +12,7 @@ Lyn Lua ships a complete, zero-dependency command-line interface at `bin/lynlua`
 
 Most project commands accept either a positional directory argument (`./bin/lynlua check examples/kanban`) or a `--dir=/path/to/app` flag. If you omit both, `lynlua` uses your current working directory. If `<dir>/lyn.json` exists, it loads `Project.from_config(...)`; otherwise it falls back to `Project.new(dir)`.
 
-Boolean flags (`--no-hot`, `--force`, `--virtual`, `--auth`, `--minimal`, `--api`, `--saas`, `--all`, `--once`) take no value. Key-value flags accept either `--port=8000` or `--port 8000`.
+Boolean flags (`--no-hot`, `--force`, `--virtual`, `--auth`, `--minimal`, `--api`, `--saas`, `--all`, `--once`, `--split`) take no value. Key-value flags accept either `--port=8000` or `--port 8000`.
 
 ## Quick Reference Table
 
@@ -43,7 +43,8 @@ Boolean flags (`--no-hot`, `--force`, `--virtual`, `--auth`, `--minimal`, `--api
 | `lynlua queue:failed` | Queue | Print JSON list of dead-letter failed jobs |
 | `lynlua queue:retry <id>` / `--all` | Queue | Re-enqueue one failed job or all failed jobs |
 | `lynlua schedule:list` | Schedule | List registered cron tasks and expressions |
-| `lynlua schedule:run` / `schedule:work` | Schedule | Execute all cron tasks due at the current minute |
+| `lynlua schedule:run` | Schedule | Run the tasks due in the current minute |
+| `lynlua schedule:work [--once]` | Schedule | Stay running and run every task when it is due |
 | `lynlua split:plan [dir]` | Microservices | Inspect `-- @service` groupings for `--split` deployment |
 | `lynlua service:keygen` | Microservices | Generate a 64-hex-character `LYN_SERVICE_SECRET` |
 | `lynlua hmr [dir]` | Dev Tools | Print the current HMR source and CSS fingerprint JSON |

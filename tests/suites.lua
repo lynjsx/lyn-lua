@@ -18,4 +18,5 @@ return {
   "test_align_bugs",
   "test_cache",
   "test_tokens",
+  "test_schedule_work",
 }
