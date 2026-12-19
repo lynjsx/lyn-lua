@@ -1,6 +1,6 @@
 # Lyn Lua Documentation
 
-Welcome to the official documentation for **Lyn Lua** (`v0.6.2`), a full-stack reactive web framework for **LuaJIT 2.1+** that lets you write server-rendered HTML, interactive browser UI, JSON APIs, and database queries inside `.lynl` files with **zero LuaRocks dependencies** and **no Node.js bundler required at runtime**.
+Welcome to the official documentation for **Lyn Lua** (`v0.6.3`), a full-stack reactive web framework for **LuaJIT 2.1+** that lets you write server-rendered HTML, interactive browser UI, JSON APIs, and database queries inside `.lynl` files with **zero LuaRocks dependencies** and **no Node.js bundler required at runtime**.
 
 If you are a computer science student or junior developer coming from plain Lua, Python, JavaScript, or PHP, this documentation is designed as a step-by-step curriculum. Every guide explains the mental model before the syntax, shows complete runnable `.lynl` and `.lua` files, calls out Lua-specific pitfalls, and ends with a small exercise you can try right away.
 
