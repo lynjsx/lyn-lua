@@ -17,4 +17,5 @@ return {
   "test_reactive_if",
   "test_align_bugs",
   "test_cache",
+  "test_tokens",
 }

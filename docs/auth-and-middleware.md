@@ -187,6 +187,24 @@ Auth.revoke_token(token)
 Auth.revoke_user_tokens(user.id)
 ```
 
+### Type, Audience and Leeway
+
+```lua
+-- A link that resets a password, good for one hour
+local token = Auth.issue_token(user, { type = "password-reset", ttl = 3600 })
+local claims, why = Auth.verify_token(token, { type = "password-reset" })
+
+-- A sign-in for one API only
+local api_token = Auth.issue_token(user, { audience = "billing" })
+local signed_in = Auth.use_stateless_token(req, { audience = "billing" })
+```
+
+- **Type**: without `type`, a token is a sign-in (`"access"`), and only those pass `Auth.use_stateless_token`. A reset token can't sign anyone in, and a sign-in token can't reset a password.
+- **Audience**: a token that names one is refused everywhere that doesn't ask for exactly that one, and a check that asks for one refuses tokens without it.
+- **Leeway**: `verify_token` allows clocks to differ by 30 seconds, for `exp`, `iat` and `nbf` (`not_before` in `issue_token`). Pass `leeway = 0` to be strict; 300 is the most.
+
+A verified token can be used again until it expires. Call `Auth.revoke_token(token)` after a one-time token did its work.
+
 ---
 
 ## 3. OAuth 2.0 + PKCE (`S256`) Social Sign-In (`lyn.auth.oauth`)
