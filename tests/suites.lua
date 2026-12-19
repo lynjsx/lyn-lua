@@ -16,4 +16,5 @@ return {
   "test_doc_challenge",
   "test_reactive_if",
   "test_align_bugs",
+  "test_cache",
 }

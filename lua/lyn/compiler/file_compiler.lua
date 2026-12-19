@@ -358,6 +358,7 @@ function M.compile(src, opts)
     "local Mailer = require('lyn.mail.mailer')",
     "local Storage = require('lyn.storage.storage')",
     "local Schedule = require('lyn.schedule.schedule')",
+    "local Cache = require('lyn.cache')",
     "local Admin = require('lyn.admin.admin')",
     "local Permissions = __Perms",
     "local validate = __Helpers.validate",

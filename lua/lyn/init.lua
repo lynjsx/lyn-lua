@@ -28,6 +28,7 @@ local Message = require("lyn.mail.message")
 local Queue = require("lyn.queue.queue")
 local Schedule = require("lyn.schedule.schedule")
 local Live = require("lyn.live.live")
+local Cache = require("lyn.cache")
 local Mesh = require("lyn.service.mesh")
 local ServiceAuth = require("lyn.service.service_auth")
 local Env = require("lyn.config.env")
@@ -72,6 +73,7 @@ local M = {
   Queue = Queue,
   Schedule = Schedule,
   Live = Live,
+  Cache = Cache,
   Mesh = Mesh,
   ServiceAuth = ServiceAuth,
   Env = Env,
@@ -94,7 +96,7 @@ function M.reset_all()
   local mods = {
     Db, Session, Auth, Permissions, Queue, Live, Schedule, Storage, Mailer, Mesh, ServiceAuth, OAuth, RateLimiter,
     Outbound, Security, Signing, Request, Attributes, ServerRegistry, ComponentRegistry, BrowserRuntime, Context,
-    Page, ZIndex, Config, Env,
+    Page, ZIndex, Config, Env, Cache,
   }
   for _, m in ipairs(mods) do
     if type(m.reset) == "function" then m.reset() end
