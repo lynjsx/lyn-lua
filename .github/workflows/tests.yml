@@ -75,6 +75,8 @@ jobs:
           luajit -v
           luajit -e 'print(jit.version, jit.os, jit.arch)'
           node --version
+      - name: live() in several tabs
+        run: node tests/live_tabs.mjs
       - name: Lua tests
         run: luajit tests/run.lua
       - name: Browser runtime tests
