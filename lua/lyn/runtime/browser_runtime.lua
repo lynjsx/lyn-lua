@@ -72,7 +72,8 @@ function M.modules_for(component_js)
 end
 
 -- Build <script> tags for a rendered page.
--- opts: { runtime_path, component_js, spa, hot, inline_runtime }
+-- opts: { runtime_path, component_js, spa, hot, inline_runtime, component_scripts }
+-- component_scripts: the same code as component_js, as a script for each component (the dev server's, for breakpoints)
 function M.scripts_for(opts)
   opts = opts or {}
   local comp_js = opts.component_js or ""
@@ -110,10 +111,13 @@ function M.scripts_for(opts)
   if has_islands then
     local mods = M.modules_for(comp_js)
     local builtins = BrowserFunctions.for_js(comp_js)
-    local payload = table.concat({ mods, builtins, comp_js }, "\n")
-    -- Prevent premature </script> termination inside inline JS
-    payload = payload:gsub("</[Ss][Cc][Rr][Ii][Pp][Tt]", "<\\/script")
-    tags[#tags + 1] = "<script data-lyn-components>" .. payload .. "</script>"
+    local parts = { table.concat({ mods, builtins, opts.component_scripts and "" or comp_js }, "\n") }
+    for _, js in ipairs(opts.component_scripts or {}) do parts[#parts + 1] = js end
+    for _, payload in ipairs(parts) do
+      -- Prevent premature </script> termination inside inline JS
+      payload = payload:gsub("</[Ss][Cc][Rr][Ii][Pp][Tt]", "<\\/script")
+      tags[#tags + 1] = "<script data-lyn-components>" .. payload .. "</script>"
+    end
   end
 
   return table.concat(tags, "\n")

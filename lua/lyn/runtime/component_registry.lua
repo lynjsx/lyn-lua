@@ -1,24 +1,12 @@
 -- Component registry: registers compiled .lynl components, renders them, tracks page JS, enforces @permission.
 local RawHtml = require("lyn.runtime.raw_html")
-local Env = require("lyn.config.env")
+local SourceMap = require("lyn.compiler.source_map")
 
 local M = {}
 
-local components = {}   -- fqn -> { fn, params, interactive, js, debug_js, meta, source, line }
+local components = {}   -- fqn -> { fn, params, interactive, js, marked_js, meta, source, line }
 local used_js = {}      -- ordered unique FQNs used during current page render
 local used_set = {}
-local debug_mode = false
-
-function M.debug(enabled)
-  if enabled and Env.is_production() then
-    error("ComponentRegistry.debug(true) cannot be enabled in production")
-  end
-  debug_mode = enabled == true
-end
-
-function M.is_debug()
-  return debug_mode and not Env.is_production()
-end
 
 function M.register(fqn, fn, info)
   info = info or {}
@@ -28,7 +16,7 @@ function M.register(fqn, fn, info)
     params = info.params or {},
     interactive = info.interactive == true,
     js = info.js or "",
-    debug_js = info.debug_js or info.js or "",
+    marked_js = info.marked_js or info.js or "",
     meta = info.meta or {},
     source = info.source or "",
     line = info.line or 0,
@@ -61,11 +49,23 @@ function M.used_js()
   for _, fqn in ipairs(used_js) do
     local c = components[fqn]
     if c and c.interactive then
-      local code = M.is_debug() and c.debug_js or c.js
-      if code ~= "" then chunks[#chunks + 1] = code end
+      if c.js ~= "" then chunks[#chunks + 1] = c.js end
     end
   end
   return table.concat(chunks, "\n")
+end
+
+-- The same for a page of the dev server: a script for each component, with a source map. root: the project's folder
+function M.used_debug_js(root)
+  local scripts = {}
+  for _, fqn in ipairs(used_js) do
+    local c = components[fqn]
+    if c and c.interactive and c.js ~= "" then
+      c.debug_js = c.debug_js or SourceMap.debug_js(c.marked_js, c.source, fqn, root)
+      scripts[#scripts + 1] = c.debug_js
+    end
+  end
+  return scripts
 end
 
 -- What a visitor who may not see the component gets instead (@auth, @permission), or nil when they may see it.
@@ -123,7 +123,6 @@ function M.reset()
   components = {}
   used_js = {}
   used_set = {}
-  debug_mode = false
 end
 
 return M

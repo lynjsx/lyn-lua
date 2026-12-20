@@ -40,6 +40,7 @@ pcall(ffi.cdef, [[
   int socket(int domain, int type, int protocol);
   int setsockopt(int sockfd, int level, int optname, const void *optval, uint32_t optlen);
   int bind(int sockfd, const void *addr, uint32_t addrlen);
+  int connect(int sockfd, const void *addr, uint32_t addrlen);
   int listen(int sockfd, int backlog);
   int accept(int sockfd, void *addr, uint32_t *addrlen);
   int getsockname(int sockfd, void *addr, uint32_t *addrlen);
@@ -66,6 +67,7 @@ local FD_CLOEXEC = 1
 local SO_NOSIGPIPE = 0x1022
 local SEND_FLAGS = is_osx and 0 or 0x4000
 local EINTR = 4
+local EADDRINUSE = is_osx and 48 or 98
 local POLLIN = 1
 local POLLOUT = 4
 local POLLERR = 8
@@ -220,29 +222,80 @@ function M.new(app, opts)
   }, M)
 end
 
-function M:bind()
+local ADDR_TYPE = is_osx and "struct lyn_sockaddr_in_osx" or "struct lyn_sockaddr_in_linux"
+local function address_of(host, port)
+  local addr = ffi.new(ADDR_TYPE)
+  if is_osx then addr.sin_len = ffi.sizeof(ADDR_TYPE) end
+  addr.sin_family = AF_INET
+  addr.sin_port = htons(port)
+  addr.sin_addr.s_addr = ffi.C.inet_addr((host == "localhost" or host == "") and "127.0.0.1" or host)
+  return addr
+end
+
+-- A socket bound to the address, or nil and the error's number
+local function bound_socket(host, port)
   local fd = ffi.C.socket(AF_INET, SOCK_STREAM, 0)
   assert(fd >= 0, "socket() failed")
   local opt = ffi.new("int[1]", 1)
   ffi.C.setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, opt, ffi.sizeof("int"))
-
-  local addr_type = is_osx and "struct lyn_sockaddr_in_osx" or "struct lyn_sockaddr_in_linux"
-  local addr = ffi.new(addr_type)
-  if is_osx then addr.sin_len = ffi.sizeof(addr_type) end
-  addr.sin_family = AF_INET
-  addr.sin_port = htons(self.port)
-  local ip_str = (self.host == "localhost" or self.host == "") and "127.0.0.1" or self.host
-  addr.sin_addr.s_addr = ffi.C.inet_addr(ip_str)
-
-  if ffi.C.bind(fd, addr, ffi.sizeof(addr_type)) ~= 0 then
+  if ffi.C.bind(fd, address_of(host, port), ffi.sizeof(ADDR_TYPE)) ~= 0 then
+    local errno = ffi.errno()
     ffi.C.close(fd)
-    error("Cannot bind to " .. self.host .. ":" .. tostring(self.port) .. " (errno " .. ffi.errno() .. ")")
+    return nil, errno
+  end
+  return fd
+end
+
+-- Whether another program has the port
+function M.port_taken(host, port)
+  if port == 0 then return false end
+  local fd, errno = bound_socket(host, port)
+  if fd then ffi.C.close(fd) end
+  return errno == EADDRINUSE
+end
+
+-- The id (Hmr.project_id) of the project whose dev server answers there with hot reloading on, or nil
+function M.project_at(host, port, timeout_ms)
+  if host == "localhost" or host == "" or host == "0.0.0.0" then host = "127.0.0.1" end
+  local fd = ffi.C.socket(AF_INET, SOCK_STREAM, 0)
+  if fd < 0 then return nil end
+  no_sigpipe(fd)
+  local head
+  if ffi.C.connect(fd, address_of(host, port), ffi.sizeof(ADDR_TYPE)) == 0 then
+    local ask = "GET /_lyn/hmr HTTP/1.1\r\nHost: " .. host .. ":" .. port
+      .. "\r\nAccept: application/json\r\nConnection: close\r\n\r\n"
+    local got, deadline = "", fs.hrtime_ms() + (timeout_ms or 3000)
+    local buf, waiting = ffi.new("char[4096]"), ffi.new("struct lyn_pollfd[1]")
+    if tonumber(ffi.C.send(fd, ask, #ask, SEND_FLAGS)) == #ask then
+      while not head and #got < M.MAX_HEADER_BYTES do
+        local left = deadline - fs.hrtime_ms()
+        waiting[0].fd, waiting[0].events, waiting[0].revents = fd, POLLIN, 0
+        if left <= 0 or ffi.C.poll(waiting, 1, math.ceil(left)) <= 0 then break end
+        local n = tonumber(ffi.C.recv(fd, buf, 4096, 0))
+        if n <= 0 then break end
+        got = got .. ffi.string(buf, n)
+        head = got:match("^(.-\r\n)\r\n")
+      end
+    end
+  end
+  ffi.C.close(fd)
+  for line in (head or ""):gmatch("[^\r\n]+") do
+    local name, value = line:match("^([^:]+):%s*(.-)%s*$")
+    if name and name:lower() == "x-lyn-project" then return value end
+  end
+  return nil
+end
+
+function M:bind()
+  local fd, errno = bound_socket(self.host, self.port)
+  if not fd then
+    error("Cannot bind to " .. self.host .. ":" .. tostring(self.port) .. " (errno " .. errno .. ")")
   end
   assert(ffi.C.listen(fd, 64) == 0, "listen() failed")
 
   -- Discover actual bound port (supports port = 0 for ephemeral test ports!)
-  local actual = ffi.new(addr_type)
-  local alen = ffi.new("uint32_t[1]", ffi.sizeof(addr_type))
+  local actual = ffi.new(ADDR_TYPE)
+  local alen = ffi.new("uint32_t[1]", ffi.sizeof(ADDR_TYPE))
   ffi.C.getsockname(fd, actual, alen)
   self.bound_port = ntohs(actual.sin_port)
   self.listen_fd = fd

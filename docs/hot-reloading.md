@@ -83,6 +83,76 @@ Inspect the current HMR source and CSS fingerprint JSON directly from the CLI:
 `lyn.dev.hmr` automatically skips heavy or generated folders when scanning for changes so scans stay under a couple of milliseconds:
 `node_modules`, `vendor`, `.git`, `storage`, and `.lyn-cache`.
 
+## Debug in VS Code
+
+`lynlua new` writes a `.vscode/` folder, so you can click in the margin of a `.lynl` file and stop there. Open the
+project's folder in VS Code and pick **Lyn: browser only** in the **Run and Debug** view. It starts `lynlua serve`, or uses
+the one that runs already, and opens Chrome on `http://127.0.0.1:8000`.
+
+- Breakpoints stop in event handlers, and in a `local function` that a handler calls. Each statement has a line to stop on.
+- They don't stop in code that runs on the server: the component's body, server functions and endpoints. There are no
+  server options, because no Lua debugger for VS Code has been checked with `.lynl` files. Use `print()` there, which writes to the
+  terminal of `lynlua serve`, and the [error page](#ignition-style-dev-error-page-lyndeverror_page).
+- If Chrome's DevTools are open as well, both stop at the same breakpoint. Close DevTools, or continue in both.
+- The task runs `lynlua`, so `lyn-lua/bin` has to be on the `PATH` that VS Code has. Otherwise write the full path in `tasks.json`.
+- If another program has port 8000, the task says so and stops. Choose another port in both files.
+- Pages of the dev server carry the source maps for this. They name the `.lynl` file by its path and hold none of its text, so
+  DevTools alone can't show it: the editor can. Pages without hot reloading (`--no-hot`, `--freeze`, production) have no source maps.
+
+`"debug.allowBreakpointsEverywhere"` lets you set breakpoints in `.lynl` files. For a project that has no `.vscode` folder yet, add
+these three files. `.vscode/launch.json`:
+
+```json
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Lyn: browser only",
+      "type": "chrome",
+      "request": "launch",
+      "url": "http://127.0.0.1:8000",
+      "webRoot": "${workspaceFolder}",
+      "skipFiles": ["**/_lyn/**"],
+      "preLaunchTask": "lynlua serve"
+    }
+  ]
+}
+```
+
+`.vscode/tasks.json`:
+
+```json
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "lynlua serve",
+      "type": "shell",
+      "command": "lynlua serve --reuse",
+      "options": { "cwd": "${workspaceFolder}" },
+      "isBackground": true,
+      "problemMatcher": {
+        "owner": "lyn",
+        "pattern": { "regexp": "^(__lyn_none__)(\\d+)(.*)$", "file": 1, "line": 2, "message": 3 },
+        "background": {
+          "activeOnStart": true,
+          "beginsPattern": "^__lyn_none__$",
+          "endsPattern": "Lyn Lua dev server (listening|already running) on"
+        }
+      }
+    }
+  ]
+}
+```
+
+`.vscode/settings.json`:
+
+```json
+{
+  "debug.allowBreakpointsEverywhere": true
+}
+```
+
 ## Production Safety & Localhost Protection
 
 - **Refused in production**: Calling `app:hot()` when `APP_ENV=production` or `LYN_ENV=production` immediately throws `"Hot reloading (app:hot()) cannot be enabled when APP_ENV/LYN_ENV is production"`.

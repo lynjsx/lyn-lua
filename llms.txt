@@ -74,6 +74,7 @@ end
   - `lynlua schedule:work` (loop), `lynlua serve --split --replicas=N`, `lynlua build --out=dist` (deployable folder)
   - `--split` Microservices `Mesh` + `ServiceAuth`, OpenResty / Nginx-Lua adapter (`handle_ngx`, `island`)
   - Instant push-first SSE + poll **HMR** (`/_lyn/hmr`), **Lyn Studio** (`/_lyn/studio`), LSP 3.17 (`lynlua lsp`), `lynlua test` runs `tests/test_*.lua`: `test(name, function(t) t:get/post/rpc/upload/live_events/browser ... end)`, `assert_eq`, `assert_error`
+  - **Debug in VS Code**: `lynlua new` writes `.vscode/` with "Lyn: browser only" (Chrome, starts `lynlua serve --reuse` on 8000): breakpoints in event handlers of `.lynl` files; no server option. `serve --reuse` exits 0 when this project's dev server has the port; any other taken port is an error. Only dev pages carry source maps (path and lines, no source text).
 
 ## Secure Defaults
 

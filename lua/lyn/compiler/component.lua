@@ -132,7 +132,7 @@ end
 
 -- C: { fn, jsx_nodes, src, path, resolve_server_fn, resolve_component, known_component(name) -> true|false|nil,
 --      local_components = { [name] = fn }, is_stateful(fn), server_functions }
--- Returns { interactive, lines (the body's), prologue, needs, fields (the JS registration's), mappings }
+-- Returns { interactive, lines (the body's), prologue, needs, fields (the JS registration's) }
 function M.compile(C)
   local fn, jsx_nodes, src, path = C.fn, C.jsx_nodes, C.src, C.path
   local body = fn.body
@@ -182,7 +182,7 @@ function M.compile(C)
 
   local function new_pass()
     P = {
-      edits = {}, events = {}, texts = {}, attrs = {}, blocks = {}, handlers = {}, mappings = {},
+      edits = {}, events = {}, texts = {}, attrs = {}, blocks = {}, handlers = {},
       need = { e = {}, t = {}, b = {}, h = {} }, always = {},
       keys = {}, versions = {}, free = {}, leaves = {}, leaf_ids = {}, equal_ids = {}, bools = {}, atoms = {}, n_atoms = 0, dry = {}, slots = {}, n_slots = 0, conds = 0, parts = {}, marks = 0, marked = {},
       n_el = 0, n_text = 0, n_block = 0, n_handler = 0, nav = false, values = 0, in_progress = {}, kept_fns = {},
@@ -1684,8 +1684,6 @@ function M.compile(C)
             forwards[#forwards + 1] = "__Html.handler_attr(" .. name .. ", " .. lq(ev) .. ")"
           elseif interactive then
             local js = LuaToJs.transpile_handler(a.expr.code, env_at(ctx, need, { final = true, in_handler = true }), attr_line(a))
-            local line, col = CompileError.line_col(src, a.offset)
-            P.mappings[#P.mappings + 1] = { gen_line = 1, gen_col = 1, src_line = line, src_col = col }
             events[#events + 1] = { ev = ev, js = js }
           end
         end
@@ -2160,7 +2158,6 @@ function M.compile(C)
     tail = tail_code,
     needs = next(needs) and literal(needs) or nil,
     fields = fields,
-    mappings = P.mappings,
   }
 end
 

@@ -138,7 +138,6 @@ function M.compile(src, opts)
   local all_routes = {}
   local all_services = {}
   local js_blocks = {}
-  local debug_js_blocks = {}
 
   -- Build output Lua lines by transforming each function body
   local out_lines = {}
@@ -316,16 +315,15 @@ function M.compile(src, opts)
 
       -- Build JS registration for interactive component
       local comp_js = ""
-      local comp_debug_js = ""
+      local marked_js = "" -- with the line of each statement of a handler, for the dev server (SourceMap)
       if interactive then
         -- All of a page's component code goes in one script: lyn.guard() runs each component's on its own, so one
         -- that throws while the script runs is reported with its name and the components after it still register
         local raw_reg = "window.__lyn.guard(" .. json.encode(fn.fqn) .. ",()=>{window.__lyn.register("
           .. json.encode(fn.fqn) .. ",{" .. table.concat(compiled.fields, ",") .. "});});"
-        comp_js = SourceMap.minify_js(raw_reg)
-        comp_debug_js = SourceMap.inline_debug_js(raw_reg, path, fn.fqn, src, compiled.mappings)
+        comp_js = SourceMap.minify_js(SourceMap.strip(raw_reg))
+        marked_js = raw_reg
         js_blocks[#js_blocks + 1] = comp_js
-        debug_js_blocks[#debug_js_blocks + 1] = comp_debug_js
       end
 
       compiled_components[#compiled_components + 1] = {
@@ -335,7 +333,7 @@ function M.compile(src, opts)
         interactive = interactive,
         needs = compiled and compiled.needs,
         js = comp_js,
-        debug_js = comp_debug_js,
+        marked_js = marked_js,
         line = fn.start_line,
         meta = fn.meta,
       }
@@ -412,8 +410,8 @@ function M.compile(src, opts)
     for _, p in ipairs(c.params) do param_names[#param_names + 1] = string.format("%q", p.name) end
     if c.interactive then footer[#footer + 1] = "__CompCtx.needs[" .. lq(c.fqn) .. "] = " .. (c.needs or "{}") end
     footer[#footer + 1] = string.format(
-      "__CompReg.register(%q, %s, { params = {%s}, interactive = %s, js = %q, debug_js = %q, meta = %s, source = %q, line = %d })",
-      c.fqn, c.name, table.concat(param_names, ", "), tostring(c.interactive), c.js, c.debug_js,
+      "__CompReg.register(%q, %s, { params = {%s}, interactive = %s, js = %q, marked_js = %q, meta = %s, source = %q, line = %d })",
+      c.fqn, c.name, table.concat(param_names, ", "), tostring(c.interactive), c.js, c.marked_js,
       "require('lyn.util.json').decode_strict(" .. string.format("%q", json.encode(c.meta)) .. ")",
       path, c.line
     )
@@ -446,7 +444,6 @@ function M.compile(src, opts)
     path = path,
     lua_code = header .. table.concat(aligned_lines(out_lines), "\n") .. "\n" .. table.concat(footer, "\n") .. "\n",
     js_code = table.concat(js_blocks, "\n"),
-    debug_js = table.concat(debug_js_blocks, "\n"),
     components = compiled_components,
     functions = compiled_functions,
     routes = all_routes,

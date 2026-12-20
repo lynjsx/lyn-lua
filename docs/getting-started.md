@@ -99,6 +99,7 @@ Inspect the generated directory tree:
 
 ```text
 my-app/
+├── .vscode/              # Breakpoints in VS Code (see Debug in VS Code)
 ├── bootstrap.lua         # Runs once when the app boots: connects SQLite (Lyn has loaded .env by then)
 ├── lyn.json              # Project config (sourceDir, publicDir, cacheDir, navigation)
 ├── public/
@@ -182,6 +183,8 @@ Open these three URLs in your browser:
 - **Lyn Admin Console**: `http://127.0.0.1:8000/_lyn/admin`
 
 Click the counter button on the home page. Leave the server running while you edit files below — saving any `.lynl` or `public/*.css` file pushes an instant hot reload over Server-Sent Events (SSE) without restarting the server. Stop the server anytime with `Ctrl+C`.
+
+In VS Code, the **Run and Debug** view has an option that stops at breakpoints in your event handlers: see [Debug in VS Code](hot-reloading.md#debug-in-vs-code).
 
 ## Step 3: Build a Zero-JS Static Page
 
