@@ -1724,7 +1724,8 @@ function M.compile(C)
     local ctx = { site = { scope = A.scope0, vals = {} } }
     local function render(id) return emit_lua(jsx_nodes[tonumber(id)], ctx) end
     local lines = {}
-    for i, l in ipairs(fn.body_lines) do lines[i] = l:gsub("__LYN_JSX_(%d+)__", render) end
+    local body_lines = #A.edits > 0 and apply_edits(body, A.edits) or fn.body_lines
+    for i, l in ipairs(body_lines) do lines[i] = l:gsub("__LYN_JSX_(%d+)__", render) end
     return { interactive = false, lines = lines, render = render }
   end
 

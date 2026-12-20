@@ -785,14 +785,14 @@ local ERRORS = {
     end
   end
   return <p>{n}</p>]] },
-  { "state assigned under a condition on state", 5, "'n' is state", [[
+  { "state assigned under a condition on state", 5, "is computed in the component body and also changed", [[
   if n > 3 then
     n = 3
   end
-  return <p>{n}</p>]] },
-  { "state assigned from state", 4, "what is assigned here depends on state", [[
+  return <p onClick={function() n = 4 end}>{n}</p>]] },
+  { "state assigned from state", 4, "is computed in the component body and also changed", [[
   n = n + 1
-  return <p>{n}</p>]] },
+  return <p onClick={function() n = 4 end}>{n}</p>]] },
   { "state declared in a branch", 5, "state() must be declared at the top level of a component", [[
   if rows then
     local m = state(0)

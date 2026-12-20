@@ -102,7 +102,18 @@ function M.analyze(opts)
   local function handler_writes(sink, scope, locals)
     for _, w in ipairs(sink.writes) do
       local var = scope[w.name]
-      if var and not (locals and locals[w.name]) and w.kind == "=" then var.mutated = true end
+      if var and not (locals and locals[w.name]) then
+        var.handled = true
+        if w.kind == "=" then var.mutated = true end
+      end
+    end
+  end
+
+  -- The statement of the body that gives a variable a new value: directly, or in a function inside an expression
+  local function body_writes(sink, scope, stmt)
+    for _, w in ipairs(sink.writes) do
+      local var = w.kind == "=" and scope[w.name]
+      if var then var.assigned = var.assigned or stmt end
     end
   end
 
@@ -155,7 +166,11 @@ function M.analyze(opts)
             .. "state(), context(), live() and call() run once for each visit", stmt.s)
         end
         stmt.decl = decl
-        A.interactive = true
+        if decl == "call" then -- (the function it is given runs in the browser)
+          for _, w in ipairs(stmt.exprs[1].sink.writes) do if scope[w.name] then scope[w.name].handled = true end end
+        end
+      else
+        for _, e in ipairs(stmt.exprs) do body_writes(e.sink, scope, stmt) end
       end
       stmt.vars = {}
       for _, nm in ipairs(stmt.names) do
@@ -172,15 +187,23 @@ function M.analyze(opts)
       handler_writes(stmt.fn.sink, scope)
     elseif stmt.k == "assign" then
       names_expr({ sink = stmt.lhs }, scope)
-      for _, e in ipairs(stmt.exprs) do names_expr(e, scope) end
+      body_writes(stmt.lhs, scope, stmt)
+      for _, e in ipairs(stmt.exprs) do
+        names_expr(e, scope)
+        body_writes(e.sink, scope, stmt)
+      end
     elseif stmt.k == "call" then
       names_expr(stmt.expr, scope)
+      body_writes(stmt.expr.sink, scope, stmt)
     elseif stmt.k == "return" then
       for _, e in ipairs(stmt.exprs) do names_expr(e, scope) end
     elseif stmt.k == "if" then
       local inner = { loop = ctx.loop }
       for _, b in ipairs(stmt.branches) do
-        if b.cond then names_expr(b.cond, scope) end
+        if b.cond then
+          names_expr(b.cond, scope)
+          body_writes(b.cond.sink, scope, stmt)
+        end
         names_block(b.body, scope, inner)
       end
     elseif stmt.k == "do" then
@@ -212,6 +235,41 @@ function M.analyze(opts)
     A.latest[var] = vals0[var]
   end
   names_block(stmts, scope0, { top = true })
+
+  local function computed_error(var, stmt)
+    raise('state variable "' .. var.name .. '" is computed in the component body and also changed in an event handler. '
+      .. "Change it in one place: compute it in the body, or let handlers change it and compute a second variable from it",
+      stmt.s)
+  end
+
+  -- `local x = state(init)` is `local x = (init)` when the body assigns x: it is computed, so it is an ordinary local
+  -- from here on, which the browser recomputes when it depends on state. One that a handler changes too is an error:
+  -- the next change of state would overwrite what the handler set.
+  for _, stmt in ipairs(stmts) do
+    local var = stmt.decl == "state" and #stmt.names == 1 and stmt.vars[1]
+    if var and var.assigned then
+      if var.handled then computed_error(var, var.assigned) end
+      local node = stmt.exprs[1]
+      local init = node.args[1]
+      local function put(from, to, text) A.edits[#A.edits + 1] = { k = "replace", from = from, to = to, text = text } end
+      if not init then
+        put(node.s, node.e - 1, "(nil") -- (the `)` stays: what is added behind the statement goes after it)
+      elseif init.e == node.e then -- state "x", state { ... }
+        put(node.s, init.s - 1, "")
+      else
+        put(node.s, init.s - 1, "(")
+        if init.e + 1 < node.e then put(init.e + 1, node.e - 1, "") end
+      end
+      local sink = copy(node.sink, "reads", {})
+      for _, r in ipairs(node.sink.reads) do
+        if init and r.s >= init.s and r.s <= init.e then sink.reads[#sink.reads + 1] = r end
+      end
+      if init then init.sink = sink end
+      stmt.decl, stmt.exprs = nil, { init }
+    elseif stmt.decl then
+      A.interactive = true
+    end
+  end
 
   -- A local a handler changes is state: it has to be one of the component's own, at the top of its body
   for _, var in ipairs(A.vars) do
@@ -379,6 +437,7 @@ function M.analyze(opts)
     if var.kind ~= "state" then
       raise("'" .. var.name .. "' is declared with " .. var.kind .. "(): change it in an event handler, not in the body", stmt.s)
     end
+    if at and var.handled and (ctx.reactive or d) then computed_error(var, stmt) end
     if ctx.reactive then state_error(var, stmt, "this assignment is in an `if` (or a loop) that depends on state") end
     if d then state_error(var, stmt, "what is assigned here depends on state") end
     if late then state_error(var, stmt, "a return above, which depends on state, can skip this assignment") end

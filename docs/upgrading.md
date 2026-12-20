@@ -257,6 +257,13 @@ Run `./bin/lynlua check` first: the first three rows can stop pages that worked 
 | **`Mailer.use_smtp` without a `stream_factory` sends** through `curl`, encrypted to every host but this one (it raised an error). | v0.6.0 | Nothing. ([Mail](mail.md#encrypting-smtp-tls-and-starttls)) |
 | **Live streams go through the app's middleware** (`app:use`, `project:use`). | v0.6.0 | Let `/_lyn/live` pass where it should. |
 
+### Computed `state()` Variables
+
+| Change | Since | What you do |
+| --- | --- | --- |
+| **A `state()` variable that the component's body assigns is computed**, like a plain `local`: it follows the state it reads (it was a compile error). | next release | Nothing. ([Derived Locals](components.md#derived-locals)) |
+| **A `state()` variable that the body assigns and an event handler changes is a compile error**, also when the body assigns it in an `if` that reads no state. | next release | Compute the first value in a plain local, then `local n = state(first)`. |
+
 ### Reactive `if`s
 
 | Change | Since | What you do |

@@ -131,6 +131,26 @@ end
 
 A local assigned in the branches of an `if` is a derived value too: see [Conditions: `if`](#conditions-if).
 
+A `state()` variable that the component's body assigns is computed, exactly like a plain `local`:
+
+```lua
+function Counter()
+  local count = state(0)
+  local level = state("low") -- the same as: local level = "low"
+  if count > 2 then
+    level = "high"
+  else
+    level = "low"
+  end
+
+  return <button type="button" onClick={function() count = count + 1 end}>{count}: {level}</button>
+end
+```
+
+`level` follows `count` in the browser. When nothing it is computed from is state, the server computes it once and it
+stays as it is. Change a variable in one place: one that the body assigns and an event handler changes too is a
+[compile error](#what-cant-be-followed).
+
 ### Conditions: `if`
 
 An `if` that reads state works the way it reads. Values assigned in its branches update in the browser, and so does
@@ -222,7 +242,9 @@ what to do, when browser code reads the value.
 
 | Code | Do this |
 | --- | --- |
-| State assigned in the body from state, or in an `if` on state (`if n > 3 then n = 3 end`) | Change it in the event handler, or give the computed value a local of its own. (An `if` that reads no state may give state its first value.) |
+| A `state()` variable that the body assigns and an event handler changes | Compute it in the body, or let handlers change it and compute a second variable from it. For a first value that the server decides, compute a plain local and pass it: `local n = state(first)` |
+| A `local` that an event handler changes, assigned in the body from state or in an `if` on state (`if n > 3 then n = 3 end`) | The same. (An `if` that reads no state may give such a local its first value.) |
+| A `context()`, `live()` or `call()` variable assigned in the body | Change it in an event handler |
 | `state()` and the like, or a local that a handler changes, in a branch or after a return that depends on state | Declare it at the top of the component |
 | A value computed after a return that depends on state, in steps (`table.insert(list, x)`) | Compute it above that `if` |
 | A server function in a loop that depends on state, or called by a local function while markup renders | Let a server function return the finished value, or keep what it gives in state |
@@ -268,9 +290,8 @@ end
 For example:
 
 ```text
-ui/pages/stock.lynl:8:5: 'n' is state (an event handler changes it, or it is declared with state()), and this assignment
-is in an `if` (or a loop) that depends on state. The body runs once, on the server, so the browser would not do this
-again when the state changes. Change it in the event handler, or give the computed value a local of its own
+ui/pages/stock.lynl:8:5: state variable "n" is computed in the component body and also changed in an event handler.
+Change it in one place: compute it in the body, or let handlers change it and compute a second variable from it
 ```
 
 ### Local Handlers
@@ -607,7 +628,7 @@ Always keep this security boundary in mind:
 - **Concatenating strings with `+`**: In Lua, `+` is numeric addition and throws on strings. Concatenate strings with `..` (for example `class={"card " .. activeClass}`).
 - **Mutating an array in place (`table.insert(items, x)`) without reassigning**: Prefer `items = table_merge(items, { x })` or `items = table_filter(items, ...)` so the reactive setter fires cleanly.
 - **Recursion without an end**: a component (or function) that calls itself renders as deep as you need (more than 1,000 levels of nested components work). Past LuaJIT's stack limit, the request fails with a `stack overflow` error: a `500` for that request, logged with the `.lynl` line; other requests are not affected.
-- **`... is computed after a return that depends on state`, `... is state, and this assignment ...`**: see [What Can't Be Followed](#what-cant-be-followed).
+- **`... is computed after a return that depends on state`, `... is computed in the component body and also changed in an event handler`**: see [What Can't Be Followed](#what-cant-be-followed).
 - **Putting `state()` inside an `if` branch**: Move all `state()`, `context()`, `live()`, and `call()` declarations to the top level of the component function.
 
 ## Try It Yourself

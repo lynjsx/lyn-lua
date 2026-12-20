@@ -15,6 +15,7 @@ return {
   "test_hardening_round3",
   "test_doc_challenge",
   "test_reactive_if",
+  "test_computed_state",
   "test_align_bugs",
   "test_cache",
   "test_tokens",
