@@ -126,6 +126,7 @@ function M.render(project, route, route_params, req, opts)
     local scripts = BrowserRuntime.scripts_for({
       runtime_path = opts.runtime_path or "/_lyn/lyn.js",
       component_js = comp_js,
+      component_scripts = hot and ComponentRegistry.used_debug_js(project:base_dir()) or nil,
       spa = spa,
       hot = hot,
       inline_runtime = opts.inline_runtime == true,

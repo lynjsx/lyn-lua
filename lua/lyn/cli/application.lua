@@ -1,5 +1,7 @@
 -- Lyn Lua CLI Application supporting all 30 subcommands matching phpeir's bin/lyn.
 local Version = require("lyn.version")
+local DevServer = require("lyn.http.dev_server")
+local Hmr = require("lyn.dev.hmr")
 local Project = require("lyn.project")
 local App = require("lyn.http.app")
 local FileCompiler = require("lyn.compiler.file_compiler")
@@ -23,7 +25,7 @@ M.__index = M
 -- Flags without a value: what follows them is an argument of its own.
 local BOOLEAN_FLAGS = {
   ["no-hot"] = true, force = true, virtual = true, auth = true, minimal = true, api = true, saas = true, all = true,
-  once = true, split = true, freeze = true,
+  once = true, split = true, freeze = true, reuse = true,
 }
 
 local function parse_args(argv)
@@ -118,7 +120,6 @@ end
 -- The gateway, with the node(s) of every @service next to it.
 function M:_serve_split(project, app, host, port, flags)
   local Split = require("lyn.service.split")
-  local DevServer = require("lyn.http.dev_server")
   project:refresh()
   local luajit = arg and arg[-1] or "luajit"
   local framework = framework_dir()
@@ -159,6 +160,7 @@ function M:run(argv)
     self.out("  compile <file.lynl>                Compile a single .lynl file and inspect output")
     self.out("  build [dir] [--out=dist]             Compile all .lynl files; --out writes a folder to deploy")
     self.out("  serve [dir] [--host=127.0.0.1] [--port=8000] [--no-hot] [--split [--replicas=1]] [--service=name]")
+    self.out("  serve [dir] --reuse                  The same, or nothing when this app's dev server has the port already")
     self.out("  check [dir]                          Static diagnostics across all .lynl files")
     self.out("  test [file...] [--filter=text]       Run the app's tests/test_*.lua")
     self.out("  list [dir]                           List pages, endpoints, and RPC functions")
@@ -425,7 +427,6 @@ function M:run(argv)
   end
 
   if cmd == "hmr" then
-    local Hmr = require("lyn.dev.hmr")
     local h = Hmr.new(project, project:public_path())
     self.out(json.pretty(h:snapshot()))
     return 0
@@ -433,6 +434,16 @@ function M:run(argv)
 
   if cmd == "serve" then
     if flags.freeze then flags["no-hot"] = true end
+    local host = flags.host or "127.0.0.1"
+    local port = tonumber(flags.port) or 8000
+    if DevServer.port_taken(host, port) then -- (before the app and its services start)
+      if flags.reuse and DevServer.project_at(host, port) == Hmr.project_id(project.root) then
+        self.out(string.format("Lyn Lua dev server already running on http://%s:%d", host, port))
+        return 0
+      end
+      self.err(string.format("%s:%d is in use by another server: stop it, or choose another port with --port=", host, port))
+      return 1
+    end
     local app = App.new(project)
     if flags.freeze then
       -- Compiled once, here: later changes to the files are not looked at
@@ -444,18 +455,18 @@ function M:run(argv)
     end
     if flags.service == true or flags.service == "" then self.err("--service needs a name: --service=billing"); return 1 end
     if flags.service then Mesh.identify(flags.service) end
-    local host = flags.host or "127.0.0.1"
-    local port = tonumber(flags.port) or 8000
     if Mesh.is_isolated_service() then
       if flags.split then self.err("--split starts the services itself: leave out --service and LYN_SERVICE_NAME"); return 1 end
       return self:_serve_node(app, host, port)
     end
     if not flags["no-hot"] then app:hot() end
     if flags.split then return self:_serve_split(project, app, host, port, flags) end
-    self.out(string.format("Lyn Lua %s on http://%s:%d%s", flags["no-hot"] and "serving" or "dev server listening", host, port,
+    local server = DevServer.new(app, { host = host, port = port })
+    server:bind() -- before the address is shown: from here on it runs
+    self.out(string.format("Lyn Lua %s on http://%s:%d%s", flags["no-hot"] and "serving" or "dev server listening", host, server.bound_port,
       flags["no-hot"] and "" or " (Studio: /_lyn/studio, Admin: /_lyn/admin)"))
     io.stdout:flush()
-    app:serve({ host = host, port = port })
+    server:start()
     return 0
   end
 

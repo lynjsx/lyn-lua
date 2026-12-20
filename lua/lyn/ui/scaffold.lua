@@ -246,6 +246,54 @@ return {
   return { ok = true, path = p }
 end
 
+-- The "Lyn: browser only" option of VS Code's Run and Debug view (docs/hot-reloading.md, "Debug in VS Code")
+M.VSCODE = {
+  ["launch.json"] = [[
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Lyn: browser only",
+      "type": "chrome",
+      "request": "launch",
+      "url": "http://127.0.0.1:8000",
+      "webRoot": "${workspaceFolder}",
+      "skipFiles": ["**/_lyn/**"],
+      "preLaunchTask": "lynlua serve"
+    }
+  ]
+}
+]],
+  ["tasks.json"] = [[
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "lynlua serve",
+      "type": "shell",
+      "command": "lynlua serve --reuse",
+      "options": { "cwd": "${workspaceFolder}" },
+      "isBackground": true,
+      "problemMatcher": {
+        "owner": "lyn",
+        "pattern": { "regexp": "^(__lyn_none__)(\\d+)(.*)$", "file": 1, "line": 2, "message": 3 },
+        "background": {
+          "activeOnStart": true,
+          "beginsPattern": "^__lyn_none__$",
+          "endsPattern": "Lyn Lua dev server (listening|already running) on"
+        }
+      }
+    }
+  ]
+}
+]],
+  ["settings.json"] = [[
+{
+  "debug.allowBreakpointsEverywhere": true
+}
+]],
+}
+
 function M.scaffold_app(dir, opts)
   opts = opts or {}
   local preset = opts.preset or "default"
@@ -288,6 +336,14 @@ coverage/
 *.log
 .DS_Store
 ]])
+  end
+
+  for name, text in pairs(M.VSCODE) do
+    local path = fs.join(dir, ".vscode", name)
+    if not fs.exists(path) then
+      fs.mkdir_p(fs.dirname(path))
+      fs.write_atomic(path, text)
+    end
   end
 
   fs.write_atomic(fs.join(dir, "bootstrap.lua"), [[local Lyn = require("lyn")

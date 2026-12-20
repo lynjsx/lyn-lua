@@ -1,4 +1,11 @@
 -- Source Map v3 (Base64 VLQ) builder & lightweight JS minifier for compiled Lyn browser code.
+--
+-- Breakpoints in the .lynl file: lua_to_js starts each statement of a handler with a mark (its line) and ends the
+-- function's body with an empty one. Pages of the dev server get the code with every mark as the start of a new line,
+-- and an inline source map that says which line of the .lynl file it is (debug_js). So a statement of a handler is
+-- never on a line with code that runs while the page loads, where a breakpoint would stop instead. All other output is
+-- without the marks (strip). Strings in generated code are written as JSON, which escapes control characters, so a
+-- mark can't be anything else.
 local crypto = require("lyn.util.crypto")
 local json = require("lyn.util.json")
 local bit = require("bit")
@@ -20,6 +27,12 @@ function M.vlq_encode(value)
   until vlq == 0
   return table.concat(out)
 end
+
+-- The start of the code of a line of the .lynl file, and the end of the code that belongs to one
+function M.mark(line) return "\5" .. line .. "\6" end
+M.END = "\5\6"
+
+function M.strip(js) return (js:gsub("\5%d*\6", "")) end
 
 function M.build_v3(source_path, source_content, mappings_list)
   -- mappings_list: array of { gen_line, gen_col, src_line, src_col } (1-based)
@@ -60,20 +73,36 @@ function M.build_v3(source_path, source_content, mappings_list)
   local map = {
     version = 3,
     sources = json.array({ source_path or "component.lynl" }),
-    sourcesContent = json.array({ source_content or "" }),
+    sourcesContent = source_content and json.array({ source_content }) or nil,
     names = json.array({}),
     mappings = table.concat(line_strs, ";"),
   }
   return json.encode(map)
 end
 
-function M.inline_debug_js(js_code, source_path, comp_name, source_content, mappings)
-  local map_json = M.build_v3(source_path, source_content, mappings)
-  local b64 = crypto.base64_encode(map_json)
-  local safe_name = tostring(source_path or "component.lynl"):gsub("^/+", "")
-  return js_code
-    .. "\n//# sourceURL=lyn:///" .. safe_name .. "." .. tostring(comp_name or "App") .. ".js"
-    .. "\n//# sourceMappingURL=data:application/json;charset=utf-8;base64," .. b64 .. "\n"
+-- Marked code as a script of its own, named after the component, with its source map. source_path: the .lynl file's
+-- path in the project; root: the project's folder. The map has the file's address and not its text, which would put
+-- the code of server functions in the page.
+function M.debug_js(marked, source_path, comp_name, root)
+  local lines, mappings = {}, {}
+  local from, src_line = 1, nil
+  local function add(text)
+    lines[#lines + 1] = text
+    if src_line then mappings[#mappings + 1] = { gen_line = #lines, src_line = src_line } end
+  end
+  for s, line, e in marked:gmatch("()\5(%d*)\6()") do
+    add(marked:sub(from, s - 1))
+    from, src_line = e, tonumber(line)
+  end
+  add(marked:sub(from))
+  local function address(path)
+    return (path:gsub("[^%w%-%._~/]", function(c) return string.format("%%%02X", c:byte()) end))
+  end
+  local full = source_path:sub(1, 1) == "/" and source_path or (root .. "/" .. source_path)
+  local map = M.build_v3("file://" .. address(full), nil, mappings)
+  return table.concat(lines, "\n")
+    .. "\n//# sourceURL=lyn:///" .. address((source_path:gsub("^/+", ""))) .. "." .. address(comp_name) .. ".js"
+    .. "\n//# sourceMappingURL=data:application/json;charset=utf-8;base64," .. crypto.base64_encode(map) .. "\n"
 end
 
 -- Lightweight JS minifier preserving strings, regexes, word boundaries, ++/--, and decimal points

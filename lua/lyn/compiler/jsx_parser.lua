@@ -178,7 +178,7 @@ local function create_extractor(src, path)
       kind = "expr",
       code = str.trim(sub_code),
       raw_code = sub_code,
-      offset = base_offset,
+      offset = base_offset + #raw_expr:match("^%s*"), -- (where the code starts, which may be a line below its `{`)
       jsx = sub_nodes,
     }
   end

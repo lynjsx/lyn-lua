@@ -12,7 +12,7 @@ Lyn Lua ships a complete, zero-dependency command-line interface at `bin/lynlua`
 
 Most project commands accept either a positional directory argument (`./bin/lynlua check examples/kanban`) or a `--dir=/path/to/app` flag. If you omit both, `lynlua` uses your current working directory. If `<dir>/lyn.json` exists, it loads `Project.from_config(...)`; otherwise it falls back to `Project.new(dir)`.
 
-Boolean flags (`--no-hot`, `--force`, `--virtual`, `--auth`, `--minimal`, `--api`, `--saas`, `--all`, `--once`, `--split`, `--freeze`) take no value. Key-value flags accept either `--port=8000` or `--port 8000`.
+Boolean flags (`--no-hot`, `--force`, `--virtual`, `--auth`, `--minimal`, `--api`, `--saas`, `--all`, `--once`, `--split`, `--freeze`, `--reuse`) take no value. Key-value flags accept either `--port=8000` or `--port 8000`.
 
 ## Quick Reference Table
 
@@ -20,8 +20,9 @@ Boolean flags (`--no-hot`, `--force`, `--virtual`, `--auth`, `--minimal`, `--api
 | --- | --- | --- |
 | `lynlua version` / `--version` | General | Print Lyn Lua and LuaJIT version |
 | `lynlua help` / `--help` / `-h` | General | Show command summary |
-| `lynlua new <dir>` | Scaffolding | Create a new app (`--minimal`, `--api`, `--saas`) |
+| `lynlua new <dir>` | Scaffolding | Create a new app (`--minimal`, `--api`, `--saas`), with a [debugging option for VS Code](hot-reloading.md#debug-in-vs-code) |
 | `lynlua serve [dir]` | Dev Server | Start non-blocking HTTP + SSE HMR server, Studio, and Admin |
+| `lynlua serve [dir] --reuse` | Dev Server | The same. When this project's dev server has the port already, say so and exit with `0` |
 | `lynlua check [dir]` | Diagnostics | Static-check all `.lynl` files (syntax, JSX, Lua) |
 | `lynlua list [dir]` | Introspection | List all pages, HTTP endpoints, and RPC functions |
 | `lynlua compile <file.lynl>` | Compiler | Compile one `.lynl` file and print generated Lua + sizes |
@@ -60,7 +61,7 @@ Boolean flags (`--no-hot`, `--force`, `--virtual`, `--auth`, `--minimal`, `--api
 
 #### `lynlua new <dir> [--minimal|--api|--saas]`
 
-Creates a new project folder with `lyn.json`, `bootstrap.lua`, `public/style.css`, a `.gitignore` that keeps secrets (`.env`, keys), `storage/`, SQLite files and `.lyn/` caches out of git, and starter files for the chosen preset.
+Creates a new project folder with `lyn.json`, `bootstrap.lua`, `public/style.css`, a `.gitignore` that keeps secrets (`.env`, keys), `storage/`, SQLite files and `.lyn/` caches out of git, `.vscode/` files for [breakpoints in VS Code](hot-reloading.md#debug-in-vs-code), and starter files for the chosen preset.
 
 ```bash
 ./bin/lynlua new billing-app --saas
@@ -78,6 +79,7 @@ Starts the native LuaJIT FFI non-blocking HTTP/1.1 + SSE server (`lyn.http.dev_s
 - `--no-hot`: disables hot reload, Studio, and dev error overlay (useful when testing production behavior).
 - `--freeze`: compiles everything once at the start and doesn't look at the files again, without hot reloading: for production.
 - `--split`: also starts a process for every `-- @service('name')`, `--replicas=N` of each (1 to 8), on free ports or from `--service-port=8101` on ([Microservices](microservices.md)).
+- `--reuse`: when the port is taken by this project's dev server, with hot reloading on, say so and exit with `0`. The VS Code task uses it.
 - `--service=<name>`: this process answers only the server functions of that service; needs `LYN_SERVICE_SECRET`.
 
 ```bash
@@ -87,6 +89,8 @@ Starts the native LuaJIT FFI non-blocking HTTP/1.1 + SSE server (`lyn.http.dev_s
 ```text
 Lyn Lua dev server listening on http://127.0.0.1:8000 (Studio: /_lyn/studio, Admin: /_lyn/admin)
 ```
+
+If the port is taken, `serve` says so and exits with `1`, before the app starts.
 
 ### Static Checking, Introspection & Building
 

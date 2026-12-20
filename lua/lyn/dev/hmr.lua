@@ -13,6 +13,11 @@ M.PATH = "/_lyn/hmr"
 M.RECENT_SECONDS = 2
 M.SKIP_DIRS = { node_modules = true, vendor = true, [".git"] = true, storage = true, [".lyn-cache"] = true }
 
+-- Names a project to `lynlua serve --reuse` (the X-Lyn-Project header), without saying its path
+function M.project_id(root)
+  return crypto.sha256(fs.realpath(root) or root):sub(1, 16)
+end
+
 function M.new(project_or_file, public_dir, template_dirs)
   return setmetatable({
     source = project_or_file,
@@ -152,10 +157,12 @@ function M:snapshot()
 end
 
 function M:response()
+  local root = type(self.source) == "table" and self.source.base_dir and self.source:base_dir()
   return Response.new(200, {
     ["Content-Type"] = "application/json; charset=utf-8",
     ["Cache-Control"] = "no-store",
     ["X-Content-Type-Options"] = "nosniff",
+    ["X-Lyn-Project"] = root and M.project_id(root) or nil,
   }, json.encode(self:fingerprint()))
 end
 

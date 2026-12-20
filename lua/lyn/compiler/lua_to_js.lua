@@ -2,6 +2,7 @@
 local CompileError = require("lyn.compiler.compile_error")
 local json = require("lyn.util.json")
 local str = require("lyn.util.str")
+local SourceMap = require("lyn.compiler.source_map")
 
 local M = {}
 
@@ -270,9 +271,21 @@ end
 --   on_nav = function(),
 --   on_prop_read = function(name),
 -- }
-local function transpile(expr_code, env)
+local function transpile(expr_code, env, base_line)
   local tokens = M.tokenize(expr_code, env.path)
   local pos = 1
+
+  -- Statements of handlers are marked with their line, for breakpoints in the .lynl file (SourceMap.debug_js)
+  local marks = env.in_handler and base_line ~= nil
+  local seen_to, seen_line = 1, base_line
+  local function mark(t)
+    if not marks then return "" end
+    local _, n = expr_code:sub(seen_to, t.pos - 1):gsub("\n", "")
+    seen_to, seen_line = math.max(seen_to, t.pos), seen_line + n
+    return SourceMap.mark(seen_line)
+  end
+  local function mark_end() return marks and SourceMap.END or "" end
+
   local function map_local(name)
     if JS_RESERVED[name] or name:sub(1, 2) == "__" then return "_l_" .. name end
     return name
@@ -490,15 +503,17 @@ local function transpile(expr_code, env)
         if peek().type == "eof" then
           CompileError.raise("Unterminated arrow function body", expr_code, peek().pos, env.path)
         end
-        stmts[#stmts + 1] = parse_stmt()
+        local at = mark(peek())
+        stmts[#stmts + 1] = at .. parse_stmt()
         match("punct", ";")
       end
-      body_js = "{" .. table.concat(stmts, ";") .. "}"
+      body_js = "{" .. table.concat(stmts, ";") .. mark_end() .. "}"
     else
       -- Check for assignment inside single-expression arrow: () => count = count + 1
       local saved = pos
+      local at = mark(peek())
       local st = parse_stmt(true)
-      body_js = "{" .. st .. "}"
+      body_js = "{" .. at .. st .. mark_end() .. "}"
       if saved == pos then
         body_js = "{}"
       end
@@ -544,7 +559,7 @@ local function transpile(expr_code, env)
     used_await = prev_await
     pop_scope()
     local prefix = fn_async and "async " or ""
-    return prefix .. "(" .. table.concat(js_params, ",") .. ")=>{" .. table.concat(stmts, ";") .. "}"
+    return prefix .. "(" .. table.concat(js_params, ",") .. ")=>{" .. table.concat(stmts, ";") .. mark_end() .. "}"
   end
 
   -- A JS object literal keeps a table's keys in their order only when none of them is integer-like (JS lists
@@ -1183,13 +1198,14 @@ local function transpile(expr_code, env)
       local then_stmts = parse_block_stmts({ ["elseif"] = true, ["else"] = true, ["end"] = true })
       pop_scope()
       local js = "if(__pe.php.lua_bool(" .. cond .. ")){" .. table.concat(then_stmts, ";") .. "}"
-      while match("kw", "elseif") do
+      while peek().type == "kw" and peek().value == "elseif" do
+        local at = mark(consume())
         local c2 = parse_expr()
         expect("kw", "then")
         push_scope()
         local b2 = parse_block_stmts({ ["elseif"] = true, ["else"] = true, ["end"] = true })
         pop_scope()
-        js = js .. "else if(__pe.php.lua_bool(" .. c2 .. ")){" .. table.concat(b2, ";") .. "}"
+        js = js .. "else " .. at .. "if(__pe.php.lua_bool(" .. c2 .. ")){" .. table.concat(b2, ";") .. "}"
       end
       if match("kw", "else") then
         push_scope()
@@ -1215,7 +1231,7 @@ local function transpile(expr_code, env)
       loop.body_depth = #locals_stack
       local body = parse_block_stmts({ ["until"] = true })
       local body_scope = locals_stack[#locals_stack]
-      expect("kw", "until")
+      local at = mark(expect("kw", "until"))
       local cond_start = pos
       local cond = parse_expr()
       pop_scope()
@@ -1230,7 +1246,7 @@ local function transpile(expr_code, env)
           end
         end
       end
-      return "for(;;){" .. body_js .. ";if(__pe.php.lua_bool(" .. cond .. "))break}"
+      return "for(;;){" .. body_js .. ";" .. at .. "if(__pe.php.lua_bool(" .. cond .. "))break}"
     elseif match("kw", "for") then
       local v1 = expect("ident").value
       if match("punct", "=") then
@@ -1334,7 +1350,8 @@ local function transpile(expr_code, env)
       if t.type == "kw" and (t.value == "end" or t.value == "until" or t.value == "else" or t.value == "elseif") then
         fail("Unexpected '" .. t.value .. "'", t.pos)
       end
-      stmts[#stmts + 1] = parse_stmt()
+      local at = mark(t)
+      stmts[#stmts + 1] = at .. parse_stmt()
       match("punct", ";")
     end
     return stmts
@@ -1351,7 +1368,7 @@ end
 -- Transpile a Lua expression (a handler, a derived value, markup) to JS. base_line: the line of the .lynl file
 -- expr_code starts on, so that a compile error names the line in the file (DC-12).
 function M.transpile_expr(expr_code, env, base_line)
-  local ok, js, is_async = pcall(transpile, expr_code, env)
+  local ok, js, is_async = pcall(transpile, expr_code, env, base_line)
   if ok then return js, is_async end
   if CompileError.is_error(js) and not js.located then
     if base_line then js.source_line = base_line + (js.source_line or 1) - 1 end
