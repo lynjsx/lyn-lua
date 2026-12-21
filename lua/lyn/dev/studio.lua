@@ -65,6 +65,20 @@ local function normalize_host(host, origin)
   return host .. ":" .. ((scheme and scheme:lower() == "https") and "443" or "80")
 end
 
+-- The Studio page, with the component graph view (studio-graph.js, the same file in every Lyn port) inlined
+local page
+function M.page()
+  if not page then
+    local info = debug.getinfo(1, "S")
+    local here = info and info.source or ""
+    here = here:sub(1, 1) == "@" and here:sub(2) or here
+    local graph_js = assert(fs.read_file(fs.join(fs.dirname(here), "studio-graph.js")), "Missing lyn/dev/studio-graph.js")
+    local at = StudioHtml:find("</body>", 1, true)
+    page = StudioHtml:sub(1, at - 1) .. "<script>\n" .. graph_js .. "</script>\n" .. StudioHtml:sub(at)
+  end
+  return page
+end
+
 function M.new(project, profiler, opts)
   opts = opts or {}
   return setmetatable({
@@ -201,7 +215,7 @@ function M:handle(req)
       ["X-Content-Type-Options"] = "nosniff",
       ["X-Frame-Options"] = "DENY",
       ["Referrer-Policy"] = "no-referrer",
-    }, StudioHtml)
+    }, M.page())
   end
 
   if str.starts_with(sub, "/api/") then
@@ -215,6 +229,7 @@ function M:_handle_api(action, req)
   local ok, res = pcall(function()
     if action == "overview" then return self:_api_overview()
     elseif action == "routes" then return self:_api_routes()
+    elseif action == "graph" then return self:_api_graph()
     elseif action == "services" then return self:_api_services()
     elseif action == "middlewares" then return self:_api_middlewares()
     elseif action == "impersonation" then return self:_api_impersonation()
@@ -321,6 +336,12 @@ function M:_api_routes()
   end
   table.sort(fns, function(a, b) return a["function"] < b["function"] end)
   return Response.json({ pages = pages, endpoints = endpoints, serverFunctions = fns })
+end
+
+-- Components, props, what renders what, and the contexts each component reads or writes
+function M:_api_graph()
+  self.project:refresh()
+  return Response.json(self.project:graph())
 end
 
 function M:_api_services()

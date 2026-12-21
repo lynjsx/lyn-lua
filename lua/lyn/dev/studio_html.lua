@@ -1,4 +1,4 @@
--- Exact Lyn Studio HTML/CSS/JS UI (PHP.net-inspired dark/light theme, 7 tabs, Profiler, DB, UI Kit).
+-- Exact Lyn Studio HTML/CSS/JS UI (PHP.net-inspired dark/light theme, 8 tabs, Profiler, DB, UI Kit).
 return [=====[
 <!doctype html>
 <html lang="en">
@@ -92,6 +92,7 @@ return [=====[
   <nav class="tb-center" aria-label="Primary sections">
     <button class="top-nav active" data-tab="overview">Overview</button>
     <button class="top-nav" data-tab="routes">Routes &amp; RPC</button>
+    <button class="top-nav" data-tab="graph">Components</button>
     <button class="top-nav" data-tab="auth">Auth &amp; Middleware</button>
     <button class="top-nav" data-tab="db">Database</button>
     <button class="top-nav" data-tab="ui">UI &amp; Generator</button>
@@ -186,6 +187,7 @@ async function refreshChrome() {
 async function loadTab(tab, sub = null) {
   if (tab === 'overview') return renderOverview(sub || 'summary');
   if (tab === 'routes') return renderRoutes(sub || 'pages');
+  if (tab === 'graph') return renderGraph();
   if (tab === 'auth') return renderAuth(sub || 'impersonation');
   if (tab === 'db') return renderDb(sub || 'tables');
   if (tab === 'ui') return renderUi(sub || 'catalog');
@@ -249,6 +251,18 @@ window.copyEnv = async (i) => {
   }
   setTimeout(() => { btn.textContent = 'Copy'; }, 1500);
 };
+
+// --- COMPONENT GRAPH (the same view in every Lyn port: studio-graph.js) ---
+async function renderGraph() {
+  setSidebar(`<div class="side-group">Components</div><div class="pad muted" style="padding:8px 10px;font-size:12px">Props, what renders what, and who reads or writes each context. Click a box to see its details; scroll to zoom, drag to move.</div>`);
+  setMain('<h1>Component graph <button class="btn sec" onclick="renderGraph()">Refresh</button></h1><div id="lyn-graph"><p class="muted">Reading the project…</p></div>');
+  let data;
+  try { data = await api('graph'); } catch (e) { data = { error: String(e) }; }
+  const box = document.getElementById('lyn-graph');
+  if (!box) return;
+  if (data.error) { box.innerHTML = `<div class="card pad"><span class="badge b-err">Error</span> ${esc(data.error)}</div>`; return; }
+  LynGraph.mount(box, data);
+}
 
 // --- 1. OVERVIEW ---
 async function renderOverview(sub) {

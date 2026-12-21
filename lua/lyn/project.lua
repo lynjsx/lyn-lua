@@ -798,6 +798,12 @@ function M:server_functions()
   return out
 end
 
+-- The component graph Lyn Studio draws: components, props, what renders what, pages, layouts and contexts
+-- (lyn.dev.graph). Call refresh() first for the current routes.
+function M:graph()
+  return require("lyn.dev.graph").build(self)
+end
+
 function M:permissions()
   local out = {}
   for _, abs in ipairs(self._files) do
