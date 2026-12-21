@@ -42,6 +42,29 @@ T.test("Studio all 28 API endpoints, DNS rebinding guard, CSRF guard, SQL read-o
 
   -- Core Studio endpoints
   t:get("/_lyn/studio/api/overview", SH):assert_ok():assert_json({ navigation = "spa" })
+
+  -- .env: a secret's middle is hidden in the overview; Unmask and Copy fetch it with a POST from Studio's page only
+  local secret = "sk_live_0123456789abcdef3f9a"
+  Lyn.Env.set("LYN_STUDIO_T_SECRET", secret)
+  Lyn.Env.set("LYN_STUDIO_T_NAME", "Board")
+  fs.setenv("LYN_STUDIO_T_PROCESS_ONLY_KEY", "from-process")
+  local ov = t:get("/_lyn/studio/api/overview", SH):assert_ok()
+  local env_rows = {}
+  for _, r in ipairs(ov:json().env) do env_rows[r.key] = r end
+  T.eq(env_rows.LYN_STUDIO_T_SECRET.value, "sk_l••••••••3f9a")
+  T.eq(env_rows.LYN_STUDIO_T_SECRET.masked, true)
+  T.eq(env_rows.LYN_STUDIO_T_NAME.value, "Board")
+  T.eq(env_rows.LYN_STUDIO_T_NAME.masked, false)
+  T.ok(not ov.body:find(secret, 1, true), "the overview never carries the full secret")
+  local reveal = "/_lyn/studio/api/env/reveal"
+  t:post(reveal, { key = "LYN_STUDIO_T_SECRET" }, SH):assert_ok():assert_json({ key = "LYN_STUDIO_T_SECRET", value = secret })
+  t:get(reveal, SH):assert_status(405)
+  t:post(reveal, { key = "LYN_STUDIO_T_SECRET" }, { Origin = "http://localhost:8000", ["Sec-Fetch-Site"] = "same-origin" }):assert_status(403)
+  t:post(reveal, { key = "LYN_STUDIO_T_SECRET" }, { ["X-Lyn-Studio"] = "1", ["Sec-Fetch-Site"] = "cross-site" }):assert_status(403)
+  t:post(reveal, { key = "LYN_STUDIO_T_SECRET" }, { ["X-Lyn-Studio"] = "1", Origin = "https://evil.example" }):assert_status(403)
+  t:post(reveal, { key = "LYN_STUDIO_T_PROCESS_ONLY_KEY" }, SH):assert_status(404)
+  t:post(reveal, { key = "LYN_STUDIO_T_NOT_LOADED" }, SH):assert_status(404)
+  Lyn.Env.unset("LYN_STUDIO_T_SECRET"); Lyn.Env.unset("LYN_STUDIO_T_NAME"); fs.unsetenv("LYN_STUDIO_T_PROCESS_ONLY_KEY")
   t:get("/_lyn/studio/api/routes", SH):assert_ok()
   t:get("/_lyn/studio/api/services", SH):assert_ok()
   t:get("/_lyn/studio/api/middlewares", SH):assert_ok()

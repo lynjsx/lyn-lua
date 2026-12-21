@@ -221,6 +221,21 @@ T.test("Env & Config parsing, interpolation, secret masking, production guard", 
   T.ok(Env.has("LYN_E_SET"))
   T.eq(Env.masked().LYN_E_SECRET, "••••••••")
   T.eq(Env.masked().LYN_E_A, "123")
+  -- Studio's view hides only the middle of a secret, and keeps whole values out of short ones
+  T.eq(Env.mask_middle("sk_live_0123456789abcdef3f9a"), "sk_l••••••••3f9a")
+  T.eq(Env.mask_middle("abcdefxyzyz"), "ab••••••••yz")
+  T.eq(Env.mask_middle("short"), "••••••••")
+  T.eq(Env.mask_middle("ééabcdefüü"), "éé••••••••üü", "multibyte characters are counted and kept whole")
+  local rows = {}
+  for _, r in ipairs(Env.partly_masked()) do rows[r.key] = r end
+  T.eq(rows.LYN_E_SECRET.masked, true)
+  T.ok(rows.LYN_E_SECRET.value ~= Env.loaded("LYN_E_SECRET"), "partly_masked never carries the full secret")
+  T.eq(rows.LYN_E_A.value, "123")
+  T.eq(rows.LYN_E_A.masked, false)
+  T.eq(Env.loaded("LYN_E_A"), "123")
+  fs.setenv("LYN_E_PROCESS_ONLY", "from-process")
+  T.eq(Env.loaded("LYN_E_PROCESS_ONLY"), nil, "loaded() ignores the process environment")
+  fs.unsetenv("LYN_E_PROCESS_ONLY")
   T.ok(Env.all().LYN_E_A == "123")
   -- Production secret check
   Env.set("LYN_ENV", "production")

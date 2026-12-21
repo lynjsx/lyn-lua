@@ -222,6 +222,8 @@ function M:_handle_api(action, req)
     elseif action == "impersonation/stop" then return self:_require_mutation(req, function() return self:_api_impersonate_stop() end)
     elseif action == "db/tables" then return self:_api_db_tables()
     elseif action == "db/rows" then return self:_api_db_rows(req)
+    -- A secret's full value: a POST from Studio's own page only, so no other site can read it
+    elseif action == "env/reveal" then return self:_require_mutation(req, function() return self:_api_env_reveal(req) end)
     elseif action == "db/query" then return self:_require_mutation(req, function() return self:_api_db_query(req) end)
     elseif action == "migrations" then return self:_api_migrations()
     elseif action == "migrations/run" then return self:_require_mutation(req, function() return self:_api_migrations_run() end)
@@ -294,7 +296,7 @@ function M:_api_overview()
     recentErrors = err_count,
     refreshMs = refresh_ms,
     lastCompile = self.project.last_compile_info,
-    env = Env.masked(),
+    env = json.array(Env.partly_masked()),
   })
 end
 
@@ -449,6 +451,16 @@ function M:_api_db_rows(req)
     columns = json.array(Schema.columns(tbl)),
     items = json.array(items),
   })
+end
+
+function M:_api_env_reveal(req)
+  local body = req:json()
+  local key = type(body) == "table" and type(body.key) == "string" and body.key or ""
+  local value = key ~= "" and Env.loaded(key) or nil
+  if value == nil then
+    return Response.json({ error = "Unknown .env variable" }, 404)
+  end
+  return Response.json({ key = key, value = value })
 end
 
 function M:_api_db_query(req)
