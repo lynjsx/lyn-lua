@@ -256,6 +256,58 @@ function M.masked()
   return out
 end
 
+-- Splits a string into characters: a UTF-8 continuation byte stays with the character before it, so a
+-- multibyte character is never cut in half (and no byte is ever dropped, even from invalid UTF-8).
+local function chars_of(s)
+  local chars = {}
+  for i = 1, #s do
+    local b = s:byte(i)
+    if b >= 128 and b <= 191 and #chars > 0 then
+      chars[#chars] = chars[#chars] .. string.char(b)
+    else
+      chars[#chars + 1] = string.char(b)
+    end
+  end
+  return chars
+end
+
+-- Hides the middle of a value, keeping a few characters at each end so two values can be told apart. Short
+-- values are hidden whole, so the ends never give most of them away. Counts characters, not bytes.
+function M.mask_middle(value)
+  local chars = chars_of(tostring(value or ""))
+  local n = #chars
+  if n < 8 then return "••••••••" end
+  local keep = n >= 16 and 4 or 2
+  return table.concat(chars, "", 1, keep) .. "••••••••" .. table.concat(chars, "", n - keep + 1, n)
+end
+
+-- The loaded variables for Studio's .env view, sorted by key: { key, value, masked }. A secret's value has its
+-- middle hidden ("sk_l••••••••3f9a"); the full value is only sent when asked for, through M.loaded(). An empty
+-- secret is shown as "(empty)", as M.masked() shows it, and stays marked masked so Copy fetches the real value.
+function M.partly_masked()
+  local keys = {}
+  for k in pairs(values) do keys[#keys + 1] = k end
+  table.sort(keys)
+  local out = {}
+  for _, k in ipairs(keys) do
+    local v = values[k]
+    if not M.is_secret_key(k) then
+      out[#out + 1] = { key = k, value = v, masked = false }
+    elseif v == nil or v == "" then
+      out[#out + 1] = { key = k, value = "(empty)", masked = true }
+    else
+      out[#out + 1] = { key = k, value = M.mask_middle(v), masked = true }
+    end
+  end
+  return out
+end
+
+-- A value loaded from a .env file or set with M.set() (not the process environment), or nil.
+function M.loaded(key)
+  if type(key) ~= "string" then return nil end
+  return values[key]
+end
+
 function M.reset()
   values = {}
 end

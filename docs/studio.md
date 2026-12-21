@@ -26,7 +26,7 @@ Open `http://127.0.0.1:8000/_lyn/studio`. Use the top bar to switch between dark
 
 | Tab # | Tab Name (`data-tab`) | What You Can Inspect & Run |
 | --- | --- | --- |
-| 1 | **Overview** (`overview`) | Project root, LuaJIT & Lyn Lua versions, counts of pages/endpoints/components/RPCs, last compile duration, masked `.env` inspector, plus one-click `Build`, `Clear Cache`, and `Check` actions. |
+| 1 | **Overview** (`overview`) | Project root, LuaJIT & Lyn Lua versions, counts of pages/endpoints/components/RPCs, last compile duration, `.env` inspector (the middle of secrets hidden, with **Unmask** and **Copy**), plus one-click `Build`, `Clear Cache`, and `Check` actions. |
 | 2 | **Routes & RPC** (`routes`) | Filterable list of every Page, HTTP Endpoint, and RPC function (showing source file, params, and annotations), plus an interactive **RPC & Endpoint Playground** to send JSON payloads and inspect HTTP status + response JSON. |
 | 3 | **Components** (`graph`) | The component graph: every component with its props, what it renders and with which props, the pages and their layouts, and who reads or writes each `context()` and server `Context` value. See [The Component Graph](#the-component-graph) below. |
 | 4 | **Auth & Middleware** (`auth`) | Global `project:use(...)` middleware list, route-level security annotation matrix (`@auth`, `@permission`, `@rate_limit`, `@middleware`, `@service`), and one-click **Account Impersonation** for seeded DB users. |
@@ -85,7 +85,7 @@ When building multi-role apps with Granular RBAC (admin, tech lead, regular memb
 
 In the **Database** tab you can:
 - Browse every SQLite table's schema (`Schema.columns(table)`) and sample rows without installing a separate DB GUI.
-- Run read queries in the **SQL Runner** (`SELECT status, COUNT(*) AS n FROM tasks GROUP BY status`).
+- Run read queries in the **SQL Runner** (`SELECT status, COUNT(*) AS n FROM tasks GROUP BY status`). Results show as a table, one column per field (JSON values inline, long text cut with the full text on hover); switch to **JSON** to see the raw response. A write shows the rows it changed. A row's `NULL` fields are left out of the response, so a column that is `NULL` in every row doesn't show.
 - Apply pending migrations or roll back the latest batch with one click.
 - Watch `_lyn_jobs`, `_lyn_job_progress`, and `_lyn_failed_jobs` in the **Queue Monitor**, process the next job via **Work Next**, or re-queue failed jobs without leaving the browser.
 
@@ -98,7 +98,7 @@ When `app:studio()` is active, Lyn Lua automatically calls `Db.enable_query_log(
 
 ### 5. Reviewing Masked `.env` Values Safely
 
-In **Overview**, Studio displays loaded `.env` entries using `Env.masked()`. Every key matching `SECRET`, `KEY`, `PASSWORD`, `PASS`, `TOKEN`, `AUTH`, `PRIVATE`, `CREDENTIAL`, `DSN`, or `WEBHOOK` is replaced with `••••••••` so secrets are never revealed on screen.
+In **Overview**, Studio displays loaded `.env` entries using `Env.partly_masked()`. The value of every key matching `SECRET`, `KEY`, `PASSWORD`, `PASS`, `TOKEN`, `AUTH`, `PRIVATE`, `CREDENTIAL`, `DSN`, or `WEBHOOK` arrives with its middle hidden (`sk_l••••••••3f9a`; values under 8 characters are hidden whole), so the full secret is never in the page until you ask for it. **Unmask** shows the full value and **Copy** copies it; both fetch it then from `POST /_lyn/studio/api/env/reveal`, which only Studio's own page can call and which only gives values loaded from `.env` files (or set with `Env.set`), not the process environment. `Env.masked()` (every secret as `••••••••`) is still there for your own use.
 
 ---
 
@@ -130,7 +130,7 @@ Unlike the [Application Admin Console (`/_lyn/admin`)](admin.md), which is built
 1. **Production refusal**: Calling `app:studio()` or `app:hot()` when `APP_ENV=production` or `LYN_ENV=production` immediately throws an error and refuses to boot.
 2. **DNS-rebinding protection**: Studio only answers requests whose `Host` header is `localhost`, `*.localhost`, a literal IP (`127.0.0.1`, `::1`), or explicitly listed in `LYN_STUDIO_HOSTS` / `allowed_hosts`. All other hostnames receive HTTP `403`.
 3. **Your machine only**: the connection must come from loopback, and a request a proxy forwarded for someone else (`X-Forwarded-For` and the like with another address) is refused, unless your `guard` allows it.
-4. **CSRF & Same-Origin protection**: Every Studio API endpoint requires the custom header `X-Lyn-Studio: 1`, rejects `Sec-Fetch-Site: cross-site`, checks `Origin` against `Host`, and requires `POST` for every mutating action (SQL runner, migrations, queue actions, cache clear, impersonation, UI installs, CRUD generation).
+4. **CSRF & Same-Origin protection**: Every Studio API endpoint requires the custom header `X-Lyn-Studio: 1`, rejects `Sec-Fetch-Site: cross-site`, checks `Origin` against `Host`, and requires `POST` for every mutating action (SQL runner, `env/reveal`, migrations, queue actions, cache clear, impersonation, UI installs, CRUD generation).
 
 ## Common Mistakes & Troubleshooting
 
