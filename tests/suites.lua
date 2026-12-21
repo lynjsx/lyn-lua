@@ -8,6 +8,7 @@ return {
   "test_auth_oauth_rbac_validation",
   "test_storage_mail_queue_schedule_live_mesh",
   "test_studio_admin_hmr_dev",
+  "test_studio_graph",
   "test_uikit_lsp_cli_testing",
   "test_demo_apps",
   "test_common_hardening",
