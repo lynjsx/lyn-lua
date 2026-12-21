@@ -1,10 +1,10 @@
 # Lyn Studio (`/_lyn/studio`)
 
-**Lyn Studio** (`lyn.dev.studio` + `lyn.dev.studio_html` + `lyn.dev.profiler`) is a built-in, zero-dependency developer dashboard available at `/_lyn/studio` whenever hot reload is active (`./bin/lynlua serve` or `app:studio()`). Designed with clean, high-contrast dark and light themes and SVG-only iconography, it gives you **7 interactive tabs** covering everything from testing server RPCs to impersonating users, browsing SQLite tables, running SQL queries, managing migrations and background queues, installing UI Kit components, generating CRUD pages, and profiling SQL queries per request.
+**Lyn Studio** (`lyn.dev.studio` + `lyn.dev.studio_html` + `lyn.dev.profiler`) is a built-in, zero-dependency developer dashboard available at `/_lyn/studio` whenever hot reload is active (`./bin/lynlua serve` or `app:studio()`). Designed with clean, high-contrast dark and light themes and SVG-only iconography, it gives you **8 interactive tabs** covering everything from testing server RPCs, drawing the component graph, to impersonating users, browsing SQLite tables, running SQL queries, managing migrations and background queues, installing UI Kit components, generating CRUD pages, and profiling SQL queries per request.
 
 ## What You Will Learn
 
-- How to open Lyn Studio and use every one of its **7 top-level tabs**.
+- How to open Lyn Studio and use every one of its **8 top-level tabs**.
 - How to test endpoints and RPCs in the interactive Playground without writing `curl` commands.
 - How dev-only Account Impersonation lets you test RBAC roles in one click.
 - How to catch N+1 SQL queries using the live Request & SQL Profiler.
@@ -22,17 +22,44 @@ Open `http://127.0.0.1:8000/_lyn/studio`. Use the top bar to switch between dark
 
 ---
 
-## Complete Tour of All 7 Studio Tabs
+## Complete Tour of All 8 Studio Tabs
 
 | Tab # | Tab Name (`data-tab`) | What You Can Inspect & Run |
 | --- | --- | --- |
 | 1 | **Overview** (`overview`) | Project root, LuaJIT & Lyn Lua versions, counts of pages/endpoints/components/RPCs, last compile duration, masked `.env` inspector, plus one-click `Build`, `Clear Cache`, and `Check` actions. |
 | 2 | **Routes & RPC** (`routes`) | Filterable list of every Page, HTTP Endpoint, and RPC function (showing source file, params, and annotations), plus an interactive **RPC & Endpoint Playground** to send JSON payloads and inspect HTTP status + response JSON. |
-| 3 | **Auth & Middleware** (`auth`) | Global `project:use(...)` middleware list, route-level security annotation matrix (`@auth`, `@permission`, `@rate_limit`, `@middleware`, `@service`), and one-click **Account Impersonation** for seeded DB users. |
-| 4 | **Database** (`db`) | SQLite table browser (columns, types, row viewer), **SQL Runner** (`SELECT` / `EXPLAIN`), **Migrations** status + `Migrate` / `Rollback` buttons, and **Queue Monitor** (pending/reserved/delayed/failed stats, recent progress, `Work Next`, `Retry Failed`). |
-| 5 | **UI & Generator** (`ui`) | Built-in **UI Kit** installer (`DataTable`, `Pagination`, `VirtualList`, `CrudPanel`), **Online Component Explorer** (browse, preview, and commit-pinned install from GitHub `owner/repo`), `.lyn-ui.json` bundle importer/exporter, and visual **CRUD Page Generator** (`make:crud`). |
-| 6 | **Profiler** (`profiler`) | Live request timeline saved to `<cacheDir>/profiler.json` showing HTTP method, URI, status, total ms, compile ms, render ms, SQL query count, and full expandable SQL log with bindings and per-query durations. |
-| 7 | **Diagnostics** (`diagnostics`) | Live compiler and static analysis errors across all `.lynl` files (matching `./bin/lynlua check`), showing exact file, line, column, and error message. |
+| 3 | **Components** (`graph`) | The component graph: every component with its props, what it renders and with which props, the pages and their layouts, and who reads or writes each `context()` and server `Context` value. See [The Component Graph](#the-component-graph) below. |
+| 4 | **Auth & Middleware** (`auth`) | Global `project:use(...)` middleware list, route-level security annotation matrix (`@auth`, `@permission`, `@rate_limit`, `@middleware`, `@service`), and one-click **Account Impersonation** for seeded DB users. |
+| 5 | **Database** (`db`) | SQLite table browser (columns, types, row viewer), **SQL Runner** (`SELECT` / `EXPLAIN`), **Migrations** status + `Migrate` / `Rollback` buttons, and **Queue Monitor** (pending/reserved/delayed/failed stats, recent progress, `Work Next`, `Retry Failed`). |
+| 6 | **UI & Generator** (`ui`) | Built-in **UI Kit** installer (`DataTable`, `Pagination`, `VirtualList`, `CrudPanel`), **Online Component Explorer** (browse, preview, and commit-pinned install from GitHub `owner/repo`), `.lyn-ui.json` bundle importer/exporter, and visual **CRUD Page Generator** (`make:crud`). |
+| 7 | **Profiler** (`profiler`) | Live request timeline saved to `<cacheDir>/profiler.json` showing HTTP method, URI, status, total ms, compile ms, render ms, SQL query count, and full expandable SQL log with bindings and per-query durations. |
+| 8 | **Diagnostics** (`diagnostics`) | Live compiler and static analysis errors across all `.lynl` files (matching `./bin/lynlua check`), showing exact file, line, column, and error message. |
+
+## The Component Graph
+
+The **Components** tab draws the whole app as boxes and arrows, in columns from the pages to what they render:
+
+- Every component of the project: pages (with their route; `NotFound` is shown as `/*`), layouts (each folder's `Layout.lynl` under the pages folder) and components.
+- **Renders**: an arrow from a component to each component it uses, labelled with the props it passes (`title, count, children`). Tags inside `{...}` count too (a `<Card />` returned from `table_map(...)`). `key` and `permission` are left out: Lyn reads them, the component never gets them. A layout's dashed arrow points to the pages it wraps.
+- **Props** are the component's parameters, in order, with the type and default of their `-- @param name type = default` annotation as written (`?number`, `0`). A parameter without an annotation has no type, and a prop is *required* only when it is annotated with a type that isn't `?nullable` and has no default: Lua passes `nil` for a prop that is left out.
+- **Contexts**: shared browser state (`local cart = context("cart", {})`) and request values on the server (`Context.get("workspace")`, `Context.has`, `Context.set`, `Context.define`, also in `bootstrap.lua`) as round boxes. An orange arrow goes from each component that writes a context, a dotted one to each component that only reads it. A component writes a `context()` when a handler or a local function assigns to its variable (`cart = table_merge(cart, { tea })`), which is the same analysis the compiler uses to make it state.
+- Click a box for its details: the props with their types and defaults, what it renders and with which props, who renders it (and a required prop they leave out), the layouts around it, and its contexts. Clicking a context lists who writes and who reads it.
+- The list on the left filters by name, route or file; scroll to zoom and drag to move. Components that nothing renders, and files that couldn't be parsed, are listed when nothing is selected. A file that doesn't parse doesn't stop the rest of the graph.
+
+A component's `id` is its full name, the same one the routes and the compiled code use: `ui.pages.products.ProductsPage` for `function ProductsPage()` in `ui/pages/products.lynl`. A tag resolves as the compiler resolves it: a component of the same file first, then the one with that name in the app.
+
+`GET /_lyn/studio/api/graph` answers the same data as JSON (behind the same localhost and `X-Lyn-Studio` checks as every Studio action):
+
+```
+{ components: [{ id, name, file, line, kind, route, layouts,
+                 props: [{ name, type, required, default }],
+                 renders: [{ component, tag, props, line }],
+                 contexts: [{ id, key, kind, access, variable? }] }],
+  contexts:   [{ id, key, kind, default, readers, writers }],
+  problems:   [{ file, line, message }] }
+```
+
+`kind` is `page`, `layout` or `component`; a context's `kind` is `client` (`context()`) or `server` (`Context.*`), and its `id` is `kind:key`. Every Lyn port answers it in this shape and draws it with the same view (`lua/lyn/dev/studio-graph.js`), and `project:graph()` gives the same table in Lua.
 
 ---
 

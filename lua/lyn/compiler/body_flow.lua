@@ -469,7 +469,7 @@ function M.analyze(opts)
       local key = args[1] and args[1].lit and text_of(args[1]):match("^['\"]([A-Za-z_][%w_%.%-]*)['\"]$")
       if not key then raise("context() requires a valid string key (letters, digits, _, ., -)", stmt.s) end
       register(var, "context")
-      A.contexts[#A.contexts + 1] = { name = var.name, key = key }
+      A.contexts[#A.contexts + 1] = { name = var.name, key = key, var = var, default = args[2] and text_of(args[2]) or nil }
       A.context_map[var.name] = key
       call_as("__pe:context(" .. q(var.name) .. ", ", "nil")
     elseif decl == "live" then

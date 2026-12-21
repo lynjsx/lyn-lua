@@ -433,6 +433,7 @@ local function parse_annotations_above(lines, func_line, src, path, applied)
             optional = has_def or nullable,
             has_default = has_def,
             default = def_val,
+            default_text = pdef and str.trim(pdef) or nil, -- as written (Studio's component graph)
           }
         end
       end
