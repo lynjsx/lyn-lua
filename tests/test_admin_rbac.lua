@@ -364,3 +364,61 @@ T.test("a database that can only be read, with names that aren't text", function
     T.same(S.admin(t, "schema").status, 200)
   end, { guard = function() return true end })
 end)
+
+T.test("reading makes no tables: the first change does, and one that is refused doesn't", function()
+  with_rbac(function(t)
+    S.users()
+    local function tables() return Lyn.Schema.tables() end
+    local before = tables()
+    S.sign_in(t):assert_ok()
+    for _, uri in ipairs({ "/", "/reports", "/_lyn/admin", "/_lyn/studio" }) do t:get(uri) end
+    T.same(S.admin(t, "rbac"):assert_ok():json().roles, {})
+    T.same(S.admin(t, "rbac/inspect?userId=2&check=chat"):assert_ok():json().check.allowed, false)
+    T.same(S.admin(t, "schema"):assert_ok():json().rbacSummary, { permissions = 7, roles = 0, groups = 0 })
+    T.same({ Permissions.list_roles(), Permissions.list_groups(), Permissions.direct_role_ids(1), Permissions.inspect_user(1).groups, Permissions.allowed("x", { id = 1 }) }, { {}, {}, {}, {}, false })
+    T.ok(#Permissions.list_objects() >= 0)
+    T.same(tables(), before)
+    T.same(S.admin(t, "rbac/roles", { id = 9, name = "x" }).status, 422)
+    T.same(S.admin(t, "rbac/groups", { name = "x", roleIds = { 9 } }).status, 422)
+    T.same(tables(), before, "refused")
+    role(t, { name = "Desk", permissions = { "chat" } })
+    T.same(#tables(), #before + 7)
+  end)
+end)
+
+T.test("rows left over from a role or a group that is gone aren't listed and give nothing", function()
+  as_ada(function(t)
+    local desk = role(t, { name = "Desk", permissions = { "chat" } })
+    local g = group(t, { name = "Ops", roleIds = { desk.id }, memberIds = { "2" } })
+    for _, sql in ipairs({ "INSERT INTO lyn_role_permissions VALUES (77, 'secret.read')", "INSERT INTO lyn_group_roles VALUES (" .. g.id .. ", 77)",
+      "INSERT INTO lyn_user_roles VALUES ('2', 77)", "INSERT INTO lyn_group_roles VALUES (88, " .. desk.id .. ")",
+      "INSERT INTO lyn_user_group_members VALUES (88, '1')", "INSERT INTO lyn_role_permissions VALUES (" .. desk.id .. ", 'tasks.view')" }) do Db.execute(sql) end
+    Permissions.clear_cache()
+    local bob = S.admin(t, "rbac/inspect?userId=2&check=secret.read"):assert_ok():json()
+    T.same({ bob.permissions, bob.check.allowed, #bob.roles, #bob.groups }, { { "chat", "tasks.view" }, false, 1, 1 })
+    T.same(Permissions.effective_permissions({ id = 1 }), {})
+    T.same(S.admin(t, "rbac"):json().groups[1].roleIds, { desk.id })
+    T.same({ Permissions.direct_role_ids(2), Permissions.list_groups()[1].role_ids }, { {}, { desk.id } })
+  end)
+end)
+
+T.test("the check of a change and the change are one: nothing comes between them", function()
+  as_ada(function(t)
+    local desk = role(t, { name = "Desk", permissions = { "chat" } })
+    local save_group, open = Permissions.save_group, nil
+    Permissions.save_group = function(opts)
+      open = Db.transaction_level()
+      return save_group(opts)
+    end
+    local ok, err = pcall(group, t, { name = "Ops", roleIds = { desk.id } })
+    Permissions.save_group = save_group
+    T.ok(ok, err)
+    T.same(open, 1)
+    -- An error of the database names no secret, and says what is wrong to the developer
+    Db.execute("CREATE TRIGGER no_more BEFORE INSERT ON lyn_roles BEGIN SELECT RAISE(ABORT, 'redis://app:S3cr/et@1@cache is down'); END")
+    local answer = S.admin(t, "rbac/roles", { name = "x" })
+    T.same(answer.status, 500)
+    T.contains(answer:json().error, "@cache is down")
+    T.ok(not answer.body:find("S3cr", 1, true), answer.body)
+  end)
+end)

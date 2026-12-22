@@ -178,6 +178,21 @@ T.test("a prefix of its own", function()
     T.same(t:get("/_lyn/admin").status, 404)
   end, { prefix = "internal/admin/" })
   T.same(AdminPanel.new({}, { prefix = "/" }).prefix, "/_lyn/admin")
+  -- After signing in and out the pages go there: it can't be another site's address
+  for _, prefix in ipairs({ "/\t/other.example", "/\n/other.example", "/a\\b", "/a\0b", "\1//other.example" }) do
+    T.err(function() AdminPanel.new({}, { prefix = prefix }) end, "the prefix must be a path")
+  end
+  T.same(AdminPanel.new({}, { prefix = "//other.example" }).prefix, "/other.example")
+end)
+
+T.test("the address of Studio is a path of this site or a web address, or left out", function()
+  for url, shown in pairs({ ["/studio"] = true, ["https://dev.example/studio"] = true, ["HTTP://dev.example"] = true, ["javascript:alert(1)"] = false,
+    ["//other.example"] = false, ["/\t/other.example"] = false, ["http:/other.example"] = false, ["https://"] = false, ["https://a\nb"] = false,
+    ["https:\\\\other.example"] = false }) do
+    T.same(AdminPanel.new({}, { studio_url = url }):_studio_url(), shown and url or nil, url)
+    T.same(AdminPanel.new({}, { studio_url = function() return url end }):_studio_url(), shown and url or nil, url)
+  end
+  T.same(AdminPanel.new({}, {}):_studio_url(), nil)
 end)
 
 -- ---------------------------------------------------------------------------------------------------------------
@@ -248,6 +263,30 @@ T.test("only what is annotated, or everything", function()
   T.same(ids({ include_all = true }), { "admin_rpc:ui.api.reports.build_report", "endpoint:DELETE:/api/admin/orders/{id}",
     "endpoint:GET:/api/admin/orders", "endpoint:GET:/api/reports/public", "endpoint:PATCH:/api/admin/orders/{id}",
     "endpoint:POST:/api/admin/orders/import", "rpc:ui.pages.index.rename_shop", "rpc:ui.pages.index.wipe_cache" })
+  -- What is only there because everything is says so
+  with_admin(function(t)
+    local found = S.admin(t, "schema"):json()
+    for id, discovery in pairs({ ["endpoint:GET:/api/reports/public"] = "all", ["rpc:ui.pages.index.rename_shop"] = "all",
+      ["rpc:ui.pages.index.wipe_cache"] = "convention", ["endpoint:DELETE:/api/admin/orders/{id}"] = "convention",
+      ["endpoint:GET:/api/admin/orders"] = "attribute" }) do T.same(item(found, id).discovery, discovery, id) end
+  end, { include_all = true })
+end)
+
+T.test("only what reads loads by itself, whatever the app says", function()
+  with_admin(function(t)
+    for _, kind in ipairs({ "table", "stats", "chart", "log", "detail", "form", "action", "import", "custom" }) do
+      Admin.register("on " .. kind, function(x) return x end, { type = kind, auto_load = true, params = { { name = "x", type = "string" } } })
+      Admin.register("off " .. kind, function() return {} end, { type = kind, auto_load = false })
+      Admin.register("as is " .. kind, function() return {} end, { type = kind })
+      Admin.register("waits " .. kind, function(x) return x end, { type = kind, params = { { name = "x", type = "string" } } })
+    end
+    local found = S.admin(t, "schema"):json()
+    for _, kind in ipairs({ "table", "stats", "chart", "log", "detail", "form", "action", "import", "custom" }) do
+      local reads = not ({ form = true, action = true, import = true, custom = true })[kind]
+      local function loads(name) return item(found, "registered:" .. name .. " " .. kind).autoLoad end
+      T.same({ loads("on"), loads("off"), loads("as is"), loads("waits") }, { reads, false, reads, false }, kind)
+    end
+  end)
 end)
 
 T.test("types, tabs and warnings are inferred from names, paths and methods as in every port", function()
@@ -433,6 +472,18 @@ T.test("invoke: what goes wrong, in the shape the page shows", function()
     local broken = invoke(t, "registered:broken")
     T.same(broken.status, 500)
     T.contains(broken:json().error, "secret detail \239\191\189")
+    -- An address in a message goes without its password, whatever kind of failure it is
+    for kind, status in pairs({ error = 500, refused = 503, invalid = 422 }) do
+      Admin.register("leaks", function()
+        local message = "can't reach redis://app:S3cr/et@1@cache or app:S3cr/et@1@queue; ask ann@x.example"
+        if kind == "refused" then RpcError.raise(message, 503) elseif kind == "invalid" then Lyn.ValidationError.raise({}, message) end
+        error(message)
+      end)
+      local leaks = invoke(t, "registered:leaks")
+      T.same(leaks.status, status)
+      T.ok(not leaks.body:find("S3cr", 1, true), leaks.body)
+      if kind ~= "invalid" then T.contains(leaks:json().error, "ask ann@x.example") end
+    end
     T.same(invoke(t, "registered:unsendable").status, 500)
 
     Lyn.ServerRegistry.configure({ exception_mapper = function(err)

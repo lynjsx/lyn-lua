@@ -288,7 +288,9 @@ end)
 
 T.test("H-09 redirects stay on the site unless redirect_external or an allow-listed host", function()
   for _, bad in ipairs({ "https://evil.example/x", "//evil.example", "/\\evil.example", "/a\tb", "javascript:alert(1)",
-    "/\t/evil.example", "/\n/evil.example", "/\r\n/evil.example", "\t//evil.example", "/\t\\evil.example", "/x\\y", "\\\\evil.example", " //evil.example", "" }) do
+    "/\t/evil.example", "/\n/evil.example", "/\r\n/evil.example", "\t//evil.example", "/\t\\evil.example", "/x\\y", "\\\\evil.example", " //evil.example", "",
+    "\1//evil.example", "\0//evil.example", "/\0/evil.example", "http:/evil.example", "http:evil.example", "https:\\\\evil.example", "HTTPS://evil.example",
+    "/\127/evil.example", "data:text/html,x", "evil.example" }) do
     T.eq(Response.redirect(bad):header("Location"), "/", bad)
   end
   T.eq(Response.redirect("/dashboard?x=1"):header("Location"), "/dashboard?x=1")

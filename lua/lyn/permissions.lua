@@ -22,6 +22,9 @@ Db.on_change(function(name)
   user_cache = {}
 end)
 
+-- (inside a transaction the tables may still be taken back)
+local function remember_tables(conn) tables_ready[conn] = Db.transaction_level(conn) == 0 or nil end
+
 -- Whether there are roles to read. Reading never makes the tables: the first change does.
 local function has_roles()
   if not Db.has(connection) then return false end
@@ -29,7 +32,7 @@ local function has_roles()
     local row = Db.select_one("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN ('"
       .. table.concat(TABLES, "', '") .. "')", nil, connection)
     if row.n < #TABLES then return false end
-    tables_ready[connection] = true
+    remember_tables(connection)
   end
   return true
 end
@@ -99,8 +102,7 @@ function M.ensure_tables(conn)
   for _, sql in ipairs(stmts) do
     Db.execute(sql, nil, conn)
   end
-  -- (inside a transaction they may still be taken back)
-  tables_ready[conn] = Db.transaction_level(conn) == 0 or nil
+  remember_tables(conn)
   return true
 end
 
