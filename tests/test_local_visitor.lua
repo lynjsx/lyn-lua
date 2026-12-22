@@ -82,6 +82,9 @@ T.test("addresses and names of this computer", function()
     "0x7f.0.0.1", "0177.0.0.1", "[::1].evil.example", "[::1]:80.evil.example", "[::1%lo0]", "localhost:80@evil.example", "localhost:80:90", "localhost/", "localhost,evil.example", "127.0.0.1:x" }) do
     T.same(LocalVisitor.is_local_host(host), false, host)
   end
+  T.same(LocalVisitor.host_name("Shop.test:8080"), "shop.test")
+  T.same(LocalVisitor.host_name("[2001:DB8::1]:80"), "2001:db8::1")
+  T.same({ LocalVisitor.host_name("[::1::]"), LocalVisitor.host_name("[1.2.3.4]"), LocalVisitor.host_name("1:2:3") }, {}, "no addresses")
   -- Headers never make someone who connects from elsewhere local
   T.same(LocalVisitor.is_local("192.168.1.20", { ["x-forwarded-for"] = "127.0.0.1", host = "localhost" }), false)
   T.same({ LocalVisitor.is_local("", {}), LocalVisitor.is_local(nil, {}), LocalVisitor.is_local("unix:", nil) }, { false, false, false }, "nobody's address")
