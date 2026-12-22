@@ -562,7 +562,7 @@ T.test("a sign-in ends with what it was based on", function()
   ends("trying another account out", function(t) t:post("/try/2", {}):assert_ok() end, "password", true)
   for _, how in ipairs({ "password", "quick" }) do
     ends("signing out", function(t) S.admin(t, "logout", {}):assert_ok() end, how)
-    ends("a cookie that was changed", function(t) for k, v in pairs(t.cookies) do t.cookies[k] = v:gsub(".$", "") .. "A" end end, how)
+    ends("a cookie that was changed", function(t) for k, v in pairs(t.cookies) do t.cookies[k] = v:sub(1, -2) .. (v:sub(-1) == "A" and "Q" or "A") end end, how)
     ends("a tunnel", function() return { ["X-Forwarded-For"] = "203.0.113.7" } end, how)
   end
 end)
