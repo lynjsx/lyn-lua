@@ -458,6 +458,9 @@ T.test("tables with any name, no primary key, NULLs, bytes and big numbers", fun
       T.same(#r.columns, 3)
     end
     T.same(S.studio(t, "db/rows?table=empty"):json().items, {})
+    -- Numbers with a point, and those JSON has no way to write
+    T.same(S.studio(t, "db/query", { sql = "SELECT 1.5 AS a, 9e999 AS b, -9e999 AS c, 1e20 AS d" }):assert_ok():json().rows,
+      { { a = 1.5, b = "Infinity", c = "-Infinity", d = 1e20 } })
   end)
 end)
 

@@ -7,7 +7,6 @@
 local Attributes = require("lyn.http.attributes")
 local Auth = require("lyn.auth.auth")
 local Cache = require("lyn.cache")
-local CompileError = require("lyn.compiler.compile_error")
 local Db = require("lyn.db.db")
 local Env = require("lyn.config.env")
 local JsonBody = require("lyn.http.json_body")
@@ -698,11 +697,7 @@ end }
 actions["diagnostics"] = { read, function(self)
   local problems = json.array({})
   for i, p in ipairs(self.project:check()) do
-    if CompileError.is_error(p) then
-      problems[i] = { message = p.message, file = p.source_path, line = p.source_line, column = p.source_column }
-    else
-      problems[i] = { message = tostring(p), file = "", line = 1, column = 1 }
-    end
+    problems[i] = { message = p.message, file = p.source_path, line = p.source_line, column = p.source_column }
   end
   return { files = #self.project:files(), problems = problems }
 end }

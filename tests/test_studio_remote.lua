@@ -320,14 +320,69 @@ T.test("the registry: renamed repositories, and commits kept for a minute", func
   RemoteRegistry.use_fetcher(nil)
 end)
 
+T.test("GitHub over the network: only its own answer counts, a busy one is asked again, a slow one isn't", function()
+  local Outbound = require("lyn.http.outbound")
+  local get, sleep, now, clock = Outbound.get, fs.sleep_ms, fs.hrtime_ms, 0
+  local answers, asked, slept
+  Outbound.get = function(url, opts)
+    asked[#asked + 1] = { url, opts }
+    local answer = table.remove(answers, 1)
+    if answer.takes then clock = clock + answer.takes end
+    return answer.status and answer or nil, answer.error
+  end
+  fs.sleep_ms = function(ms) slept[#slept + 1] = ms end
+  fs.hrtime_ms = function() return clock end
+  local function ask(list)
+    answers, asked, slept = list, {}, {}
+    RemoteRegistry.clear_cache()
+    return pcall(RemoteRegistry.resolve_commit, REPO, "main")
+  end
+  local fine = { status = 200, body = json.encode({ sha = SHA }) }
+  local ok, err = pcall(function()
+    local got, sha = ask({ { error = "timed out" }, { status = 503, body = "" }, fine })
+    T.same({ got, sha, #asked }, { true, SHA, 3 })
+    T.same(slept, { 150, 300 })
+    T.contains(asked[1][1], "https://api.github.com/repos/" .. REPO .. "/commits/main")
+    T.same({ asked[1][2].max_bytes, asked[1][2].follow_redirects or false }, { RemoteRegistry.MAX_FILE_BYTES, false })
+    local _, failed = ask({ { error = "no such host" }, { error = "no such host" }, { error = "no such host" } })
+    T.contains(tostring(failed), "no such host")
+    T.eq(#asked, 3)
+    _, failed = ask({ { status = 502, body = "", takes = 3000 } })
+    T.contains(tostring(failed), "502")
+    T.eq(#asked, 1, "what took long isn't asked for again")
+    ask({ { status = 404, body = "" } })
+    T.eq(#asked, 1, "neither is what isn't there")
+  end)
+  Outbound.get, fs.sleep_ms, fs.hrtime_ms = get, sleep, now
+  RemoteRegistry.clear_cache()
+  if not ok then error(err, 0) end
+end)
+
+T.test("a lock file that can't be written is told: the component is there, its origin isn't noted", function()
+  with_remote(function(_, app)
+    github(files())
+    local write = fs.write_atomic
+    fs.write_atomic = function(path, ...)
+      if path:find("lyn-ui.lock", 1, true) then return nil end
+      return write(path, ...)
+    end
+    local ok, err = pcall(RemoteRegistry.install, app.project, { file = "components/Badge.lynl", commit = SHA })
+    fs.write_atomic = write
+    T.eq(ok, false)
+    T.contains(tostring(err), "but could not write")
+    T.eq(RemoteRegistry.install(app.project, { file = "components/Badge.lynl", commit = SHA, force = true }).commit, SHA)
+  end)
+end)
+
 T.test("the dev server answers everyone else while GitHub or a demo takes its time", function()
   S.with_project({ ["lyn.json"] = "{}", ["ui/pages/index.lynl"] = "function HomePage()\n  return <h1>Home</h1>\nend\n",
-    -- A GitHub that takes two seconds for each answer
+    -- A GitHub that answers when the test has had its page (at most 60 s later)
     ["app/boot.lua"] = [[
 return function()
   local json = require("lyn.util.json")
   require("lyn.ui.remote_registry").use_fetcher(function(url)
-    require("lyn.util.fs").sleep_ms(2000)
+    local fs, waited = require("lyn.util.fs"), 0
+    while not fs.is_file("github-answers") and waited < 60000 do fs.sleep_ms(20) waited = waited + 20 end
     if url:find("/commits/", 1, true) then return { status = 200, body = json.encode({ sha = ("a"):rep(40) }) } end
     if url:find("Big", 1, true) then return { status = 200, body = "function Big()\n  return <b>" .. ("x"):rep(3000000) .. "</b>\nend\n" } end
     return { status = 200, body = "function Badge()\n  return <b>new</b>\nend\n" }
@@ -344,14 +399,16 @@ end
       local commit = "&branch=" .. ("a"):rep(40)
       local waiting = ask("GET /_lyn/hmr") -- (open here when the copies are made)
       T.contains(waiting.read(5), "200 OK")
-      local started = fs.hrtime_ms()
       local slow = { ask("GET /_lyn/studio/api/ui/remote/preview?file=components/Badge.lynl" .. commit),
         ask("GET /_lyn/studio/api/ui/remote/preview?file=components/Big.lynl" .. commit),
         ask("POST /_lyn/studio/api/ui/remote/install", '{"file":"components/Badge.lynl","commit":"' .. ("a"):rep(40) .. '"}') }
-      local home = ask("GET /").read(5)
+      local home = ask("GET /").read(30)
       T.contains(home, "<h1>Home</h1>")
-      T.ok(fs.hrtime_ms() - started < 1900, "the page waited for GitHub: " .. (fs.hrtime_ms() - started) .. " ms")
-      for _, request in ipairs(slow) do T.eq(request.closed, false) end
+      for _, request in ipairs(slow) do
+        T.eq(request.read(0), "")
+        T.eq(request.closed, false)
+      end
+      fs.write_file(dir .. "/github-answers", "")
       local badge, big, install = slow[1].read(60), slow[2].read(60), slow[3].read(60)
       T.contains(badge, "200 OK")
       T.contains(badge, "<b>new</b>")

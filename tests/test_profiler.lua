@@ -155,6 +155,12 @@ T.test("profiler: bodies that are JSON, forms, uploads, and what isn't what it s
       ("hash M and M and M and M"):gsub("M", MASK))
     T.eq(sent("text/plain", "   "), json.null)
     T.eq(sent("text/plain", ("é"):rep(3000)), ("é"):rep(2048) .. "…", "whole characters")
+    -- The parts of an upload that didn't say it is one
+    T.eq(sent("text/plain", "--b\r\nContent-Disposition: form-data; name=\"city\"\r\n\r\nRome\r\n--b\r\nContent-Disposition: form-data; name=\"password\"\r\n\r\n"
+      .. SECRET .. "\r\n--b\r\nContent-Disposition: form-data; name=\"note\"\r\n\r\nkept\r\n--b--"),
+      "--b\r\nContent-Disposition: form-data; name=\"city\"\r\n\r\nRome\r\n--b\r\nContent-Disposition: form-data; name=\"password\"\r\n\r\n"
+      .. MASK .. "\r\n--b\r\nContent-Disposition: form-data; name=\"note\"\r\n\r\nkept\r\n--b--")
+    T.eq(sent("text/plain", 'name="token" and no value'), 'name="token" and no value')
     T.ok(sent("multipart/form-data; boundary=b", "--b\r\nContent-Disposition: form-data; name=\"password\"\r\n\r\n" .. SECRET .. "\r\n--b--"))
   end)
 end)
@@ -216,6 +222,10 @@ T.test("profiler: large and odd values are cut, the oldest requests go, and a br
   profiler:flush(true)
   T.eq(fs.stat(profiler.file).mode % 512, tonumber("600", 8), "for this user only")
   T.eq(#Profiler.new(dir):entries(), Profiler.MAX_ENTRIES, "read again at the next start")
+  -- A request with something in it that can't be written goes; the others stay
+  profiler:entries()[2].odd = print
+  profiler:save()
+  T.eq(#Profiler.new(dir):entries(), Profiler.MAX_ENTRIES - 1)
   for _, text in ipairs({ "{", "5", '{"entries":5}', "" }) do
     fs.write_file(profiler.file, text)
     T.eq(#Profiler.new(dir):entries(), 0, text)
