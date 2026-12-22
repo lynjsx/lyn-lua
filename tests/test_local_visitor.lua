@@ -28,6 +28,28 @@ local TUNNELS = {
   ["the same without quotes of its own"] = { Forwarded = 'for="127.0.0.1:, for=203.0.113.9' },
   ["more than an address"] = { ["X-Forwarded-For"] = "127.0.0.1:80 203.0.113.9" },
   ["Forwarded"] = { Forwarded = 'for=127.0.0.1, for="[2001:db8::7]:4711";proto=https' },
+  ["Forwarded: text after an address"] = { Forwarded = "for=127.0.0.1 for=203.0.113.9" },
+  ["Forwarded: text after a quoted address"] = { Forwarded = 'for="127.0.0.1"x' },
+  ["Forwarded: a second quoted address"] = { Forwarded = 'for="127.0.0.1""203.0.113.9"' },
+  ["Forwarded: an open quote"] = { Forwarded = 'for="127.0.0.1' },
+  ["Forwarded: an escaped quote"] = { Forwarded = 'for="127.0.0.1\\", for=203.0.113.9' },
+  ["Forwarded: text after another value"] = { Forwarded = "proto=http for=203.0.113.9" },
+  ["Forwarded: an address without for="] = { Forwarded = "203.0.113.9" },
+  ["Forwarded: unknown"] = { Forwarded = "for=unknown" },
+  ["Forwarded: only the name"] = { Host = "localhost", Forwarded = "for=127.0.0.1;host=abc.example-tunnel.dev" },
+  ["an open quote"] = { ["X-Forwarded-For"] = '"127.0.0.1' },
+  ["a name that begins like an address"] = { ["X-Forwarded-For"] = "127.evil.example" },
+  ["brackets with a name after them"] = { ["X-Forwarded-For"] = "[::1].evil.example" },
+  ["an address in short"] = { ["X-Forwarded-For"] = "127.1" },
+  ["an octal address"] = { ["X-Forwarded-For"] = "0177.0.0.1" },
+  ["a hexadecimal address"] = { ["X-Real-IP"] = "0x7f.0.0.1" },
+  ["an address with a zone"] = { ["X-Forwarded-For"] = "::1%lo0" },
+  ["the address nginx's ingress keeps"] = { ["X-Forwarded-For"] = "127.0.0.1", ["X-Original-Forwarded-For"] = "203.0.113.9" },
+  ["another header that ends in an address's name"] = { ["My-Proxy-X-Real-IP"] = "203.0.113.9" },
+  ["the client of another proxy"] = { ["Fastly-Client-IP"] = "203.0.113.9" },
+  ["the name nginx's ingress keeps"] = { ["X-Original-Forwarded-Host"] = "abc.example-tunnel.dev" },
+  ["a name no host can have"] = { ["X-Forwarded-Host"] = "localhost:80@evil.example" },
+  ["the same without a Host"] = { ["X-Forwarded-Host"] = "[::1].evil.example" },
   ["Forwarded, for= not first"] = { Forwarded = "proto=https; FOR = 203.0.113.9" },
   ["an address it hides"] = { ["X-Forwarded-For"] = "unknown" },
   ["only the name"] = { ["X-Forwarded-Host"] = "abc.example-tunnel.dev" },
@@ -43,17 +65,21 @@ local LOCAL = {
   ["a proxy that asks for an address"] = { Host = "127.0.0.1:8080", ["X-Forwarded-Host"] = "localhost:8080" },
   ["behind two"] = { ["X-Forwarded-For"] = "127.0.0.1:52011, ::1, [::1]:80" },
   ["a proxy that says it as the standard does"] = { Forwarded = 'for="[::1]:4711";proto=http', ["X-Real-IP"] = "::1" },
+  ["Forwarded with what else it can say"] = { Host = "localhost", Forwarded = 'for=127.0.0.1:4711 ; by="_proxy";proto=http; host="localhost:8080" , FOR="[::1]",' },
+  ["Forwarded with the name the app is known by"] = { Host = "app.localhost", Forwarded = "for=127.0.0.1;host=app.localhost" },
+  ["the first address of a proxy here"] = { ["X-Original-Forwarded-For"] = "127.0.0.1" },
   ["an empty header"] = { ["X-Forwarded-For"] = "", ["X-Forwarded-Host"] = " , " },
 }
 
 T.test("addresses and names of this computer", function()
   for _, ip in ipairs({ "127.0.0.1", "127.8.9.10", "::1", "0:0:0:0:0:0:0:1", "::ffff:127.0.0.1", " 127.0.0.1 ", "localhost" }) do T.ok(LocalVisitor.is_loopback(ip), ip) end
   for _, ip in ipairs({ "", "128.0.0.1", "10.0.0.1", "0.0.0.0", "::", "::2", "::ffff:10.0.0.1", "2001:db8::1", "127.0.0.1.evil.test", "127.1", "2130706433", "unknown", "[::1]", "::1%lo0", "127.0.0.1:80",
-    "127.0.0.1\0" }) do
+    "127.0.0.1\0", "127.evil.example", "[::1].evil.example", "0177.0.0.1", "127.0.0.01", "0x7f000001", "0x7f.0.0.1", "127.0.0.1%lo0", "::ffff:127.1", "127.0.0.256" }) do
     T.same(LocalVisitor.is_loopback(ip), false, ip)
   end
   for _, host in ipairs({ "localhost", "LOCALHOST:8080", "a.localhost", "127.0.0.1:80", "[::1]", "[::1]:80", "::1" }) do T.ok(LocalVisitor.is_local_host(host), host) end
-  for _, host in ipairs({ "", ":80", "[]", "[::1", "evil.test", "localhost.evil.test", "evillocalhost", "localhost@evil.test", "192.168.1.5", "0.0.0.0", "[2001:db8::1]", "localhost\0" }) do
+  for _, host in ipairs({ "", ":80", "[]", "[::1", "evil.test", "localhost.evil.test", "evillocalhost", "localhost@evil.test", "192.168.1.5", "0.0.0.0", "[2001:db8::1]", "localhost\0", "127.evil.example", "127.1",
+    "0x7f.0.0.1", "0177.0.0.1", "[::1].evil.example", "[::1]:80.evil.example", "[::1%lo0]", "localhost:80@evil.example", "localhost:80:90", "localhost/", "localhost,evil.example", "127.0.0.1:x" }) do
     T.same(LocalVisitor.is_local_host(host), false, host)
   end
   -- Headers never make someone who connects from elsewhere local
@@ -111,6 +137,27 @@ local function with_hot(users, fn)
 end
 
 local STUDIO, SCHEMA, LOGIN, QUICK = "/_lyn/studio/api/overview", "/_lyn/admin/api/schema", "/_lyn/admin/login", "/_lyn/admin/api/dev-login"
+
+T.test("a request keeps every value of a header, and one that doesn't say who connected isn't local", function()
+  local Request = Lyn.Request
+  local function is_local(opts) return LocalVisitor.is_local_request(Request.new(opts)) end
+  T.same(is_local({}), false)
+  T.same(is_local({ headers = { Host = "localhost" } }), false)
+  T.same(is_local({ raw_peer = "127.0.0.1" }), true)
+  T.same(is_local({ ip = "127.0.0.1" }), true)
+  T.same(is_local({ ip = "192.168.1.20" }), false)
+  local list = Request.new({ raw_peer = "127.0.0.1", headers = { ["X-Forwarded-For"] = { "127.0.0.1", "203.0.113.9" }, Cookie = { "a=1", "b=2" }, ["X-None"] = {} } })
+  T.same({ list:header("x-forwarded-for"), list:cookie("a"), list:cookie("b"), list:header("x-none") }, { "127.0.0.1, 203.0.113.9", "1", "2", "" })
+  T.same(LocalVisitor.is_local_request(list), false)
+  -- Two spellings of a name are one header
+  for _ = 1, 10 do
+    T.same(is_local({ raw_peer = "127.0.0.1", headers = { ["X-Forwarded-For"] = "203.0.113.9", ["x-forwarded-for"] = "127.0.0.1" } }), false)
+  end
+  with_hot(false, function(_, app)
+    T.same(app:handle("GET", STUDIO, { Host = "localhost", ["X-Lyn-Studio"] = "1" }).status, 403, "from nobody knows where")
+    T.same(app:handle("GET", "/").status, 200)
+  end)
+end)
 
 T.test("Studio, the hot reloader and the console without a sign-in are for the developer only", function()
   S.with_env({ LYN_STUDIO_HOSTS = "abc.example-tunnel.dev,myapp.test", LYN_ADMIN_HOSTS = "abc.example-tunnel.dev,myapp.test" }, function()
@@ -245,6 +292,8 @@ T.test("over TCP, with the server `lynlua serve` starts", function()
         T.same(ask(path, "X-Forwarded-For : 203.0.113.9"), 400)
         T.same(ask(path, "Host: a.test"), 400, "a second Host")
         T.same(ask(path, "Origin: http://a.test"), 403)
+        T.same(ask(path, "X-Original-Forwarded-For: 203.0.113.9"), 403)
+        T.same(ask(path, "Forwarded: for=127.0.0.1 for=203.0.113.9"), 403)
         T.same(ask(path, "X-Forwarded-For: \255"), 403)
         T.same(ask(path, "X-Forwarded-For: 127.0.0.1\0"), 400)
         T.same(ask(path, "Sec-Fetch-Site: cross-site"), 403)

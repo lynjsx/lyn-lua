@@ -110,7 +110,7 @@ end
 
 function FileStore:path(key) return fs.join(self.dir, crypto.sha256(key) .. ".cache") end
 
--- A file is "<expiry in ms, or 0> <the key, URL-encoded>\n<value>" (without the key before 0.8.0)
+-- A file is "<expiry in ms, or 0> <the key, URL-encoded>\n<value>" (older files have no key)
 local function expired(head)
   local at = tonumber((head:match("^%d+")))
   return at == nil or (at ~= 0 and at <= fs.hrtime_ms())

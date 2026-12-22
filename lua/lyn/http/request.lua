@@ -70,13 +70,22 @@ function M.new(opts)
   local qs = uri:match("%?([^#]*)")
   local query = opts.query or str.parse_query(qs)
 
+  -- (a header that came twice, as a list or under two spellings, keeps every value)
   local headers = {}
   for k, v in pairs(opts.headers or {}) do
-    headers[tostring(k):lower()] = tostring(v)
+    local name = tostring(k):lower()
+    local sep = name == "cookie" and "; " or ", "
+    if type(v) == "table" then
+      local all = {}
+      for i, one in ipairs(v) do all[i] = tostring(one) end
+      v = table.concat(all, sep)
+    end
+    headers[name] = (headers[name] and headers[name] .. sep or "") .. tostring(v)
   end
 
   local body = tostring(opts.body or "")
-  local raw_peer = tostring(opts.raw_peer or opts.ip or "127.0.0.1")
+  -- Who connected; "" when whoever made the request doesn't say (nobody's address isn't this computer's)
+  local raw_peer = tostring(opts.raw_peer or opts.ip or "")
   local ip = Security.client_ip(raw_peer, headers["x-forwarded-for"])
 
   local cookies = opts.cookies or M.parse_cookies(headers["cookie"])

@@ -119,7 +119,7 @@ http {
 
 1. Calls `ngx.req.read_body()` so POST JSON and multipart bodies are loaded (also from the temporary file nginx writes large ones to).
 2. Reads `ngx.req.get_method()`, `ngx.var.request_uri`, `ngx.req.get_headers()`, `ngx.req.get_body_data()`, and `ngx.var.remote_addr`.
-3. Constructs a `lyn.http.request` (`Request.new(...)`) and runs `app:handle(req)`.
+3. Constructs a `lyn.http.request` (`Request.new(...)`, with `remote_addr` as `raw_peer`: who connected) and runs `app:handle(req)`.
 4. Refuses ambiguous requests: more than 100 headers (`431`), or a second `Host`, `Origin`, `Authorization` and the like (`400`).
 5. Copies `res.status`, `res.headers`, multi-value `res.cookies` (`Set-Cookie`), and prints `res.body` via `ngx.print` (skipping body on `HEAD` requests).
 

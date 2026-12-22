@@ -6,6 +6,8 @@
 --   * a folder of its own, removed afterwards;
 --   * only the environment variables in ENVIRONMENT: nothing from .env, no keys, no tokens;
 --   * a Lua environment without files, programs, sockets, the FFI, the debug library or bytecode;
+--   * no way to open a file or a connection once its code runs, by the operating system's word too (and on macOS its
+--     sandbox, which also refuses programs);
 --   * a limit on its time, output, files and processes; its whole process group is killed when it goes over;
 --   * one run at a time per demo.
 --

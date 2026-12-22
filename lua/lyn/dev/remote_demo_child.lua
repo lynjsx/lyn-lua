@@ -11,6 +11,7 @@ ffi.cdef([[
   struct lyn_rlimit { uint64_t cur; uint64_t max; };
   int setrlimit(int resource, const struct lyn_rlimit *limit);
   int close(int fd);
+  int sandbox_init(const char *profile, uint64_t flags, char **error);
 ]])
 -- What is still open from the dev server: the sockets it listens on, the app's database
 for fd = 3, 1023 do ffi.C.close(fd) end
@@ -25,6 +26,8 @@ if not osx then limit(9, 1073741824) end -- memory; macOS doesn't enforce it
 -- All of Lyn's own code is loaded now: the demo's environment has no way to load any
 local FileCompiler = require("lyn.compiler.file_compiler")
 local CompileError = require("lyn.compiler.compile_error")
+local BrowserFunctions = require("lyn.runtime.browser_functions")
+local BrowserRuntime = require("lyn.runtime.browser_runtime")
 local ComponentRegistry = require("lyn.runtime.component_registry")
 local Helpers = require("lyn.runtime.helpers")
 local Pages = require("lyn.routing.pages")
@@ -32,6 +35,8 @@ local RpcError = require("lyn.runtime.rpc_error")
 local fs = require("lyn.util.fs")
 local json = require("lyn.util.json")
 require("lyn.auth.auth")
+require("lyn.db.schema")
+require("lyn.queue.queue")
 require("lyn.permissions")
 require("lyn.live.live")
 require("lyn.validation.validator")
@@ -94,6 +99,17 @@ env.require = function(name)
   return modules[name]
 end
 
+-- From here on the operating system refuses it too: no file or connection can be opened (no more descriptors), and on
+-- macOS its sandbox lets nothing through, programs included. What the page needs is read before.
+local function shut()
+  BrowserRuntime.version()
+  for _, part in ipairs({ "lyn", "blocks", "components", "context", "live", "call", "server" }) do BrowserRuntime.part(part) end
+  BrowserFunctions.load_bundle()
+  os.date() -- (the time zone)
+  if osx then pcall(function() ffi.C.sandbox_init("(version 1)(deny default)", 0, ffi.new("char *[1]")) end) end
+  limit(osx and 8 or 7, 0)
+end
+
 -- ---------------------------------------------------------------------------------------------------------------
 -- The page
 -- ---------------------------------------------------------------------------------------------------------------
@@ -110,6 +126,7 @@ local function document()
   })
   local chunk, err = load(compiled.lua_code, "@demo.lynl", "t", env)
   if not chunk then error(err, 0) end
+  shut()
   for name, value in pairs(chunk()) do env[name] = value end
   local html = Pages.render_component("Demo", {}, { title = title, inline_runtime = true })
   -- Clean padding inside Studio's frame

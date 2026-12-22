@@ -530,6 +530,18 @@ local function slug_for(opts, table_name, default)
   return M.slug(name)
 end
 
+-- The id of a role or group that is there, found by its id (or a slug); an error for any other
+local function existing_id(table_name, what, id)
+  if type(id) == "number" or tostring(id):match("^%d+$") then
+    local row = Db.select_one("SELECT id FROM " .. table_name .. " WHERE id = ?", { id }, connection)
+    if not row then error(what .. " #" .. id_text(id) .. " not found", 0) end
+    return row.id
+  end
+  local row = Db.select_one("SELECT id FROM " .. table_name .. " WHERE slug = ?", { tostring(id) }, connection)
+  if not row then error("Unknown " .. what:lower() .. " slug: " .. tostring(id), 0) end
+  return row.id
+end
+
 function M.save_role(opts)
   M.ensure_tables(connection)
   local id = in_transaction(function()
@@ -538,6 +550,7 @@ function M.save_role(opts)
     local desc = opts.description or ""
     local role_id = opts.id
     if role_id then
+      role_id = existing_id("lyn_roles", "Role", role_id)
       Db.execute("UPDATE lyn_roles SET slug = ?, name = ?, description = ? WHERE id = ?", { slug, name, desc, role_id }, connection)
     else
       local existing = Db.select_one("SELECT id FROM lyn_roles WHERE slug = ?", { slug }, connection)
@@ -576,12 +589,7 @@ end
 
 function M.assign_role_to_user(user_id, role_id_or_slug)
   M.ensure_tables(connection)
-  local rid = role_id_or_slug
-  if type(rid) == "string" and not rid:match("^%d+$") then
-    local r = Db.select_one("SELECT id FROM lyn_roles WHERE slug = ?", { rid }, connection)
-    if not r then error("Unknown role slug: " .. rid) end
-    rid = r.id
-  end
+  local rid = existing_id("lyn_roles", "Role", role_id_or_slug)
   Db.execute("INSERT OR IGNORE INTO lyn_user_roles (user_id, role_id) VALUES (?, ?)", { id_text(user_id), rid }, connection)
   M.clear_cache()
 end
@@ -625,6 +633,7 @@ function M.save_group(opts)
     local desc = opts.description or ""
     local gid = opts.id
     if gid then
+      gid = existing_id("lyn_user_groups", "User group", gid)
       Db.execute("UPDATE lyn_user_groups SET slug = ?, name = ?, description = ? WHERE id = ?", { slug, name, desc, gid }, connection)
     else
       local existing = Db.select_one("SELECT id FROM lyn_user_groups WHERE slug = ?", { slug }, connection)
@@ -639,6 +648,7 @@ function M.save_group(opts)
     if type(opts.role_ids) == "table" then
       Db.execute("DELETE FROM lyn_group_roles WHERE group_id = ?", { gid }, connection)
       for _, rid in ipairs(opts.role_ids) do
+        rid = existing_id("lyn_roles", "Role", rid)
         Db.execute("INSERT OR IGNORE INTO lyn_group_roles (group_id, role_id) VALUES (?, ?)", { gid, rid }, connection)
       end
     end
@@ -666,12 +676,7 @@ end
 
 function M.add_user_to_group(user_id, group_id_or_slug)
   M.ensure_tables(connection)
-  local gid = group_id_or_slug
-  if type(gid) == "string" and not gid:match("^%d+$") then
-    local g = Db.select_one("SELECT id FROM lyn_user_groups WHERE slug = ?", { gid }, connection)
-    if not g then error("Unknown group slug: " .. gid) end
-    gid = g.id
-  end
+  local gid = existing_id("lyn_user_groups", "User group", group_id_or_slug)
   Db.execute("INSERT OR IGNORE INTO lyn_user_group_members (group_id, user_id) VALUES (?, ?)", { gid, id_text(user_id) }, connection)
   M.clear_cache()
 end

@@ -3,6 +3,7 @@
 local T = require("harness")
 local S = require("support")
 local Lyn = require("lyn")
+local crypto = require("lyn.util.crypto")
 local fs = require("lyn.util.fs")
 local json = require("lyn.util.json")
 local str = require("lyn.util.str")
@@ -263,5 +264,56 @@ T.test("the registry of components: by its short name, and debugging never in pr
       T.contains(T.err(function() Registry.debug(true) end), "cannot be enabled in production")
       Registry.debug(false)
     end)
+  end)
+end)
+
+T.test("source maps, which hold whole files, are for the developer at this computer only", function()
+  local Registry = require("lyn.runtime.component_registry")
+  local Response = require("lyn.http.response")
+  local MAP = "sourceMappingURL=data:application/json;charset=utf-8;base64,"
+  local PAGE = "function secret_of_the_server()\n  return 'sk-in-the-source'\nend\n\nfunction HomePage()\n  local n = state(0)\n"
+    .. "  return <button onClick={function() n = n + 1 end}>{n}</button>\nend\n"
+  local HERE, FAR = "127.0.0.1", "192.168.1.20"
+  local function decoded(body) return crypto.base64_decode(body:match(MAP:gsub("%p", "%%%0") .. "([%w+/=]+)") or "") or "" end
+  S.with_app({ ["ui/pages/index.lynl"] = PAGE }, function(t, app)
+    local function get(headers, peer, path) return t:request("GET", path or "/", { headers = headers, ip = peer or HERE }) end
+    T.eq(get({}).body:find(MAP, 1, true), nil, "only when asked for")
+    Registry.debug(true)
+    for _, host in ipairs({ "localhost:8080", "127.0.0.1", "[::1]:8080", "shop.localhost" }) do
+      local r = get({ Host = host })
+      T.contains(decoded(r.body), "sk-in-the-source")
+      T.eq(r:header("Cache-Control"), "no-store", host)
+      T.eq(r:header("ETag"), nil)
+    end
+    local plain = get({ Host = "shop.test" }).body
+    for what, r in pairs({ ["from the network"] = get({ Host = "localhost" }, FAR), ["through a tunnel"] = get({ Host = "localhost", ["X-Forwarded-For"] = "203.0.113.9" }),
+      ["at another name"] = get({ Host = "shop.test" }), ["at an address of the network"] = get({ Host = "192.168.1.5:8080" }), ["from nobody knows where"] = get({}, "") }) do
+      T.eq(r.status, 200, what)
+      T.contains(r.body, "window.__lyn.register(", what)
+      T.eq(r.body:find("sourceMappingURL", 1, true) or r.body:find("sourceURL", 1, true), nil, what)
+      T.ok(r:header("Cache-Control") ~= "no-store", what)
+    end
+
+    -- A middleware that keeps pages for everybody, and names them with an ETag
+    local kept
+    app:use(function(req, next_handler)
+      kept = kept or next_handler(req)
+      return kept:with_headers({ ETag = '"home"', ["Cache-Control"] = "public, max-age=60", ["Content-Length"] = tostring(#kept.body) })
+    end)
+    local mine = get({ Host = "localhost" })
+    T.contains(mine.body, MAP)
+    T.same({ mine:header("Cache-Control"), mine:header("ETag") == nil }, { "no-store", true })
+    local theirs = get({ Host = "localhost" }, FAR)
+    T.eq(theirs.body:find("sourceMappingURL", 1, true) or theirs.body:find("sourceURL", 1, true), nil)
+    T.contains(theirs.body, "window.__lyn.register(")
+    T.same({ theirs:header("ETag") == nil, theirs:header("Content-Length") == nil }, { true, true })
+    T.contains(kept.body, MAP, "what is kept stays as it was")
+
+    -- Never in production, nor in a component's page of its own
+    app.middlewares = {}
+    S.with_env({ APP_ENV = "production", APP_KEY = ("k"):rep(40) }, function() T.eq(get({ Host = "localhost" }).body:find(MAP, 1, true), nil) end)
+    T.eq(require("lyn.routing.pages").render_component("HomePage", {}):find(MAP, 1, true), nil)
+    Registry.debug(false)
+    T.ok(#plain > 0 and Response.is_response(kept))
   end)
 end)

@@ -252,30 +252,68 @@ function Secrets:rpc(payload)
   return payload
 end
 
+-- A statement without the texts and comments in it, and with none of ? ( ) , in its quoted names: each of those that is
+-- left means what it says
+local function plain_sql(sql)
+  local out, from = {}, 1
+  while true do
+    local at, _, open = sql:find("(['\"`%[%-/])", from)
+    if not at then break end
+    local close, instead
+    if open == "-" or open == "/" then
+      if sql:sub(at, at + 1) == "--" then
+        close = (sql:find("\n", at, true) or #sql + 1) - 1
+      elseif sql:sub(at, at + 1) == "/*" then
+        close = select(2, sql:find("*/", at + 2, true)) or #sql
+      end
+      instead = close and " " or open
+    else
+      close = sql:find(open == "[" and "]" or open, at + 1, true) or #sql -- (a doubled quote is two quoted parts)
+      instead = open == "'" and "''" or sql:sub(at, close):gsub("[?(),]", "_")
+    end
+    out[#out + 1] = sql:sub(from, at - 1) .. instead
+    from = (close or at) + 1
+  end
+  return table.concat(out) .. sql:sub(from)
+end
+
+-- INSERT INTO t (a, b) VALUES (1, ?), (?, lower(?)): the column of each ? in the rows by where it is in `plain`, and
+-- where the rows end
+local function inserted_columns(plain)
+  local verb, list, at = plain:match("^%s*(%a+)%s[^(]-%(([^)]*)%)%s*[vV][aA][lL][uU][eE][sS]()")
+  if not verb or (verb:upper() ~= "INSERT" and verb:upper() ~= "REPLACE") then return {}, 0 end
+  local names, out, depth, column = {}, {}, 0, 1
+  for name in list:gmatch("[^,]+") do names[#names + 1] = str.trim(name):gsub('^["`%[]', ""):gsub('["`%]]$', "") end
+  while true do
+    local found, _, c = plain:find("([^%s])", at)
+    if not found or (depth == 0 and c ~= "(" and c ~= ",") then return out, found or #plain + 1 end
+    if c == "(" then
+      depth = depth + 1
+      if depth == 1 then column = 1 end
+    elseif c == ")" then
+      depth = depth - 1
+    elseif c == "," and depth == 1 then
+      column = column + 1
+    elseif c == "?" then
+      out[found] = names[column]
+    end
+    at = found + 1
+  end
+end
+
 -- The column each ? of a statement is compared with or inserted into; nil when unknown
 local function placeholder_columns(sql)
-  local plain = sql:gsub("'[^']*'", "''") -- a ? inside a text isn't counted
-  local insert_columns
-  local list = plain:match("^%s*[iI][nN][sS][eE][rR][tT]%s[^(]-%(([^)]*)%)%s*[vV][aA][lL][uU][eE][sS]")
-  if list then
-    insert_columns = {}
-    for name in list:gmatch("[^,]+") do insert_columns[#insert_columns + 1] = str.trim(name):gsub('^["`%[]', ""):gsub('["`%]]$', "") end
-  end
-  local values_at = insert_columns and plain:upper():find("VALUES", 1, true)
+  local plain = plain_sql(sql)
+  local inserted, rows_end = inserted_columns(plain)
   local out, at, n = {}, 0, 0
   while true do
     at = plain:find("?", at + 1, true)
     if not at then break end
     n = n + 1
-    local before = plain:sub(1, at - 1)
-    local in_values = values_at and at > values_at
-      and not before:sub(values_at):upper():find("%f[%a]ON%s+[DC][UO][PN][LF]") and not before:sub(values_at):upper():find("RETURNING", 1, true)
-    if in_values then
-      -- In VALUES (?, ?), (?, ?): the n-th ? of each row goes to the n-th column
-      local row = before:match("%(([^(]*)$") or ""
-      local _, seen = row:gsub("?", "")
-      out[n] = insert_columns[seen + 1]
+    if at < rows_end then
+      out[n] = inserted[at]
     else
+      local before = plain:sub(1, at - 1)
       local tail = before:sub(-120):gsub("%(%s*[%?%s,]*$", ""):gsub("%s+[iI][nN]%s*$", " ="):gsub("%s+[lL][iI][kK][eE]%s*$", " =")
       out[n] = tail:match("([%a_][%w_]*)[\"`%]]?%s*[=<>!]+%s*$")
     end

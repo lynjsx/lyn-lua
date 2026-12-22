@@ -9,6 +9,8 @@ local used_js = {}      -- ordered unique FQNs used during current page render
 local used_set = {}
 local debug_mode = false
 
+-- With debug(true), the browser code of a page the developer opens on this computer comes with source maps. They hold
+-- the whole .lynl files, server functions included, so nobody else gets them (see may_have_maps).
 function M.debug(enabled)
   if enabled and Env.is_production() then
     error("ComponentRegistry.debug(true) cannot be enabled in production")
@@ -56,12 +58,19 @@ function M.reset_used()
   used_set = {}
 end
 
-function M.used_js()
+-- Whether this request is the developer's: from this computer, at one of its own names
+function M.may_have_maps(req)
+  local LocalVisitor = require("lyn.http.local_visitor")
+  return M.is_debug() and LocalVisitor.is_local_request(req) and LocalVisitor.asks_for_this_computer(req)
+end
+
+-- The browser code of the components on the page, with their source maps or without
+function M.used_js(with_maps)
   local chunks = {}
   for _, fqn in ipairs(used_js) do
     local c = components[fqn]
     if c and c.interactive then
-      local code = M.is_debug() and c.debug_js or c.js
+      local code = with_maps and c.debug_js or c.js
       if code ~= "" then chunks[#chunks + 1] = code end
     end
   end

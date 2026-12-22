@@ -27,7 +27,7 @@ The **Since** column says when a change arrived:
 - **v0.5.0**: reactive `if`s, and conditions the server decides.
 - **v0.5.1**: the server relates conditions on state to each other.
 - **v0.6.0**: adds the cache, `lynlua test`, `serve --split` and `build --out` (below).
-- **v0.8.0**: the Studio, Admin Console and project layout every Lyn port shares (below).
+- **next**: the Studio, Admin Console and project layout every Lyn port shares, in the release after v0.8.0 (below).
 
 ---
 
@@ -258,30 +258,33 @@ Run `./bin/lynlua check` first: the first three rows can stop pages that worked 
 | **`Mailer.use_smtp` without a `stream_factory` sends** through `curl`, encrypted to every host but this one (it raised an error). | v0.6.0 | Nothing. ([Mail](mail.md#encrypting-smtp-tls-and-starttls)) |
 | **Live streams go through the app's middleware** (`app:use`, `project:use`). | v0.6.0 | Let `/_lyn/live` pass where it should. |
 
-### Release v0.8.0
+### Next Release (After v0.8.0)
 
 Studio, the Admin Console, the project layout and `lyn.json` are now the same in every Lyn port. Existing projects run unchanged.
 
 | Change | Since | What you do |
 | --- | --- | --- |
-| `lynlua new` writes the shared layout: `app/boot.lua`, `database/app.sqlite`, `database/migrations/`, `ui/components/`, `.env`, `tests/` | v0.8.0 | Nothing: a `bootstrap.lua` next to lyn.json still runs, and so do `sourceDir`, `publicDir` and `cacheDir`. Each prints one line that names the new one. [Moving a project](project-structure.md#upgrading-an-existing-project) takes a minute |
-| `lynlua serve` listens on lyn.json's `port`, else **8080** (it was 8000) | v0.8.0 | Pass `--port=8000`, or set `"port": 8000`. OAuth callback addresses registered for port 8000 need the same |
-| `lyn.json` with a wrong value: the key is named in the terminal and its default used; `check` and `build` fail. A file that isn't a JSON object, or a wrong `sources` or `bootstrap`, stops every command | v0.8.0 | Fix the key it names |
-| Studio, `/_lyn/hmr` and the Admin Console's sign-in without a password refuse visitors behind a tunnel or proxy, whatever their `Host` | v0.8.0 | Open them at `http://localhost:8080`, or give Studio a `guard`. See [Tunnels, Proxies and Remote Machines](studio.md#tunnels-proxies-and-remote-machines) |
-| A `guard` of `app:studio()` or `app:admin()` must return exactly `true` | v0.8.0 | Return a comparison, not a user or a number |
-| The one-click admin sign-in is gone as soon as a `guard`, `ability`, `authenticate` or `LYN_ADMIN_PASSWORD` is set, and at any host name but `localhost` and loopback addresses | v0.8.0 | Sign in with the password, or open the console at `localhost` |
-| In development, a `LYN_ADMIN_PASSWORD` no longer turns the console's host check off | v0.8.0 | Add the name to `LYN_ADMIN_HOSTS` |
-| 20 sign-ins per account in 5 minutes from unknown devices (it was 30) | v0.8.0 | Nothing |
-| `-- @admin` without `order` has `order` 100, and an unknown `type` is `custom` | v0.8.0 | Set `order` where it matters; correct the type |
-| `make:crud` writes server functions, no `/api/<table>` endpoint, and works on the table that is there: it makes no migration | v0.8.0 | Pages made before keep their code. Write an endpoint where a program needs one |
-| Role and group slugs the console makes have `_` (`tech_lead`); those you have keep theirs | v0.8.0 | Nothing |
-| `RemoteRegistry` and `UiKit.install_bundle` raise when something is wrong, and components larger than 200,000 bytes are refused | v0.8.0 | Wrap calls of your own in `pcall` |
-| Component bundles have no `file` and `language` any more; older bundles install as before | v0.8.0 | Nothing |
-| Markup in a plain function (`local function badge(t) return <b>{t}</b> end`) escapes text once. It was escaped twice: `&` showed as `&amp;` | v0.8.0 | Remove workarounds such as `RawHtml.new` around such text |
-| A model's attribute set to `nil` is saved as `NULL`. It was left as it was | v0.8.0 | Check code that sets attributes to `nil` and saves |
-| `-x ^ 2` in the browser is `-(x ^ 2)`, as on the server | v0.8.0 | Nothing |
-| `Message:component()` sends mail; it raised an error | v0.8.0 | Nothing |
-| A `-- comment` after the code in `{...}` compiles, and a tag left open at the end of a file is a compile error that names it | v0.8.0 | Nothing |
+| `lynlua new` writes the shared layout: `app/boot.lua`, `database/app.sqlite`, `database/migrations/`, `ui/components/`, `.env`, `tests/` | next | Nothing: a `bootstrap.lua` next to lyn.json still runs, and so do `sourceDir`, `publicDir` and `cacheDir`. Each prints one line that names the new one. [Moving a project](project-structure.md#upgrading-an-existing-project) takes a minute |
+| `lynlua serve` listens on lyn.json's `port`, else **8080** (it was 8000) | next | Pass `--port=8000`, or set `"port": 8000`. OAuth callback addresses registered for port 8000 need the same |
+| `lyn.json` with a wrong value: the key is named in the terminal and its default used; `check` and `build` fail. A file that isn't a JSON object, or a wrong `sources` or `bootstrap`, stops every command | next | Fix the key it names |
+| Studio, `/_lyn/hmr` and the Admin Console's sign-in without a password refuse visitors behind a tunnel or proxy, whatever their `Host` | next | Open them at `http://localhost:8080`, or give Studio a `guard`. See [Tunnels, Proxies and Remote Machines](studio.md#tunnels-proxies-and-remote-machines) |
+| A `guard` of `app:studio()` or `app:admin()` must return exactly `true` | next | Return a comparison, not a user or a number |
+| The one-click admin sign-in is gone as soon as a `guard`, `ability`, `authenticate` or `LYN_ADMIN_PASSWORD` is set, and at any host name but `localhost` and loopback addresses | next | Sign in with the password, or open the console at `localhost` |
+| In development, a `LYN_ADMIN_PASSWORD` no longer turns the console's host check off | next | Add the name to `LYN_ADMIN_HOSTS` |
+| 20 sign-ins per account in 5 minutes from unknown devices (it was 30) | next | Nothing |
+| `-- @admin` without `order` has `order` 100, and an unknown `type` is `custom` | next | Set `order` where it matters; correct the type |
+| `make:crud` writes server functions, no `/api/<table>` endpoint, and works on the table that is there: it makes no migration | next | Pages made before keep their code. Write an endpoint where a program needs one |
+| Role and group slugs the console makes have `_` (`tech_lead`); those you have keep theirs | next | Nothing |
+| `RemoteRegistry` and `UiKit.install_bundle` raise when something is wrong, and components larger than 200,000 bytes are refused | next | Wrap calls of your own in `pcall` |
+| Component bundles have no `file` and `language` any more; older bundles install as before | next | Nothing |
+| Markup in a plain function (`local function badge(t) return <b>{t}</b> end`) escapes text once. It was escaped twice: `&` showed as `&amp;` | next | Remove workarounds such as `RawHtml.new` around such text |
+| A model's attribute set to `nil` is saved as `NULL`. It was left as it was | next | Check code that sets attributes to `nil` and saves |
+| `-x ^ 2` in the browser is `-(x ^ 2)`, as on the server | next | Nothing |
+| `Message:component()` sends mail; it raised an error | next | Nothing |
+| A `-- comment` after the code in `{...}` compiles, and a tag left open at the end of a file is a compile error that names it | next | Nothing |
+| `Request.new` without `raw_peer` or `ip` makes a request from nobody knows where, which Studio, hot reloading and the console's sign-in without a password refuse. It counted as one from this computer | next | An adapter of your own passes the address that connected as `raw_peer` |
+| `Permissions.save_group`, `save_role`, `assign_role_to_user` and `add_user_to_group` raise for a role or group that isn't there, and change nothing. They kept the unknown id | next | Create roles before the groups that have them |
+| With `ComponentRegistry.debug(true)`, only pages you open on this computer, at `localhost` or a loopback address, come with source maps, and no cache may keep them. Everybody got them, and they hold your `.lynl` files whole | next | Nothing |
 
 ### Reactive `if`s
 

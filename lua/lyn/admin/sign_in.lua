@@ -319,19 +319,13 @@ function M:_is_developer(req, raw_peer)
     and LocalVisitor.is_local_request(req, raw_peer)
 end
 
--- Every browser and tunnel sends Host; a request without one is a local program's
-local function asks_for_this_computer(req)
-  local host = str.trim(req:header("host"))
-  return host == "" or LocalVisitor.is_local_host(host)
-end
-
 function M:quick_allowed(req, raw_peer)
-  return self:_is_developer(req, raw_peer) and asks_for_this_computer(req)
+  return self:_is_developer(req, raw_peer) and LocalVisitor.asks_for_this_computer(req)
 end
 
 -- The developer, but at a name such as myapp.test: the quick sign-in works for them at localhost
 function M:open_at_localhost(req, raw_peer)
-  return self:_is_developer(req, raw_peer) and not asks_for_this_computer(req) and M.has_users_table()
+  return self:_is_developer(req, raw_peer) and not LocalVisitor.asks_for_this_computer(req) and M.has_users_table()
 end
 
 -- The administrators' accounts the sign-in page offers

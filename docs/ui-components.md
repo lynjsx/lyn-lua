@@ -189,7 +189,7 @@ A component that uses others of your app names them under `requires`; the app it
 Lyn Studio's **UI & Generator** tab (`/_lyn/studio`) has a **Remote Library** (`lyn.ui.remote_registry`; default repository `lynjsx/lua-component`, branch `main`):
 
 - It lists the components of any public GitHub repository `owner/repo`: those in its `registry.json`, or, without one, every `.lynl` and `.lyn-ui.json` file, with demos, documentation and pictures in the folders `components/<Category>/<Name>/{component,demo,docs,faq,preview}/`.
-- You can read a component's source and documentation, and run its demo, before you install it. A demo runs in a process of its own, without your files, environment or database, for at most 10 seconds, and its page has no access to Studio.
+- You can read a component's source and documentation, and run its demo, before you install it. A demo runs in a process of its own, without your files, environment, database or network, for at most 10 seconds, and its page has no access to Studio.
 - Every branch is resolved to a commit, and the file is taken from that commit, so what you looked at is what you get. `lyn-ui.lock.json` in the project's folder says which commit and which bytes (`sha256`) each installed component came from: commit it, and `RemoteRegistry.verify_lock(project)` tells you which files changed since.
 - A component that doesn't compile in your app, has the name of a file or component you have, or is larger than 200,000 bytes isn't written.
 - GitHub answers 60 questions an hour without a token. The list is kept for 5 minutes, and Studio says so when the limit is reached.

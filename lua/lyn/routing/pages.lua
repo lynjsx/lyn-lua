@@ -122,7 +122,7 @@ function M.render(project, route, route_params, req, opts)
     local nav_mode = project.navigation or "spa"
     local spa = nav_mode == "spa"
     local hot = opts.hot == true
-    local comp_js = ComponentRegistry.used_js()
+    local comp_js = ComponentRegistry.used_js(ComponentRegistry.may_have_maps(req))
     local scripts = BrowserRuntime.scripts_for({
       runtime_path = opts.runtime_path or "/_lyn/lyn.js",
       component_js = comp_js,

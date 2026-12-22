@@ -14,6 +14,7 @@ local Env = require("lyn.config.env")
 local Security = require("lyn.http.security")
 local LocalVisitor = require("lyn.http.local_visitor")
 local Signing = require("lyn.auth.signing")
+local SourceMap = require("lyn.compiler.source_map")
 local fs = require("lyn.util.fs")
 local str = require("lyn.util.str")
 
@@ -308,6 +309,17 @@ local function guard_caching(res, req)
   return res
 end
 
+-- A page with source maps is for the developer who asked for it: no cache may keep it and no ETag names it. When a
+-- middleware that keeps pages has given one to somebody else, the maps go.
+local function guard_maps(res, req)
+  local Registry = require("lyn.runtime.component_registry")
+  if not Registry.is_debug() or type(res.body) ~= "string" or not SourceMap.has_map(res.body) then return res end
+  if Registry.may_have_maps(req) then return res:with_header("Cache-Control", "no-store"):with_header("ETag", nil) end
+  res = res:with_header("ETag", nil):with_header("Content-Length", nil)
+  res.body = SourceMap.without_maps(res.body)
+  return res
+end
+
 -- The 500 a visitor gets for an unexpected error: JSON for an endpoint, an RPC or a client that asked for JSON
 -- (DC-13), a page for the rest
 local function plain_500(req, kind)
@@ -332,7 +344,7 @@ function M:handle_request(req_or_method, uri, headers, body)
     ServerRegistry.report("a transaction was left open and has been rolled back (" .. table.concat(left, ", ") .. ")",
       "request handling")
   end
-  if ok then return guard_caching(res, req) end
+  if ok then return guard_maps(guard_caching(res, req), req) end
   ServerRegistry.report(res, "request handling")
   local r = type(req_or_method) == "table" and req_or_method.is_lyn_request and req_or_method or nil
   return plain_500(r)

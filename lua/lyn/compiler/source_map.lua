@@ -76,6 +76,16 @@ function M.inline_debug_js(js_code, source_path, comp_name, source_content, mapp
     .. "\n//# sourceMappingURL=data:application/json;charset=utf-8;base64," .. b64 .. "\n"
 end
 
+-- Whether a text has a source map in it, as inline_debug_js writes them
+function M.has_map(text)
+  return text:find("\n//# sourceMappingURL=data:application/json;charset=utf-8;base64,", 1, true) ~= nil
+end
+
+-- The text without those source maps, and without the file names before them
+function M.without_maps(text)
+  return (text:gsub("\n//# sourceURL=lyn:///[^\n]*\n//# sourceMappingURL=data:application/json;charset=utf%-8;base64,[%w+/=]*", ""))
+end
+
 -- Lightweight JS minifier preserving strings, regexes, word boundaries, ++/--, and decimal points
 function M.minify_js(code)
   if type(code) ~= "string" or code == "" then return "" end

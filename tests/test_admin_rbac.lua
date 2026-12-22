@@ -310,6 +310,35 @@ T.test("roles and groups an older version or the app's code saved keep their sho
   end)
 end)
 
+T.test("a group, a user and a change name only roles and groups that are there", function()
+  with_rbac(function(t)
+    Db.connect("sqlite::memory:")
+    local desk = Permissions.save_role({ name = "Desk", permissions = { "chat" } })
+    local ops = Permissions.save_group({ name = "Ops", role_ids = { desk }, member_ids = { "7" } })
+    local function rows(name) return tonumber(Db.select_one("SELECT COUNT(*) AS n FROM " .. name).n) end
+    local before = { rows("lyn_group_roles"), rows("lyn_user_groups"), rows("lyn_role_permissions"), rows("lyn_user_roles"), rows("lyn_user_group_members") }
+    for why, change in pairs({
+      ["Role #99 not found"] = function() Permissions.save_group({ name = "New", role_ids = { desk, 99 } }) end,
+      ["Role #98 not found"] = function() Permissions.save_group({ id = ops, name = "Renamed", role_ids = { "98" } }) end,
+      ["Unknown role slug: x"] = function() Permissions.save_group({ id = ops, name = "Renamed", role_ids = { "x" } }) end,
+      ["Role #97 not found"] = function() Permissions.assign_role_to_user(7, 97) end,
+      ["Role #96 not found"] = function() Permissions.save_role({ id = 96, name = "Gone", permissions = { "*" } }) end,
+      ["User group #95 not found"] = function() Permissions.add_user_to_group(7, 95) end,
+      ["Unknown user group slug: gone"] = function() Permissions.add_user_to_group(7, "gone") end,
+      ["User group #94 not found"] = function() Permissions.save_group({ id = 94, name = "Gone", role_ids = { desk } }) end,
+    }) do T.contains(T.err(change), why) end
+    T.same({ rows("lyn_group_roles"), rows("lyn_user_groups"), rows("lyn_role_permissions"), rows("lyn_user_roles"), rows("lyn_user_group_members") }, before)
+    T.same({ Permissions.list_groups()[1].name, Permissions.list_groups()[1].role_ids }, { "Ops", { desk } })
+    -- By a slug or a number written as text too
+    Permissions.save_group({ id = ops, name = "Ops", role_ids = { "desk" } })
+    Permissions.save_group({ id = tostring(ops), name = "Ops", role_ids = { tostring(desk) } })
+    T.same(Permissions.list_groups()[1].role_ids, { desk })
+    -- The console: the group stays as it was
+    T.same(S.admin(t, "rbac/groups", { name = "More", roleIds = { 99 } }).status, 422)
+    T.same(#Permissions.list_groups(), 1)
+  end)
+end)
+
 T.test("a change that fails half way leaves nothing", function()
   with_rbac(function(t)
     Db.connect("sqlite::memory:")

@@ -287,6 +287,33 @@ T.test("a demo's code gets no files, programs, environment, FFI or bytecode", fu
   end)
 end)
 
+T.test("while a demo's code runs, the operating system opens nothing for it", function()
+  local Process = require("lyn.util.process")
+  local spawn_apart = Process.spawn_apart
+  -- Asked by the process itself, with everything a demo's own code doesn't have, when the page is done
+  local PROBE = [[
+    local ffi, exit = require("ffi"), os.exit
+    ffi.cdef("int socket(int, int, int); int execv(const char *, char *const *);")
+    function os.exit(code)
+      if code ~= 0 then exit(code) end
+      io.stderr:write("file ", tostring(io.open("/etc/hosts")), ", own file ", tostring(io.open(arg[1] .. "/demo.json")),
+        ", new file ", tostring(io.open(arg[1] .. "/new", "w")), ", connection ", ffi.C.socket(2, 1, 0) .. ", program ",
+        ffi.os == "OSX" and ffi.C.execv("/bin/echo", ffi.new("char *[1]")) or -1)
+      exit(1)
+    end]]
+  function Process.spawn_apart(argv, opts)
+    return spawn_apart({ argv[1], "-e", PROBE, unpack(argv, 2) }, opts)
+  end
+  local said = T.err(function() demo_of("local x = os.date('%H:%M')") end)
+  Process.spawn_apart = spawn_apart
+  T.contains(said, "file nil, own file nil, new file nil, connection -1, program -1")
+  -- And all that a page can need is there without opening anything
+  T.contains(RemoteDemo.render("function Badge(text, children)\n  local n = state(1)\n  local on = state(true)\n  local label = string.upper(text) .. n\n"
+    .. "  return <b onClick={function() n = n + 1; on = not on end}>{label}{on and <i>{math.floor(n / 2)}</i>}{children}</b>\nend",
+    'function Demo()\n  if is_allowed("x") then return <p>no</p> end\n  Page.title("Shown")\n  return <Badge text="hello"><u>{number_format(1234.5, 1)}</u></Badge>\nend', "T"),
+    "1,234.5")
+end)
+
 T.test("a demo that runs on, prints on or fails is stopped, and says so", function()
   T.contains(T.err(function() demo_of("while true do end", { seconds = 1 }) end), "The demo")
   T.contains(T.err(function() demo_of('local x = ("x"):rep(1200000)', { max_bytes = 100000 }) end), "printed more than")

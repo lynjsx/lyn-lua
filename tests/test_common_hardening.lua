@@ -287,7 +287,8 @@ T.test("H-08 no CR/LF/NUL in headers on the wire; cookie names and values are va
 end)
 
 T.test("H-09 redirects stay on the site unless redirect_external or an allow-listed host", function()
-  for _, bad in ipairs({ "https://evil.example/x", "//evil.example", "/\\evil.example", "/a\tb", "javascript:alert(1)" }) do
+  for _, bad in ipairs({ "https://evil.example/x", "//evil.example", "/\\evil.example", "/a\tb", "javascript:alert(1)",
+    "/\t/evil.example", "/\n/evil.example", "/\r\n/evil.example", "\t//evil.example", "/\t\\evil.example", "/x\\y", "\\\\evil.example", " //evil.example", "" }) do
     T.eq(Response.redirect(bad):header("Location"), "/", bad)
   end
   T.eq(Response.redirect("/dashboard?x=1"):header("Location"), "/dashboard?x=1")
@@ -300,6 +301,10 @@ T.test("H-09 redirects stay on the site unless redirect_external or an allow-lis
   local app = make_app()
   T.eq(req(app, "GET", "/api/go?next=https://evil.example/x"):header("Location"), "/")
   T.eq(req(app, "GET", "/?next=//evil.example"):header("Location"), "/")
+  for _, next_url in ipairs({ "/%09/evil.example", "/%0a/evil.example", "/%0D%0A/evil.example", "/%5Cevil.example", "/%09%5Cevil.example", "%09//evil.example" }) do
+    T.eq(req(app, "GET", "/api/go?next=" .. next_url):header("Location"), "/", next_url)
+    T.eq(req(app, "GET", "/?next=" .. next_url):header("Location"), "/", next_url)
+  end
   T.eq(req(app, "GET", "/?next=/inside"):header("Location"), "/inside")
 end)
 
