@@ -993,3 +993,37 @@ T.test("a project folder that can't be written to", function()
     if not ok then error(err, 0) end
   end)
 end)
+
+T.test("the words for pages with nothing on them: their samples are Lua, and do what they say", function()
+  local PortInfo = require("lyn.dev.port_info")
+  local seen = {}
+  for name, text in pairs(PortInfo.studio_text()) do
+    for sample in tostring(text):gmatch("<code>(.-)</code>") do
+      if sample:find("%(") and not sample:find("...", 1, true) then
+        S.compiles("lua", sample, name)
+        seen[#seen + 1] = name
+      end
+    end
+  end
+  T.ok(#seen >= 8, #seen .. " samples")
+  local function run(name)
+    local sample = PortInfo.studio_text()[name]:match("<code>(.-)</code>")
+    local cleaned = false
+    setfenv(S.compiles("lua", sample, name), setmetatable({ clean_up = function() cleaned = true end }, { __index = function(_, key) return Lyn[key] or _G[key] end }))()
+    return function() return cleaned end
+  end
+  S.with_app({ ["ui/pages/index.lynl"] = "function HomePage()\n  return <p>x</p>\nend\n" }, function(t)
+    Lyn.Db.connect("sqlite::memory:")
+    run("liveEmpty")
+    run("liveEventsEmpty")
+    run("servicesEmpty")
+    local cleaned = run("schedulesEmpty")
+    local live = S.studio(t, "live"):json()
+    T.same({ live.channels[1].name, live.events[1].channel, live.events[1].payload }, { "orders", "orders", '{"id":1}' })
+    T.same(S.studio(t, "services"):json().services[1].name, "billing")
+    local task = S.studio(t, "schedules"):json().tasks[1]
+    T.same({ task.name, task.expression }, { "clean-up", "0 3 * * *" })
+    Lyn.Schedule.run_task(1)
+    T.ok(cleaned())
+  end)
+end)

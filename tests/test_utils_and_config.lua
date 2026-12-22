@@ -65,6 +65,20 @@ T.test("json encode/decode edge cases, unicode surrogates, hex_tag, pretty, erro
   T.ok(dv == nil and derr ~= nil)
 end)
 
+T.test("json: numbers that are integers or not, empty tables that were a list or a map, and text kept as it was", function()
+  -- Every Lua number is a double: 1.0 is 1, and a whole number past 2^53 is the nearest one
+  for text, back in pairs({ ["1.0"] = "1", ["-0.0"] = "0", ["1e2"] = "100", ["0.1"] = "0.1", ["9007199254740991"] = "9007199254740991",
+    ["9007199254740993"] = "9007199254740992", ["[]"] = "[]", ["{}"] = "{}", ['{"a":[],"b":{}}'] = false, ["[[],{}]"] = "[[],{}]" }) do
+    local value = json.decode_strict(text)
+    if back then T.eq(json.encode(value):gsub("^%-0$", "0"), back, text) else T.same({ json.encode(value.a), json.encode(value.b) }, { "[]", "{}" }) end
+    T.eq(json.encode(json.raw(text)), text, "raw: " .. text)
+  end
+  T.eq(json.encode({}), "[]", "a table made in Lua that is empty is a list, unless json.object() marks it")
+  -- raw(): only the white space between the parts goes; text in quotes stays, with every kind of quote and slash in it
+  T.eq(json.encode({ json.raw(' { "a b" : [ 1 , 2.50 ] ,\r\n\t"c\\" d\\\\" : " x \\\\\\" y " } ') }), '[{"a b":[1,2.50],"c\\" d\\\\":" x \\\\\\" y "}]')
+  T.eq(json.encode(json.raw('" "')), '" "')
+end)
+
 T.test("crypto SHA-256, SHA-1, HMAC-SHA256, PBKDF2, base64, uuid, timing_safe_equal", function()
   T.eq(crypto.sha256("abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
   T.eq(crypto.sha256(""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
