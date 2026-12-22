@@ -30,11 +30,12 @@ local HTML_TAGS = { "div", "span", "p", "h1", "h2", "h3", "section", "main", "he
 
 -- Lyn's compiler first; a page that compiles is then checked by Lua itself (HostCheck): its syntax, and reads of
 -- globals that nothing defines
-function M.diagnostics(text, uri)
+-- (`open`: the files open in the editor, uri -> text, whose functions count before they are saved)
+function M.diagnostics(text, uri, open)
   local file = HostCheck.uri_path(uri)
   local ok, res = pcall(FileCompiler.compile, text or "", { path = file or uri or "untitled.lynl" })
   if ok then
-    local hok, diags = pcall(HostCheck.diagnostics, text or "", res.lua_code, file)
+    local hok, diags = pcall(HostCheck.diagnostics, text or "", res.lua_code, file, open)
     return hok and diags or {}, res
   end
   local line, col, msg = 0, 0, tostring(res)
