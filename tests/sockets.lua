@@ -25,8 +25,9 @@ function M.free_port()
   error("no free port")
 end
 
--- Everything a server at ip:port answers to these bytes until it closes the connection, or nil when none listens
-function M.exchange(ip, port, bytes, seconds)
+-- A connection to ip:port on which these bytes were sent: { read(seconds) = what came until it was closed, or the time
+-- was over; closed; close() }. nil when nothing listens there.
+function M.open(ip, port, bytes)
   local fd = ffi.C.socket(2, 1, 0)
   local addr
   if ffi.os == "OSX" then
@@ -44,17 +45,32 @@ function M.exchange(ip, port, bytes, seconds)
   end
   ffi.C.send(fd, bytes, #bytes, 0)
   local out, poll, buf = {}, ffi.new("struct lyn_pollfd[1]"), ffi.new("uint8_t[65536]")
+  local self = { closed = false }
   poll[0].fd, poll[0].events = fd, 1
-  local deadline = fs.hrtime_ms() + (seconds or 15) * 1000
-  while fs.hrtime_ms() < deadline do
-    if ffi.C.poll(poll, 1, 100) > 0 then
-      local n = tonumber(ffi.C.recv(fd, buf, 65536, 0))
-      if n <= 0 then break end
-      out[#out + 1] = ffi.string(buf, n)
+  function self.read(seconds)
+    local deadline = fs.hrtime_ms() + seconds * 1000
+    while not self.closed do
+      local left = deadline - fs.hrtime_ms()
+      if ffi.C.poll(poll, 1, math.max(0, math.min(100, left))) > 0 then
+        local n = tonumber(ffi.C.recv(fd, buf, 65536, 0))
+        if n > 0 then out[#out + 1] = ffi.string(buf, n) else self.closed = true end
+      elseif left <= 0 then
+        break
+      end
     end
+    return table.concat(out)
   end
-  ffi.C.close(fd)
-  return table.concat(out)
+  function self.close() ffi.C.close(fd) end
+  return self
+end
+
+-- Everything a server at ip:port answers to these bytes until it closes the connection, or nil when none listens
+function M.exchange(ip, port, bytes, seconds)
+  local connection = M.open(ip, port, bytes)
+  if not connection then return nil end
+  local answer = connection.read(seconds or 15)
+  connection.close()
+  return answer
 end
 
 -- The status of a request with these header lines, sent as they are

@@ -6,6 +6,7 @@ local bit = require("bit")
 local Request = require("lyn.http.request")
 local Response = require("lyn.http.response")
 local Pipeline = require("lyn.http.pipeline")
+local Process = require("lyn.util.process")
 local Security = require("lyn.http.security")
 local ServerRegistry = require("lyn.runtime.server_registry")
 local fs = require("lyn.util.fs")
@@ -50,6 +51,8 @@ pcall(ffi.cdef, [[
   uint32_t inet_addr(const char *cp);
   char *inet_ntoa(struct lyn_in_addr in_addr);
   int close(int fd);
+  int fork(void);
+  void _exit(int status);
 ]])
 
 local AF_INET = 2
@@ -129,6 +132,7 @@ M.HEADER_TIMEOUT_MS = 10000   -- the whole request head
 M.BODY_IDLE_TIMEOUT_MS = 10000 -- between two pieces of a body
 M.REQUEST_TIMEOUT_MS = 60000  -- the whole request
 M.WRITE_IDLE_TIMEOUT_MS = 10000 -- a response whose reader takes nothing
+M.MAX_COPIES = 4              -- requests answered apart at a time (answer_apart)
 
 -- Only one of these may be sent; the others are lists and are joined.
 local SINGLE_HEADERS = {
@@ -214,6 +218,7 @@ function M.new(app, opts)
     writers = {},          -- fd -> { data, off, close, last_ms } (bytes a client hasn't taken yet)
     sse_clients = {},      -- fd -> { fd, last_ping_ms } (HMR)
     live_sse_clients = {}, -- fd -> { fd, channels = { [ch]=true }, last_ping_ms } (Live push)
+    copies = {},           -- pid -> true: this process's copies that are still answering a request
     unsub_live = nil,
     last_fp = nil,
     last_scan_ms = 0,
@@ -418,6 +423,36 @@ local function open_stream(app, req, channels)
   return false, res
 end
 
+-- Lets the request on `cfd` be answered by a copy of this process while the server goes on with the others: for what
+-- waits for another computer, such as Studio's Remote Library. true in the server, which is done with the request; false
+-- in the copy, which answers it and ends (dispatch_guarded), and when there can't be a copy now.
+function M:answer_apart(cfd)
+  if count(self.copies) >= M.MAX_COPIES then return false end
+  io.stdout:flush()
+  io.stderr:flush()
+  local pid = ffi.C.fork()
+  if pid > 0 then self.copies[pid] = true end
+  if pid ~= 0 then return pid > 0 end
+  -- The others' connections are the server's: one that is open here too would not end when the server closes it
+  self.is_copy = true
+  for _, set in ipairs({ self.pending_clients, self.writers, self.sse_clients, self.live_sse_clients }) do
+    for fd in pairs(set) do if fd ~= cfd then self:close_client(fd) end end
+  end
+  ffi.C.close(self.listen_fd)
+  return false
+end
+
+-- The copy's end, when its answer is sent or nobody takes it. (_exit: the open files and databases are the server's.)
+function M:finish_copy(cfd)
+  local pfd = ffi.new("struct lyn_pollfd[1]")
+  while self.writers[cfd] do
+    pfd[0].fd, pfd[0].events = cfd, POLLOUT
+    if ffi.C.poll(pfd, 1, M.WRITE_IDLE_TIMEOUT_MS) <= 0 then break end
+    self:flush_writer(cfd)
+  end
+  ffi.C._exit(0)
+end
+
 function M:dispatch_request(cfd, req)
   -- The node of one service has no streams (App:handle refuses them)
   if require("lyn.service.mesh").is_isolated_service() then
@@ -499,14 +534,24 @@ function M:dispatch_request(cfd, req)
     return
   end
 
+  local apart = false
+  req.apart = function()
+    apart = self:answer_apart(cfd)
+    return apart
+  end
   local res = self.app:handle(req)
+  if apart then return self:close_client(cfd) end
   self:write(cfd, res:to_http_bytes(req.method == "HEAD"), true)
 end
 
 -- dispatch_request, with an error in it answered with a 500: one bad request never stops the server.
 function M:dispatch_guarded(cfd, req)
   local ok, err = pcall(self.dispatch_request, self, cfd, req)
-  if ok then return end
+  if not ok then self:answer_error(cfd, req, err) end
+  if self.is_copy then self:finish_copy(cfd) end
+end
+
+function M:answer_error(cfd, req, err)
   ServerRegistry.report(err, req.method .. " " .. req.path)
   if not self.writers[cfd] and not self.sse_clients[cfd] and not self.live_sse_clients[cfd] then
     self:write(cfd, Response.json({ ok = false, error = "Internal Server Error" }, 500, { ["Cache-Control"] = "no-store" })
@@ -689,6 +734,9 @@ function M:step(timeout_ms)
   end
 
   self:expire_clients()
+  for pid in pairs(self.copies) do
+    if Process.exited(pid) then self.copies[pid] = nil end
+  end
 
   -- Profiler entries not yet written to disk (it writes at most once a second)
   local profiler = self.app and self.app.profiler and self.app:profiler()

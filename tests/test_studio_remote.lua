@@ -2,6 +2,7 @@
 -- GitHub is a table of files here; nothing goes to the network.
 local T = require("harness")
 local S = require("support")
+local Sockets = require("sockets")
 local Lyn = require("lyn")
 local RemoteDemo = require("lyn.dev.remote_demo")
 local RemoteRegistry = require("lyn.ui.remote_registry")
@@ -317,4 +318,60 @@ T.test("the registry: renamed repositories, and commits kept for a minute", func
     T.err(function() RemoteRegistry.install(project) end, "component files can be installed")
   end)
   RemoteRegistry.use_fetcher(nil)
+end)
+
+T.test("the dev server answers everyone else while GitHub or a demo takes its time", function()
+  S.with_project({ ["lyn.json"] = "{}", ["ui/pages/index.lynl"] = "function HomePage()\n  return <h1>Home</h1>\nend\n",
+    -- A GitHub that takes two seconds for each answer
+    ["app/boot.lua"] = [[
+return function()
+  local json = require("lyn.util.json")
+  require("lyn.ui.remote_registry").use_fetcher(function(url)
+    require("lyn.util.fs").sleep_ms(2000)
+    if url:find("/commits/", 1, true) then return { status = 200, body = json.encode({ sha = ("a"):rep(40) }) } end
+    if url:find("Big", 1, true) then return { status = 200, body = "function Big()\n  return <b>" .. ("x"):rep(3000000) .. "</b>\nend\n" } end
+    return { status = 200, body = "function Badge()\n  return <b>new</b>\nend\n" }
+  end)
+end
+]] }, function(dir)
+    local port = Sockets.free_port()
+    local server = Sockets.lynlua(dir, { "serve", "--port=" .. port }, { port = port })
+    local ok, err = pcall(function()
+      local function ask(method_and_path, body)
+        return assert(Sockets.open("127.0.0.1", port, method_and_path .. " HTTP/1.1\r\nHost: localhost:" .. port .. "\r\nX-Lyn-Studio: 1\r\n"
+          .. (body and "Content-Type: application/json\r\nContent-Length: " .. #body .. "\r\n" or "") .. "Connection: close\r\n\r\n" .. (body or "")))
+      end
+      local commit = "&branch=" .. ("a"):rep(40)
+      local waiting = ask("GET /_lyn/hmr") -- (open here when the copies are made)
+      T.contains(waiting.read(5), "200 OK")
+      local started = fs.hrtime_ms()
+      local slow = { ask("GET /_lyn/studio/api/ui/remote/preview?file=components/Badge.lynl" .. commit),
+        ask("GET /_lyn/studio/api/ui/remote/preview?file=components/Big.lynl" .. commit),
+        ask("POST /_lyn/studio/api/ui/remote/install", '{"file":"components/Badge.lynl","commit":"' .. ("a"):rep(40) .. '"}') }
+      local home = ask("GET /").read(5)
+      T.contains(home, "<h1>Home</h1>")
+      T.ok(fs.hrtime_ms() - started < 1900, "the page waited for GitHub: " .. (fs.hrtime_ms() - started) .. " ms")
+      for _, request in ipairs(slow) do T.eq(request.closed, false) end
+      local badge, big, install = slow[1].read(15), slow[2].read(15), slow[3].read(15)
+      T.contains(badge, "200 OK")
+      T.contains(badge, "<b>new</b>")
+      T.ok(#big > 3000000, "a large answer arrives whole: " .. #big)
+      T.contains(big, "Connection: close")
+      T.contains(install, '"ok":true')
+      T.contains(fs.read_file(dir .. "/ui/components/Badge.lynl"), "<b>new</b>")
+      -- What isn't allowed isn't answered apart either, and the server sees what was installed
+      T.contains(ask("GET /_lyn/studio/api/ui/remote/install").read(5), "405")
+      T.contains(ask("GET /_lyn/studio/api/graph").read(5), "ui.components.Badge.Badge")
+      -- The copies are gone
+      fs.sleep_ms(200)
+      local ps = io.popen("ps -A -o ppid= -o stat= -o command=")
+      for line in ps:lines() do T.ok(line:match("^%s*(%d+)") ~= tostring(server.pid), "still there: " .. line) end
+      ps:close()
+      waiting.close()
+      for _, request in ipairs(slow) do request.close() end
+    end)
+    local said = server.output()
+    server.stop()
+    if not ok then error(tostring(err) .. "\n" .. said, 0) end
+  end)
 end)

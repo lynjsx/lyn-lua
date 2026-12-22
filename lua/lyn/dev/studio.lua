@@ -710,11 +710,15 @@ end }
 
 M.ACTIONS = actions
 
+-- These wait for GitHub or a demo: the dev server has them answered apart, so that the app goes on meanwhile
+local SLOW = { ["ui/remote"] = true, ["ui/remote/preview"] = true, ["ui/remote/demo"] = true, ["ui/remote/install"] = true }
+
 function M:_api(action, req)
   local entry = actions[action]
   if not entry then return failed("Unknown studio endpoint", 404) end
   local refused = entry[1](req)
   if refused then return refused end
+  if SLOW[action] and req.apart and req.apart() then return Response.new(202, {}, "") end -- (nobody gets this one)
   local ok, res = pcall(entry[2], self, req)
   if not ok then
     if RpcError.is_error(res) then return failed(res.message, res.status) end
