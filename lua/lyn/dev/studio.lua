@@ -4,6 +4,7 @@ local StudioHtml = require("lyn.dev.studio_html")
 local Response = require("lyn.http.response")
 local Attributes = require("lyn.http.attributes")
 local Security = require("lyn.http.security")
+local LocalVisitor = require("lyn.http.local_visitor")
 local ServerRegistry = require("lyn.runtime.server_registry")
 local Db = require("lyn.db.db")
 local Schema = require("lyn.db.schema")
@@ -190,7 +191,7 @@ function M:refuse_peer(req)
     if self.guard(req) == true then return nil end
     return Response.json({ error = "Forbidden" }, 403)
   end
-  if not Security.is_local_request(req) then
+  if not LocalVisitor.is_local_request(req) then
     return Response.json({ error = "Lyn dev tools only answer requests from this machine" }, 403)
   end
   return nil
@@ -203,7 +204,7 @@ function M:handle(req)
     if self.guard(req) ~= true then
       return Response.json({ error = "Forbidden" }, 403)
     end
-  elseif not Security.is_local_request(req) then
+  elseif not LocalVisitor.is_local_request(req) then
     return Response.json({ error = "Lyn Studio is restricted to localhost unless an explicit guard is configured" }, 403)
   end
 

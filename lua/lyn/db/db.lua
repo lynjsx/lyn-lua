@@ -133,6 +133,15 @@ function M.quote_identifier(ident, name)
   return q1(ident)
 end
 
+-- One name, whatever is in it ("order-items", "my table"), for names that came from the database itself.
+-- quote_identifier() is for names in code: it takes "table.column" apart and refuses anything odd.
+function M.quote_name(ident, name)
+  local driver = M.driver(name)
+  if driver == "mysql" then return "`" .. ident:gsub("`", "``") .. "`" end
+  if driver == "sqlsrv" then return "[" .. ident:gsub("]", "]]") .. "]" end
+  return '"' .. ident:gsub('"', '""') .. '"'
+end
+
 local function check_bindings(bindings)
   if not bindings then return {} end
   local out = {}
@@ -193,6 +202,29 @@ function M.select(sql, bindings, name)
   local rows = conn:query(sql, clean)
   record_query(name, sql, clean, fs.hrtime_ms() - t0, #rows)
   return rows
+end
+
+-- A result for showing rather than for working with: { columns = names in order, rows, count }. Whole numbers past 2^53
+-- are text there, as a Lua number would round them. opts: keep (only the first so many rows, the rest is counted),
+-- seconds (a limit on the time it takes), connection.
+function M.read(sql, bindings, opts)
+  opts = opts or {}
+  local name = opts.connection or "default"
+  local conn = M.connection(name)
+  local clean = check_bindings(bindings)
+  local t0 = fs.hrtime_ms()
+  local result
+  if conn.read then
+    result = conn:limited(opts.seconds, function() return conn:read(sql, clean, opts.keep) end)
+  else -- a driver of the app's own
+    local rows, columns = conn:query(sql, clean), {}
+    for column in pairs(rows[1] or {}) do columns[#columns + 1] = column end
+    table.sort(columns)
+    result = { columns = columns, rows = {}, count = #rows }
+    for i = 1, math.min(#rows, opts.keep or #rows) do result.rows[i] = rows[i] end
+  end
+  record_query(name, sql, clean, fs.hrtime_ms() - t0, result.count)
+  return result
 end
 
 function M.select_one(sql, bindings, name)

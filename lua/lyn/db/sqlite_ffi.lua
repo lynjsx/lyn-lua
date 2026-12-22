@@ -1,5 +1,6 @@
 -- Zero-dependency native SQLite3 driver via LuaJIT FFI (libsqlite3).
 local ffi = require("ffi")
+local fs = require("lyn.util.fs")
 
 local M = {}
 M.__index = M
@@ -31,6 +32,8 @@ pcall(ffi.cdef, [[
   int sqlite3_changes(sqlite3 *db);
   int64_t sqlite3_last_insert_rowid(sqlite3 *db);
   int sqlite3_get_autocommit(sqlite3 *db);
+  typedef int (*lyn_sqlite_progress)(void*);
+  void sqlite3_progress_handler(sqlite3 *db, int steps, lyn_sqlite_progress fn, void *arg);
 ]])
 
 -- The unversioned libsqlite3.so only ships with the -dev package on Debian/Ubuntu; fall back to the runtime soname.
@@ -173,6 +176,77 @@ function M:query(sql, bindings)
   lib.sqlite3_finalize(stmt)
   if not ok then error(rows_or_err, 0) end
   return rows_or_err
+end
+
+-- Runs fn() and stops the statement it is in once `seconds` have passed (nil: no limit). The dev server is one
+-- process: an endless query would stop it for good.
+function M:limited(seconds, fn)
+  if not seconds then return fn() end
+  local deadline, over = fs.hrtime_ms() + seconds * 1000, false
+  local callback = ffi.cast("lyn_sqlite_progress", function()
+    over = over or fs.hrtime_ms() > deadline
+    return over and 1 or 0
+  end)
+  lib.sqlite3_progress_handler(self.handle, 10000, callback, nil)
+  local ok, result = pcall(fn)
+  lib.sqlite3_progress_handler(self.handle, 0, nil, nil)
+  callback:free()
+  if ok then return result end
+  error(over and ("The query was stopped: it took longer than " .. seconds .. " seconds") or result, 0)
+end
+jit.off(M.limited, true) -- SQLite calls back into Lua, which compiled code can't take
+
+-- A result with the names of its columns, in order, and values nothing is lost of: whole numbers past 2^53 are text.
+-- Keeps the first `keep` rows (nil: all) and counts the rest. Returns { columns, rows, count }.
+function M:read(sql, bindings, keep)
+  assert(self.handle ~= nil, "SQLite connection is closed")
+  local pp = ffi.new("sqlite3_stmt*[1]")
+  if lib.sqlite3_prepare_v2(self.handle, sql, #sql, pp, nil) ~= SQLITE_OK then
+    error("SQLite prepare error: " .. ffi.string(lib.sqlite3_errmsg(self.handle)), 0)
+  end
+  local stmt = pp[0]
+  if stmt == nil then return { columns = {}, rows = {}, count = 0 } end -- only a comment
+  local ok, result = pcall(function()
+    bind_params(stmt, bindings)
+    local columns, names, at = {}, {}, {}
+    for c = 0, lib.sqlite3_column_count(stmt) - 1 do
+      local name = ffi.string(lib.sqlite3_column_name(stmt, c))
+      names[c] = name
+      if not at[name] then
+        at[name] = true
+        columns[#columns + 1] = name
+      end
+    end
+    local rows, count = {}, 0
+    while true do
+      local rc = lib.sqlite3_step(stmt)
+      if rc == SQLITE_DONE then break end
+      if rc ~= SQLITE_ROW then error("SQLite step error: " .. ffi.string(lib.sqlite3_errmsg(self.handle)), 0) end
+      count = count + 1
+      if not keep or count <= keep then
+        local row = {}
+        for c, name in pairs(names) do
+          local kind, value = lib.sqlite3_column_type(stmt, c), nil
+          if kind == SQLITE_INTEGER then
+            local int = lib.sqlite3_column_int64(stmt, c)
+            local exact = int >= -9007199254740991LL and int <= 9007199254740991LL
+            value = exact and tonumber(int) or tostring(int):gsub("LL$", "")
+          elseif kind == SQLITE_FLOAT then
+            value = tonumber(lib.sqlite3_column_double(stmt, c))
+          elseif kind ~= SQLITE_NULL then
+            local ptr = lib.sqlite3_column_text(stmt, c)
+            value = ptr ~= nil and ffi.string(ptr, lib.sqlite3_column_bytes(stmt, c)) or ""
+          end
+          row[name] = value
+        end
+        rows[count] = row
+      end
+    end
+    return { columns = columns, rows = rows, count = count }
+  end)
+  lib.sqlite3_finalize(stmt)
+  if not ok then error(result, 0) end
+  return result
 end
 
 function M:execute(sql, bindings)

@@ -179,7 +179,10 @@ end
 
 function M.columns(table_name, conn_name)
   conn_name = conn_name or "default"
-  local rows = Db.select("PRAGMA table_info(" .. Db.quote_identifier(table_name, conn_name) .. ")", nil, conn_name)
+  -- A name out of the database can be anything ("order-items", "a.b")
+  local plain = table_name:find("^[%a_][%w_]*$") or (table_name:find(".", 1, true) and not M.has_table(table_name, conn_name))
+  local quoted = plain and Db.quote_identifier(table_name, conn_name) or Db.quote_name(table_name, conn_name)
+  local rows = Db.select("PRAGMA table_info(" .. quoted .. ")", nil, conn_name)
   local out = {}
   for i, r in ipairs(rows) do
     out[i] = {

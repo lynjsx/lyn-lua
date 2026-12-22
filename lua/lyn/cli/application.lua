@@ -258,7 +258,7 @@ function M:run(argv)
 
   if cmd == "check" then
     project:refresh()
-    local probs = project:problems()
+    local probs = project:all_problems()
     if #probs == 0 then
       self.out("OK — 0 problems across " .. #(project:source_files()) .. " file(s)")
       return 0

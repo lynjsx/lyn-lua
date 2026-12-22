@@ -12,6 +12,7 @@ local Auth = require("lyn.auth.auth")
 local Session = require("lyn.auth.session")
 local RateLimiter = require("lyn.auth.rate_limiter")
 local Security = require("lyn.http.security")
+local LocalVisitor = require("lyn.http.local_visitor")
 local Signing = require("lyn.auth.signing")
 local Permissions = require("lyn.permissions")
 local Db = require("lyn.db.db")
@@ -43,7 +44,7 @@ function M.has_env_credentials()
 end
 
 local function is_local(req, raw_peer)
-  return Security.is_local_request(req, raw_peer)
+  return LocalVisitor.is_local_request(req, raw_peer)
 end
 
 -- How the admin session was signed in, and for environment credentials a fingerprint of them.

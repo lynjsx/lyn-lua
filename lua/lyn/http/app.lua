@@ -12,6 +12,7 @@ local ServerRegistry = require("lyn.runtime.server_registry")
 local Context = require("lyn.runtime.context")
 local Env = require("lyn.config.env")
 local Security = require("lyn.http.security")
+local LocalVisitor = require("lyn.http.local_visitor")
 local Signing = require("lyn.auth.signing")
 local fs = require("lyn.util.fs")
 local str = require("lyn.util.str")
@@ -488,7 +489,7 @@ function M:_handle(req_or_method, uri, headers, body)
   if not ok then
     err_msg = tostring(res)
     -- The dev error page shows source, SQL and headers: with hot reloading on, only to this machine.
-    if ServerRegistry.is_debug() or (self._hmr and Security.is_local_request(req)) then
+    if ServerRegistry.is_debug() or (self._hmr and LocalVisitor.is_local_request(req)) then
       local ErrorPage = require("lyn.dev.error_page")
       res = ErrorPage.render(res, self.project, req, Db.query_log(), err_traceback,
         route_info.kind == "endpoint" or route_info.kind == "rpc")

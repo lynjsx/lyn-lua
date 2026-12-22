@@ -34,6 +34,17 @@ function M.object(t)
   return setmetatable(t or {}, object_mt)
 end
 
+-- Whether a table is a JSON list for sure: one that decode() read as a list, or that array() marked
+function M.is_array(t)
+  return type(t) == "table" and getmetatable(t) == array_mt
+end
+
+-- An object written with these keys in this order, such as a database row with its columns: a key without a value is
+-- null, and values under other keys are left out.
+function M.row(keys, values)
+  return setmetatable(values or {}, { __lyn_json_type = "object", __lyn_json_keys = keys })
+end
+
 local escape_map = {
   ['"'] = '\\"',
   ['\\'] = '\\\\',
@@ -58,7 +69,7 @@ end
 local function is_sequence(t)
   local mt = getmetatable(t)
   if mt == array_mt then return true end
-  if mt == object_mt then return false end
+  if mt == object_mt or (mt and mt.__lyn_json_keys) then return false end
   local max_i = 0
   local count = 0
   for k in pairs(t) do
@@ -121,6 +132,18 @@ local function encode_val(v, opts, depth, seen)
         res = "[\n" .. next_indent .. table.concat(parts, ",\n" .. next_indent) .. "\n" .. indent .. "]"
       else
         res = "[" .. table.concat(parts, ",") .. "]"
+      end
+    elseif getmetatable(v) and getmetatable(v).__lyn_json_keys then
+      local parts = {}
+      for i, k in ipairs(getmetatable(v).__lyn_json_keys) do
+        parts[i] = encode_string(k, opts.hex_tag) .. (opts.pretty and ": " or ":") .. encode_val(v[k], opts, depth + 1, seen)
+      end
+      if #parts == 0 then
+        res = "{}"
+      elseif opts.pretty then
+        res = "{\n" .. next_indent .. table.concat(parts, ",\n" .. next_indent) .. "\n" .. indent .. "}"
+      else
+        res = "{" .. table.concat(parts, ",") .. "}"
       end
     else
       -- A JSON key is a string: 1 and "1" would be the same key. Each key is written once, the number's value
