@@ -31,8 +31,23 @@ function M.examples_copy()
   return dir
 end
 
-function M.test(name, fn)
+-- fn(), and then the process environment as it was: a project's .env and Env.set() write to it
+local function keeping_env(fn)
+  local fs = require("lyn.util.fs")
+  local setenv, unsetenv, before = fs.setenv, fs.unsetenv, {}
+  local function note(key) if before[key] == nil then before[key] = fs.getenv(key) or false end end
+  function fs.setenv(key, value) note(key) return setenv(key, value) end
+  function fs.unsetenv(key) note(key) return unsetenv(key) end
   local ok, err = pcall(fn)
+  fs.setenv, fs.unsetenv = setenv, unsetenv
+  for key, value in pairs(before) do
+    if value then setenv(key, value) else unsetenv(key) end
+  end
+  return ok, err
+end
+
+function M.test(name, fn)
+  local ok, err = keeping_env(fn)
   if ok then
     M.passed = M.passed + 1
   else

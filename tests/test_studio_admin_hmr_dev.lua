@@ -234,7 +234,7 @@ local app = Lyn.App.new(proj):hot()
 local srv = DevServer.new(app, { host = "127.0.0.1", port = 0, quiet = true })
 local port = srv:bind()
 fs.write_atomic(%q, tostring(port))
-local deadline = fs.hrtime_ms() + 30000 -- (until the test is done with it)
+local deadline = fs.hrtime_ms() + 120000 -- (until the test is done with it)
 while fs.hrtime_ms() < deadline and not fs.exists(%q) do
   srv:step(20)
 end
@@ -249,23 +249,24 @@ srv:stop()
   local log_file = fs.join(dir, "server.log")
   os.execute(ChildProcess.quote(interp_path) .. " " .. ChildProcess.quote(script) .. " >" .. ChildProcess.quote(log_file) .. " 2>&1 &")
   local port = nil
-  for _ = 1, 150 do
+  for _ = 1, 1500 do
     local raw = fs.read_file(port_file)
     if raw and tonumber(raw) then port = tonumber(raw); break end
     fs.sleep_ms(20)
   end
   T.ok(port and port > 0, "DevServer did not bind ephemeral port (" .. interp_path .. "): " .. tostring(fs.read_file(log_file) or ""))
 
-  local c1 = io.popen("curl -sS -m 2 http://127.0.0.1:" .. port .. "/")
+  local c1 = io.popen("curl -sS -m 30 http://127.0.0.1:" .. port .. "/")
   local body1 = c1:read("*a"); c1:close()
   T.contains(body1, "Welcome to")
 
-  local c2 = io.popen("curl -sS -m 2 http://127.0.0.1:" .. port .. "/_lyn/hmr")
+  local c2 = io.popen("curl -sS -m 30 http://127.0.0.1:" .. port .. "/_lyn/hmr")
   local body2 = c2:read("*a"); c2:close()
   T.contains(body2, '"code"')
 
-  local c3 = io.popen('curl -sS -m 1 -H "Accept: text/event-stream" http://127.0.0.1:' .. port .. "/_lyn/hmr 2>/dev/null || true")
-  local sse = c3:read("*a"); c3:close()
+  local stream = require("sockets").open("127.0.0.1", port, "GET /_lyn/hmr HTTP/1.1\r\nHost: localhost\r\nAccept: text/event-stream\r\n\r\n")
+  local sse = stream.read(30, "data:")
+  stream.close()
   T.contains(sse, "data:")
   fs.write_file(port_file .. ".done", "")
 

@@ -202,6 +202,7 @@ function M.unset(key)
 end
 
 function M.set(key, value)
+  if value == nil then return M.unset(key) end
   values[key] = tostring(value)
   fs.setenv(key, tostring(value))
 end
@@ -211,7 +212,8 @@ function M.has(key)
 end
 
 function M.is_production()
-  local env = M.get("LYN_ENV") or M.get("APP_ENV") or ""
+  local env = M.get("LYN_ENV", "")
+  if env == "" then env = M.get("APP_ENV", "") end -- (`LYN_ENV=`, left empty, says nothing)
   local low = tostring(env):lower()
   return low == "production" or low == "prod"
 end

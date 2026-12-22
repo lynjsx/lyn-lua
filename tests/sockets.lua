@@ -25,8 +25,8 @@ function M.free_port()
   error("no free port")
 end
 
--- A connection to ip:port on which these bytes were sent: { read(seconds) = what came until it was closed, or the time
--- was over; closed; close() }. nil when nothing listens there.
+-- A connection to ip:port on which these bytes were sent: { read(seconds, text) = what came until it was closed, this
+-- text was there or the time was over; closed; close() }. nil when nothing listens there.
 function M.open(ip, port, bytes)
   local fd = ffi.C.socket(2, 1, 0)
   local addr
@@ -47,9 +47,9 @@ function M.open(ip, port, bytes)
   local out, poll, buf = {}, ffi.new("struct lyn_pollfd[1]"), ffi.new("uint8_t[65536]")
   local self = { closed = false }
   poll[0].fd, poll[0].events = fd, 1
-  function self.read(seconds)
+  function self.read(seconds, text)
     local deadline = fs.hrtime_ms() + seconds * 1000
-    while not self.closed do
+    while not self.closed and not (text and table.concat(out):find(text, 1, true)) do
       local left = deadline - fs.hrtime_ms()
       if ffi.C.poll(poll, 1, math.max(0, math.min(100, left))) > 0 then
         local n = tonumber(ffi.C.recv(fd, buf, 65536, 0))

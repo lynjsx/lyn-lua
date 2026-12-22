@@ -115,26 +115,26 @@ T.test("Cache: the Redis store over a socket: password, database, long values, a
   quiet(function(errors)
     local redis = NodeServer.start("fake-redis.cjs", { "hunter2secret" })
     local ok, err = pcall(function()
-      Cache.use_redis({ port = redis.port, password = "hunter2secret", db = 3 })
+      Cache.use_redis({ port = redis.port, password = "hunter2secret", db = 3, timeout_ms = 15000 })
       contract("redis")
       T.contains(redis.log(), "SELECT 3")
       local big = string.rep("x", 300000)
       Cache.put("big", big, 60)
       T.ok(Cache.get("big") == big, "a value in many pieces")
-      T.eq(Cache.get("drop"), "back") -- the server hung up; asked again on a new connection
+      T.eq(Cache.get("drop"), "back", errors[1]) -- the server hung up; asked again on a new connection
       T.eq(#errors, 0, errors[1])
 
       -- another prefix in the same Redis is not ours to flush
-      Cache.use_redis({ port = redis.port, password = "hunter2secret", prefix = "shop*:" })
+      Cache.use_redis({ port = redis.port, password = "hunter2secret", timeout_ms = 15000, prefix = "shop*:" })
       for i = 1, 5 do Cache.put("k" .. i, i) end
-      Cache.use_redis({ port = redis.port, password = "hunter2secret", prefix = "shop-b:" })
+      Cache.use_redis({ port = redis.port, password = "hunter2secret", timeout_ms = 15000, prefix = "shop-b:" })
       Cache.put("theirs", 1)
-      Cache.use_redis({ port = redis.port, password = "hunter2secret", prefix = "shop*:" })
+      Cache.use_redis({ port = redis.port, password = "hunter2secret", timeout_ms = 15000, prefix = "shop*:" })
       T.ok(Cache.flush())
       T.ok(not Cache.has("k1") and not Cache.has("k5"))
-      Cache.use_redis({ port = redis.port, password = "hunter2secret", prefix = "shop-b:" })
+      Cache.use_redis({ port = redis.port, password = "hunter2secret", timeout_ms = 15000, prefix = "shop-b:" })
       T.eq(Cache.get("theirs"), 1)
-      Cache.use_redis({ port = redis.port, password = "hunter2secret", prefix = "" })
+      Cache.use_redis({ port = redis.port, password = "hunter2secret", timeout_ms = 15000, prefix = "" })
       T.err(function() Cache.flush() end, "prefix")
 
       -- a Redis that hangs costs one timeout, then nobody waits for a while

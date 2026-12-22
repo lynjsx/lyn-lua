@@ -118,7 +118,7 @@ local Registry = require("lyn.ui.remote_registry")
 Registry.use_fetcher(function(url)
   if url:find("/commits/", 1, true) then return { status = 200, body = '{"sha":"%s"}' } end
   local name = url:match("components/(%%w+)%%.lynl$")
-  return { status = 200, body = "function " .. name .. "()\n  return <b>" .. i .. "</b>\nend\n" }
+  return { status = 200, body = "function " .. name .. "()\n  return <b>One</b>\nend\n" }
 end)
 local ok, done = pcall(Registry.install, project, { file = "components/%s.lynl", repo = "a/b" })
 return ok and "installed" or (tostring(done):find("already") and "already" or tostring(done))

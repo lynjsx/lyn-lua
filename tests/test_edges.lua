@@ -163,6 +163,16 @@ T.test(".env as people write it, and what Studio shows of it", function()
     T.eq(shown.API_TOKEN[1]:find("efghijkl", 1, true), nil)
   end)
   Env.reset()
+  -- Set to nothing is not set; and an empty LYN_ENV doesn't hide what APP_ENV says
+  Env.set("LYN_EDGE_PASSWORD", "x")
+  Env.set("LYN_EDGE_PASSWORD", nil)
+  T.eq(Env.get("LYN_EDGE_PASSWORD"), nil)
+  for _, case in ipairs({ { "", "production", true }, { "production", "", true }, { "Prod", nil, true }, { nil, "production", true },
+    { "local", "production", false }, { "", "", false }, { nil, nil, false } }) do
+    Env.set("LYN_ENV", case[1])
+    Env.set("APP_ENV", case[2])
+    T.eq(Env.is_production(), case[3], json.encode({ case[1] or "none", case[2] or "none" }))
+  end
 end)
 
 T.test("words and tables: entities, CSV without a last newline, plurals", function()
