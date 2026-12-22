@@ -182,83 +182,47 @@ function M.compile(src, opts)
         line = fn.start_line,
         meta = fn.meta,
       }
-      -- Still replace any JSX placeholders inside plain Lua functions (e.g. helpers returning HTML)
-      local function emit_static_jsx(node)
-        if node.is_fragment then
-          local parts = {}
-          for _, c in ipairs(node.children) do
-            if c.kind == "text" then parts[#parts + 1] = "__Html.escape(" .. lq(c.value) .. ")"
-            elseif c.kind == "element" then parts[#parts + 1] = emit_static_jsx(c)
-            elseif c.kind == "expr" then
-              local code = c.code:gsub("__LYN_JSX_(%d+)__", function(sid) return emit_static_jsx(jsx_nodes[tonumber(sid)]) end)
-              parts[#parts + 1] = "__Html.child(" .. code .. ")"
-            end
-          end
-          return "__Html.fragment({" .. table.concat(parts, ", ") .. "})"
+      -- Markup in a plain Lua function (a helper that returns HTML) is written once, where it is
+      local emit_static_jsx
+      local function in_place(code)
+        return (code:gsub("__LYN_JSX_(%d+)__", function(sid) return emit_static_jsx(jsx_nodes[tonumber(sid)]) end))
+      end
+      local function value_of(a)
+        return a.kind == "bool" and "true" or (a.kind == "string" and lq(a.value)) or "(" .. in_place(a.expr.code) .. ")"
+      end
+      -- (each child is escaped here or is markup already, so the element around it doesn't escape it again)
+      local function children_of(node)
+        local parts = {}
+        for _, c in ipairs(node.children) do
+          if c.kind == "text" then parts[#parts + 1] = "__Html.raw(__Html.escape(" .. lq(c.value) .. "))"
+          elseif c.kind == "element" then parts[#parts + 1] = emit_static_jsx(c)
+          else parts[#parts + 1] = "__Html.raw(__Html.child(" .. in_place(c.code) .. "))" end
         end
-        if node.is_component then
-          local p_items = {}
-          for _, a in ipairs(node.attrs) do
-            if a.name ~= "key" and a.name ~= "permission" then
-              local v = a.kind == "bool" and "true"
-                or (a.kind == "string" and lq(a.value))
-                or a.expr.code:gsub("__LYN_JSX_(%d+)__", function(sid) return emit_static_jsx(jsx_nodes[tonumber(sid)]) end)
-              p_items[#p_items + 1] = "[" .. lq(a.name) .. "] = " .. v
-            end
-          end
-          if #node.children > 0 then
-            local c_parts = {}
-            for _, c in ipairs(node.children) do
-              if c.kind == "text" then c_parts[#c_parts + 1] = lq(c.value)
-              elseif c.kind == "element" then c_parts[#c_parts + 1] = emit_static_jsx(c)
-              elseif c.kind == "expr" then
-                c_parts[#c_parts + 1] = c.code:gsub("__LYN_JSX_(%d+)__", function(sid) return emit_static_jsx(jsx_nodes[tonumber(sid)]) end)
-              end
-            end
-            p_items[#p_items + 1] = "children = __Html.fragment({" .. table.concat(c_parts, ", ") .. "})"
-          end
-          local call_expr = "__CompReg.render(" .. lq(resolve_component(node.tag)) .. ", {" .. table.concat(p_items, ", ") .. "})"
-          for _, a in ipairs(node.attrs) do
-            if a.name == "permission" then
-              local pk = a.kind == "string" and lq(a.value) or a.expr.code
-              call_expr = "(__Perms.allowed(" .. pk .. ") and " .. call_expr .. " or __Html.raw(''))"
-            end
-          end
-          return call_expr
-        end
-        local attr_parts = {}
-        local perm_expr = nil
+        return "{" .. table.concat(parts, ", ") .. "}"
+      end
+      emit_static_jsx = function(node)
+        if node.is_fragment then return "__Html.fragment(" .. children_of(node) .. ")" end
+        local items, permission = {}, nil
         for _, a in ipairs(node.attrs) do
           if a.name == "permission" then
-            perm_expr = a.kind == "string" and lq(a.value) or a.expr.code
-          elseif a.name ~= "key" and not is_event_attr(a.name) then
-            local v = a.kind == "bool" and "true"
-              or (a.kind == "string" and lq(a.value))
-              or a.expr.code:gsub("__LYN_JSX_(%d+)__", function(sid) return emit_static_jsx(jsx_nodes[tonumber(sid)]) end)
-            attr_parts[#attr_parts + 1] = "[" .. lq(a.name) .. "] = " .. v
+            permission = value_of(a)
+          elseif a.name ~= "key" and (node.is_component or not is_event_attr(a.name)) then
+            items[#items + 1] = "[" .. lq(a.name) .. "] = " .. value_of(a)
           end
         end
-        local c_parts = {}
-        for _, c in ipairs(node.children) do
-          if c.kind == "text" then c_parts[#c_parts + 1] = "__Html.escape(" .. lq(c.value) .. ")"
-          elseif c.kind == "element" then c_parts[#c_parts + 1] = emit_static_jsx(c)
-          elseif c.kind == "expr" then
-            local code = c.code:gsub("__LYN_JSX_(%d+)__", function(sid) return emit_static_jsx(jsx_nodes[tonumber(sid)]) end)
-            c_parts[#c_parts + 1] = "__Html.child(" .. code .. ")"
-          end
+        local out
+        if node.is_component then
+          if #node.children > 0 then items[#items + 1] = "children = __Html.fragment(" .. children_of(node) .. ")" end
+          out = "__CompReg.render(" .. lq(resolve_component(node.tag)) .. ", {" .. table.concat(items, ", ") .. "})"
+        else
+          out = "__Html.element(" .. lq(node.tag) .. ", {" .. table.concat(items, ", ") .. "}, " .. children_of(node) .. ")"
         end
-        local el = "__Html.element(" .. lq(node.tag) .. ", {" .. table.concat(attr_parts, ", ") .. "}, {" .. table.concat(c_parts, ", ") .. "})"
-        if perm_expr then
-          el = "(__Perms.allowed(" .. perm_expr .. ") and " .. el .. " or __Html.raw(''))"
-        end
-        return el
+        return permission and "(__Perms.allowed(" .. permission .. ") and " .. out .. " or __Html.raw(''))" or out
       end
 
       for li = fn.start_line, fn.end_line do
         if out_lines[li]:find("__LYN_JSX_", 1, true) then
-          out_lines[li] = out_lines[li]:gsub("__LYN_JSX_(%d+)__", function(sid)
-            return emit_static_jsx(jsx_nodes[tonumber(sid)])
-          end)
+          out_lines[li] = in_place(out_lines[li])
         end
       end
     else

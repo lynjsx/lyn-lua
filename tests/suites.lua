@@ -18,6 +18,7 @@ return {
   "test_app_http",
   "test_db_retry",
   "test_commands",
+  "test_models",
   "test_at_once",
   "test_local_visitor",
   "test_admin_contract",

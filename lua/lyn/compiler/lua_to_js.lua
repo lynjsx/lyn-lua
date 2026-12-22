@@ -715,6 +715,13 @@ local function transpile(expr_code, env)
     end
   end
 
+  -- s:upper() rather than the `:` of a ? b : c (as lyn.compiler.body_parser takes it)
+  local function is_method_call()
+    local colon, name, args = peek(), peek(1), peek(2)
+    return colon.type == "punct" and colon.value == ":" and name.type == "ident"
+      and (args.type == "string" or args.type == "punct" and (args.value == "(" or args.value == "{"))
+  end
+
   local function parse_postfix()
     local expr, raw_ident = parse_primary()
     local dotted_name = raw_ident
@@ -761,8 +768,9 @@ local function transpile(expr_code, env)
         expect("punct", "]")
         expr = "__pe.php.lua_index(" .. expr .. "," .. key .. ")"
         dotted_name = nil
-      elseif match("punct", ":") then
-        local method = expect("ident").value
+      elseif is_method_call() then
+        consume()
+        local method = consume().value
         local args = parse_call_args()
         if M.STRING_METHODS[method] then
           if method == "gmatch" and not gmatch_ok then
@@ -837,7 +845,17 @@ local function transpile(expr_code, env)
     return expr
   end
 
-  local function parse_unary()
+  -- ^ goes before a minus on its left (-2 ^ 2 is -4) and after one on its right (2 ^ -1)
+  local parse_unary
+  local function parse_pow()
+    local left = parse_postfix()
+    if match("punct", "^") then
+      return "Math.pow(" .. left .. "," .. parse_unary() .. ")"
+    end
+    return left
+  end
+
+  parse_unary = function()
     if match("kw", "not") or match("punct", "!") then
       return "(!__pe.php.lua_bool(" .. parse_unary() .. "))"
     elseif match("punct", "#") then
@@ -845,28 +863,20 @@ local function transpile(expr_code, env)
     elseif match("punct", "-") then
       return "(-(" .. parse_unary() .. "))"
     end
-    return parse_postfix()
-  end
-
-  local function parse_pow()
-    local left = parse_unary()
-    if match("punct", "^") then
-      return "Math.pow(" .. left .. "," .. parse_pow() .. ")"
-    end
-    return left
+    return parse_pow()
   end
 
   local function parse_mul()
-    local left = parse_pow()
+    local left = parse_unary()
     while true do
       if match("punct", "*") then
-        left = "(" .. left .. "*" .. parse_pow() .. ")"
+        left = "(" .. left .. "*" .. parse_unary() .. ")"
       elseif match("punct", "/") then
-        left = "(" .. left .. "/" .. parse_pow() .. ")"
+        left = "(" .. left .. "/" .. parse_unary() .. ")"
       elseif match("punct", "//") then
-        left = "Math.floor(" .. left .. "/" .. parse_pow() .. ")"
+        left = "Math.floor(" .. left .. "/" .. parse_unary() .. ")"
       elseif match("punct", "%") then
-        left = "__pe.php.lua_mod(" .. left .. "," .. parse_pow() .. ")"
+        left = "__pe.php.lua_mod(" .. left .. "," .. parse_unary() .. ")"
       else
         break
       end

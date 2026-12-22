@@ -30,7 +30,7 @@ local function cast_value(val, ctype)
 end
 
 local function uncast_for_db(val, ctype)
-  if val == nil then return nil end
+  if val == nil or json.is_null(val) then return val end
   ctype = tostring(ctype or ""):lower()
   if (ctype == "array" or ctype == "json" or ctype == "table") and type(val) == "table" then
     return json.encode(val)
@@ -416,6 +416,9 @@ function M.define(name, opts)
       if self._original[k] ~= v then
         dirty[k] = v
       end
+    end
+    for k in pairs(self._original) do
+      if self._attributes[k] == nil then dirty[k] = json.null end -- (set to nil: saved as NULL)
     end
     return dirty
   end
