@@ -722,7 +722,7 @@ end
 -- What to say once it listens. Studio and the console are for this computer: with 0.0.0.0 (a phone on the network),
 -- open them at localhost.
 function M:banner()
-  local lines = { string.format("Lyn Lua listens on http://%s:%d", self.host, self.bound_port) }
+  local lines = { string.format("Lyn Lua listening on http://%s:%d", self.host, self.bound_port) }
   local here = self.host == "0.0.0.0" and "localhost" or self.host
   local studio, admin = self.app:studio_panel(), self.app:admin_panel()
   if studio then lines[#lines + 1] = string.format("  Lyn Studio: http://%s:%d/_lyn/studio", here, self.bound_port) end

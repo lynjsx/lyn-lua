@@ -111,7 +111,7 @@ T.test("ui/remote: a repository without a registry.json, by its folders", functi
       { "components/Card/component/Card.lynl", "components/Card/demo/Demo.lynl", "components/Card/docs/a.md",
         "components/Card/preview/a.svg", "someone", "Components" })
     T.same(by.Grid.faq, "components/data-view/Grid/faq/f.md")
-    T.same({ by.Thing.category, by.Root.category }, { "Loose", "General" })
+    T.same({ by.Thing.category, by.Root.category, by.Root.website, by.Card.website }, { "Loose", "General", "https://github.com/someone", "https://github.com/someone" })
   end)
 end)
 
@@ -206,6 +206,11 @@ T.test("ui/remote/install: the commit that was looked at, and the lock file", fu
     T.contains(install({ file = "x/Evil.lynl" }):json().error, "ui/components/Evil.lynl:")
     T.same(fs.exists(dir .. "/ui/components/Evil.lynl"), false)
     T.contains(install({ file = "docs/Badge.md" }):json().error, "component files can be installed")
+    local big = files()
+    big["components/Big.lynl"] = "function Big()\n  return <b>x</b>\nend\n" .. ("-- a comment\n"):rep(16000)
+    github(big)
+    T.contains(install({ file = "components/Big.lynl" }):json().error, "Big is larger than 200,000 bytes")
+    T.same(fs.exists(dir .. "/ui/components/Big.lynl"), false)
     T.same(S.studio(t, "diagnostics"):json().problems, {})
 
     -- The same commit with other bytes was changed on the way
@@ -219,6 +224,11 @@ T.test("ui/remote/install: the commit that was looked at, and the lock file", fu
     fs.write_file(dir .. "/ui/components/Badge.lynl", "changed")
     os.remove(dir .. "/ui/components/Pack.lynl")
     T.same(RemoteRegistry.verify_lock(app.project), { ["ui/components/Badge.lynl"] = "modified", ["ui/components/Pack.lynl"] = "missing" })
+    -- An empty one lists nothing yet
+    fs.write_file(dir .. "/lyn-ui.lock.json", " \n")
+    T.same(RemoteRegistry.verify_lock(app.project), {})
+    T.same(install({ file = "bundles/Pack.lyn-ui.json" }).status, 200)
+    T.same(RemoteRegistry.verify_lock(app.project), {})
     -- A lock file that can't be read is not written over
     for _, junk in ipairs({ "{", "[]", '{"components":[1]}', '{"components":{"a":5}}' }) do
       fs.write_file(dir .. "/lyn-ui.lock.json", junk)
