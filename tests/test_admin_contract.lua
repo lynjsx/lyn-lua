@@ -299,6 +299,23 @@ T.test("form fields are inferred from types and names", function()
   T.same(Discovery.input_type("password", "int"), "number")
 end)
 
+T.test("a field's choices: a list, names for values, or pairs of them", function()
+  with_admin(function(t)
+    local function options(given)
+      Admin.register("choose", function() end, { group = "Choices", params = { { name = "kind", type = "string" } }, fields = { kind = { options = given } } })
+      local field = item(S.admin(t, "schema"):json(), "registered:choose").params[1]
+      T.same(field.input, "select")
+      local out = {}
+      for i, o in ipairs(field.options) do out[i] = o.value .. "=" .. o.label end
+      return table.concat(out, " ")
+    end
+    T.same(options({ "b", "a", 3, true }), "b=b a=a 3=3 true=true")
+    T.same(options({ { value = 1, label = "One" }, { value = "two" }, { label = "no value" }, "é" }), "1=One two=two é=é")
+    T.same(options({ b = "B", a = "A" }), "a=A b=B")
+    T.same(options({ x = "X", [10] = "ten", [2] = "two" }), "2=two 10=ten x=X", "numbers first, in their order")
+  end)
+end)
+
 T.test("tabs: their order, their settings, and an address of its own for each", function()
   with_admin(function(t)
     Admin.group("orders", { icon = "tasks", order = 50, description = "What was bought" })
@@ -315,6 +332,7 @@ T.test("tabs: their order, their settings, and an address of its own for each", 
     add("f", "Overview", { order = 12 })
     add("g", "RBAC", { order = 13, group_order = 40 })
     add("h", "rbac", { order = 1, group_order = 2 })
+    add("i", "rbac", { order = 99, group_order = 1.5 }) -- (the smallest of them counts, whatever is listed first)
     local schema = S.admin(t, "schema"):json()
     local seen, slugs = {}, {}
     for i, g in ipairs(schema.groups) do
@@ -322,7 +340,7 @@ T.test("tabs: their order, their settings, and an address of its own for each", 
       seen[g.slug] = true
       slugs[i] = g.name .. " " .. g.slug .. " " .. g.order
     end
-    T.same(slugs, { "rbac rbac-2 2", "R&D r-d 7", "R D r-d-2 8", "\230\151\165\230\156\172 general 9", "\228\184\173\229\155\189 general-2 10",
+    T.same(slugs, { "rbac rbac-2 1.5", "R&D r-d 7", "R D r-d-2 8", "\230\151\165\230\156\172 general 9", "\228\184\173\229\155\189 general-2 10",
       "Docs docs-2 11", "Overview overview-2 12", "orders orders 50", "General general-3 100", "Reports reports 100" })
     for _, it in ipairs(schema.items) do T.ok(seen[it.groupSlug], it.id) end
     T.same(item(schema, "registered:b").groupSlug, "r-d-2")

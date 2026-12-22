@@ -53,6 +53,18 @@ local function contract(name)
   Cache.put("a/../../b", 1, 60)
   Cache.put("*", 2, 60)
   T.eq(Cache.get("a/../../b"), 1, name)
+
+  -- What Studio lists: keys, sizes and times, never values, the first by name and no more than asked for (Redis has no order: any of them)
+  Cache.put("é +%20\"\n", "value-of-it")
+  Cache.put("gone", 1, 0)
+  local seen = Cache.inspect(200)
+  T.ok(seen.listed and not seen.error, name .. ": " .. tostring(seen.error))
+  local keys, by = {}, {}
+  for i, e in ipairs(seen.entries) do keys[i], by[e.key] = e.key, e end
+  T.same(keys, { "*", "a/../../b", "stats", "é +%20\"\n" }, name)
+  T.same({ by["é +%20\"\n"].expiresAt, by["é +%20\"\n"].bytes }, { nil, #'"value-of-it"' }, name)
+  T.ok(math.abs(by.stats.expiresAt - os.time() - 60) <= 2, name .. ": " .. tostring(by.stats.expiresAt))
+  T.same(#Cache.inspect(2).entries, 2, name)
   T.ok(Cache.flush(), name)
   T.ok(not Cache.has("a/../../b") and not Cache.has("*") and not Cache.has("stats"), name .. ": flushed")
 end
@@ -139,6 +151,11 @@ T.test("Cache: the Redis store over a socket: password, database, long values, a
       T.eq(Cache.forget("x"), false)
       T.contains(errors[2], "refused the username or password")
       T.ok(not table.concat(errors):find("secret", 1, true))
+      Cache.use_redis({ port = redis.port, password = "wrongsecret" })
+      local seen = Cache.inspect()
+      T.eq(#seen.entries, 0)
+      T.contains(seen.error, "refused the username or password")
+      T.ok(not seen.error:find("secret", 1, true), seen.error)
     end)
     redis.stop()
     Cache.reset()
@@ -153,6 +170,8 @@ T.test("Cache: an OpenResty shared dictionary, and Cache in a .lynl file", funct
     get = function(_, k) local e = kept[k]; if e and (e[2] == 0 or e[2] > fs.hrtime_ms()) then return e[1] end end,
     set = function(_, k, v, ttl) kept[k] = { v, ttl == 0 and 0 or fs.hrtime_ms() + ttl * 1000 }; return true end,
     delete = function(_, k) kept[k] = nil end,
+    get_keys = function(_, max) local out = {}; for k in pairs(kept) do if #out < max or max == 2 then out[#out + 1] = k end end return out end,
+    ttl = function(_, k) return kept[k][2] == 0 and 0 or (kept[k][2] - fs.hrtime_ms()) / 1000 end,
     flush_all = function() kept = {} end,
   } } })
   local ok, err = pcall(function()

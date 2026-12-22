@@ -94,8 +94,7 @@ end
 function M:_in_development()
   if Env.is_production() then return false end
   if self.allow_loopback_dev then return true end
-  if type(self.development) == "function" then return self.development() == true end
-  return self.development == true
+  return self.development ~= nil and self.development() == true
 end
 
 -- ---------------------------------------------------------------------------------------------------------------

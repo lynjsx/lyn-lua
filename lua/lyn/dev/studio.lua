@@ -411,7 +411,8 @@ end }
 actions["db/query"] = { mutation, function(_, req)
   need_database()
   local body = JsonBody.of(req)
-  local sql, allow_write = str.trim(body:text("sql")), body:flag("allowWrite")
+  local sql = str.trim(body:text("sql"))
+  local allow_write = body:flag("allowWrite") and body:value("allowWrite") == true -- (not 1 or "1" either)
   if sql == "" then return failed("SQL query is required", 400) end
   local problem = SqlGuard.problem(sql, Db.driver())
   if problem and not allow_write then

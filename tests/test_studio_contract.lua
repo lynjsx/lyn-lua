@@ -539,7 +539,8 @@ T.test("db/query: reads run, everything else needs the switch", function()
       T.same(r:json().error, "SQL query is required")
     end
     T.same(S.studio(t, "db/query", { sql = { "SELECT 1" } }).status, 422)
-    T.same(run("DELETE FROM items", { allowWrite = "yes" }).status, 422)
+    for _, value in ipairs({ "yes", 2, { 1 }, "true" }) do T.same(run("DELETE FROM items", { allowWrite = value }).status, 422) end
+    for _, value in ipairs({ 1, "1", 0, "", json.null }) do T.same(run("DELETE FROM items", { allowWrite = value }).status, 403) end
     T.same(run("DELETE FROM items WHERE id > 250", { allowWrite = false }).status, 403)
     d = run("DELETE FROM items WHERE id > 250", { allowWrite = true }):assert_ok():json()
     T.same({ d.type, d.affected }, { "statement", 10 })
@@ -548,6 +549,40 @@ T.test("db/query: reads run, everything else needs the switch", function()
     -- The connection is the app's again afterwards, also after a read that failed
     T.same(tonumber(Db.select_one("PRAGMA query_only").query_only), 0)
     Db.table("items"):insert({ name = "after" })
+  end)
+end)
+
+T.test("db/query: what reads on one kind of database isn't one on another", function()
+  local SqlGuard = require("lyn.dev.sql_guard")
+  for _, case in ipairs({
+    { "mysql", "SELECT 1 --2", "needs a space after the dashes" }, { "mysql", "SELECT 1 -- two", nil }, { "mysql", "SELECT 1 # two", "# comment" },
+    { "mysql", "SELECT 'a\\' or 1", "a backslash inside quotes" }, { "mysql", "SELECT `a` FROM t", nil }, { "mysql", "SHOW CREATE TABLE t", nil },
+    { "pgsql", "SELECT $$a$$", "dollar-quoted" }, { "pgsql", "SELECT $x$ a $x$", "dollar-quoted" }, { "pgsql", "SELECT 1$x", "dollar-quoted" },
+    { "pgsql", "SELECT '\\x'", "a backslash inside quotes" }, { "pgsql", "SELECT a[1] FROM t", nil }, { "pgsql", "SELECT $1", nil },
+    { "sqlsrv", "SELECT [a]] b] FROM t", nil }, { "sqlite", "SELECT [a b] FROM t", nil }, { "sqlite", "SELECT 'a\\' AS x", nil },
+    { "sqlite", "SELECT 1 -- one\r\n, 2", nil }, { "sqlite", "SELECT 1 -- one\r, 2", "carriage return" }, { "sqlite", "SELECT /* a */ 1", nil },
+    { "sqlite", "SELECT /* a /* b */ 1", "nested" }, { "sqlite", "SELECT /*! 1 */ 1", "server runs" }, { "sqlite", "SELECT 1 /* x", "not closed" },
+    { "sqlite", "PRAGMA optimize", "is not one of those" }, { "sqlite", "PRAGMA main.table_info(t)", nil }, { "sqlite", "PRAGMA", "is not one of those" },
+    { "sqlite", "PRAGMA user_version = 5", "would set a value" }, { "sqlite", "", "a read starts with" },
+  }) do
+    local why = SqlGuard.problem(case[2], case[1])
+    if case[3] then T.contains(tostring(why), case[3], case[1] .. ": " .. case[2]) else T.same(why, nil, case[1] .. ": " .. case[2]) end
+  end
+end)
+
+T.test("Studio with a database driver of the app's own", function()
+  with_studio(function(t)
+    local asked = {}
+    Db.connect({ driver = "mysql", query = function(_, sql, bindings)
+      asked[#asked + 1] = sql
+      if sql:find("^SELECT") then return { { b = 1, a = "x" }, { a = "y" }, { a = "z" } } end
+      return {}
+    end })
+    local d = S.studio(t, "db/query", { sql = "SELECT a, b FROM t" }):assert_ok():json()
+    T.same({ d.type, d.count, #d.rows, d.rows[1], d.rows[2] }, { "select", 3, 3, { a = "x", b = 1 }, { a = "y", b = json.null } })
+    T.same(asked, { "SELECT a, b FROM t" })
+    T.contains(S.studio(t, "db/query", { sql = "SELECT 1 # x" }):json().error, "# comment")
+    T.same(S.studio(t, "overview"):json().dbDriver, "mysql")
   end)
 end)
 
@@ -624,6 +659,17 @@ T.test("queue: nothing is created by looking; then jobs, failures and progress",
     T.same({ by.mail.status, by.mail.progress, by.mail.message, type(by.mail.updatedAt), type(by.mail.jobId) },
       { "completed", 100, "sent ☕", "number", "number" })
     T.contains(by.bad.error, "it broke")
+    -- One that failed and is tried again later says why it failed
+    Queue.dispatch("bad", {}, { max_attempts = 3, queue = "again" })
+    S.studio(t, "queue/work", { queue = "again" }):assert_ok()
+    for _, j in ipairs(S.studio(t, "queue"):json().jobs) do
+      if j.queue == "again" then
+        T.same({ j.attempts, j.maxAttempts }, { 1, 3 })
+        T.contains(j.lastError, "it broke")
+      else
+        T.same(j.lastError, json.null)
+      end
+    end
   end)
 end)
 

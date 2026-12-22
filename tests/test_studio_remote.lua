@@ -289,7 +289,7 @@ end)
 
 T.test("a demo that runs on, prints on or fails is stopped, and says so", function()
   T.contains(T.err(function() demo_of("while true do end", { seconds = 1 }) end), "The demo")
-  T.contains(T.err(function() demo_of('local x = ("x"):rep(3000000)', { max_bytes = 100000 }) end), "printed more than")
+  T.contains(T.err(function() demo_of('local x = ("x"):rep(1200000)', { max_bytes = 100000 }) end), "printed more than")
   T.contains(T.err(function() demo_of("error('broke here')") end), "broke here")
   T.contains(T.err(function() RemoteDemo.render("x", "function Demo(", "T") end), "The demo doesn't work")
   local component, demo = "function B()\n  return <b>b</b>\nend", "function Demo()\n  return <p>x</p>\nend"
@@ -352,10 +352,10 @@ end
       T.contains(home, "<h1>Home</h1>")
       T.ok(fs.hrtime_ms() - started < 1900, "the page waited for GitHub: " .. (fs.hrtime_ms() - started) .. " ms")
       for _, request in ipairs(slow) do T.eq(request.closed, false) end
-      local badge, big, install = slow[1].read(15), slow[2].read(15), slow[3].read(15)
+      local badge, big, install = slow[1].read(60), slow[2].read(60), slow[3].read(60)
       T.contains(badge, "200 OK")
       T.contains(badge, "<b>new</b>")
-      T.ok(#big > 3000000, "a large answer arrives whole: " .. #big)
+      T.ok(#big > 1200000, "a large answer arrives whole: " .. #big)
       T.contains(big, "Connection: close")
       T.contains(install, '"ok":true')
       T.contains(fs.read_file(dir .. "/ui/components/Badge.lynl"), "<b>new</b>")

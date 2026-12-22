@@ -13,6 +13,7 @@ return {
   "test_studio_contract",
   "test_studio_remote",
   "test_profiler",
+  "test_generators",
   "test_at_once",
   "test_local_visitor",
   "test_admin_contract",

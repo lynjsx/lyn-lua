@@ -234,12 +234,12 @@ local app = Lyn.App.new(proj):hot()
 local srv = DevServer.new(app, { host = "127.0.0.1", port = 0, quiet = true })
 local port = srv:bind()
 fs.write_atomic(%q, tostring(port))
-local deadline = fs.hrtime_ms() + 1800
-while fs.hrtime_ms() < deadline do
+local deadline = fs.hrtime_ms() + 30000 -- (until the test is done with it)
+while fs.hrtime_ms() < deadline and not fs.exists(%q) do
   srv:step(20)
 end
 srv:stop()
-]], T.root .. "/lua/?.lua;" .. T.root .. "/lua/?/init.lua", fs.join(dir, "lyn.json"), port_file))
+]], T.root .. "/lua/?.lua;" .. T.root .. "/lua/?/init.lua", fs.join(dir, "lyn.json"), port_file, port_file .. ".done"))
 
   -- B3: run the same interpreter as this test (not whatever "luajit" is on PATH) and keep its stderr for the error.
   local ChildProcess = require("lyn.util.child_process")
@@ -267,6 +267,7 @@ srv:stop()
   local c3 = io.popen('curl -sS -m 1 -H "Accept: text/event-stream" http://127.0.0.1:' .. port .. "/_lyn/hmr 2>/dev/null || true")
   local sse = c3:read("*a"); c3:close()
   T.contains(sse, "data:")
+  fs.write_file(port_file .. ".done", "")
 
   -- Also exercise DevServer in-process directly for coverage!
   local proj2 = Lyn.Project.from_config(fs.join(dir, "lyn.json"))
