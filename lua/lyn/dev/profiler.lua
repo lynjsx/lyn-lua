@@ -423,7 +423,7 @@ function M:record(req, res, route_info, queries, duration_ms, error_msg)
     totalSqlMs = math.floor(total_sql_ms * 100) / 100,
     memoryMb = math.floor((collectgarbage("count") / 1024) * 100) / 100,
     ip = req.ip,
-    error = error_msg and secrets:text(error_msg) or nil,
+    error = error_msg and secrets:text(error_msg) or json.null,
     route = route,
     headers = secrets:headers(req.headers),
     params = {

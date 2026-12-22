@@ -194,7 +194,6 @@ function M:limited(seconds, fn)
   if ok then return result end
   error(over and ("The query was stopped: it took longer than " .. seconds .. " seconds") or result, 0)
 end
-jit.off(M.limited, true) -- SQLite calls back into Lua, which compiled code can't take
 
 -- A result with the names of its columns, in order, and values nothing is lost of: whole numbers past 2^53 are text.
 -- Keeps the first `keep` rows (nil: all) and counts the rest. Returns { columns, rows, count }.
@@ -248,6 +247,9 @@ function M:read(sql, bindings, keep)
   if not ok then error(result, 0) end
   return result
 end
+-- The time limit is SQLite calling back into Lua, which stops the whole program when it happens in compiled code
+jit.off(M.limited, true)
+jit.off(M.read, true)
 
 function M:execute(sql, bindings)
   assert(self.handle ~= nil, "SQLite connection is closed")

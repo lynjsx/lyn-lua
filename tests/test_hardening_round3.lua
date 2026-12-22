@@ -45,7 +45,7 @@ end
 
 local function make_project(files)
   local dir = fs.mkdtemp("lyn-round3")
-  local all = { ["lyn.json"] = [[{ "name": "round3", "sourceDir": "ui", "cacheDir": ".lyn-cache" }]], ["ui/pages/index.lynl"] = PAGE }
+  local all = { ["lyn.json"] = [[{ "name": "round3", "sources": ["ui"], "cache": ".lyn-cache" }]], ["ui/pages/index.lynl"] = PAGE }
   for rel, content in pairs(files or {}) do all[rel] = content end
   for rel, content in pairs(all) do
     if content then fs.write_file(fs.join(dir, rel), content) end
@@ -149,7 +149,7 @@ return function(project) Env.load(project.root .. "/.env") end
   end)
   clean_env(function()
     local project = make_project({
-      ["lyn.json"] = [[{ "name": "round3", "sourceDir": "ui", "env": false }]],
+      ["lyn.json"] = [[{ "name": "round3", "sources": ["ui"], "env": false }]],
       [".env"] = "LYN_ROUND3_SEEN=yes\n",
     })
     Lyn.App.new(project)
@@ -157,7 +157,7 @@ return function(project) Env.load(project.root .. "/.env") end
   end)
   clean_env(function()
     local project = make_project({
-      ["lyn.json"] = [[{ "name": "round3", "sourceDir": "ui", "env": "config/app.env" }]],
+      ["lyn.json"] = [[{ "name": "round3", "sources": ["ui"], "env": "config/app.env" }]],
       ["config/app.env"] = "LYN_ROUND3_SEEN=named\n",
     })
     Lyn.App.new(project)

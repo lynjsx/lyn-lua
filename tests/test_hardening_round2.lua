@@ -40,7 +40,7 @@ end
 local PROD = { APP_ENV = "production", APP_KEY = ("k"):rep(40) }
 
 local FILES = {
-  ["lyn.json"] = [[{ "name": "round2", "sourceDir": "ui", "publicDir": "public", "cacheDir": ".lyn-cache" }]],
+  ["lyn.json"] = [[{ "name": "round2", "sources": ["ui"], "public": "public", "cache": ".lyn-cache" }]],
   ["public/site.css"] = "a{}\n",
   ["public/big.bin"] = ("x"):rep(4 * 1048576),
   ["ui/pages/index.lynl"] = [[
@@ -451,6 +451,7 @@ T.test("H-43 the component registry uses the project's own repository and takes 
   local urls = {}
   Registry.use_fetcher(function(url)
     urls[#urls + 1] = url
+    if url:find("/commits/", 1, true) then return { status = 200, body = json.encode({ sha = ("a1"):rep(20) }) } end
     return { status = 200, body = json.encode({ components = {
       { name = "X", file = "x.lynl", website = "javascript:alert(1)", imageUrl = "https://img.example/a.png", tags = { 1, "t" } },
       { name = "Y", file = "../../etc/passwd" }, "junk",
@@ -459,13 +460,13 @@ T.test("H-43 the component registry uses the project's own repository and takes 
   local ok, err = pcall(function()
     local list = Registry.list(nil, nil, nil, true)
     T.ok(not urls[1]:find("/lyn-framework/", 1, true), "fetches from the old repository name: " .. urls[1])
-    T.eq(#list.items, 2)
-    T.eq(list.items[1].website, nil)
-    T.eq(list.items[1].imageUrl, "https://img.example/a.png")
-    T.eq(list.items[2].file, "")
-    T.ok(Registry.list(nil, "someone/..", nil, true).error, "'..' as a repository name")
-    Registry.use_fetcher(function() return { status = 200, body = ("x"):rep(2 * 1048576) } end)
-    T.contains(tostring(Registry.preview(nil, nil, "x.lynl").error), "too large")
+    T.eq(#list.items, 1)
+    T.eq(list.items[1].website, json.null)
+    T.eq(list.items[1].imageUrl, json.null) -- only a picture in the repository itself, by its path
+    T.eq(list.items[1].file, "x.lynl")
+    T.err(function() Registry.list(nil, "someone/..", nil, true) end, "Invalid GitHub repository") -- '..' as a name
+    Registry.use_fetcher(function() return { status = 200, body = ("x"):rep(Registry.MAX_FILE_BYTES + 1) } end)
+    T.err(function() Registry.preview(nil, ("a1"):rep(20), "x.lynl") end, "is larger than")
   end)
   Registry.use_fetcher(nil)
   Registry.clear_cache()

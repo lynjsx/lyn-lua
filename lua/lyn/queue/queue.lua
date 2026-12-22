@@ -345,7 +345,10 @@ function M.work_next(opts)
     if not eok then encoded, result = "null", nil end
     local mine = finish(job, conn, function()
       Db.execute(
-        "UPDATE _lyn_job_progress SET status = 'completed', progress = 100, message = 'Completed', result = ?, updated_at = ? WHERE job_id = ?",
+        -- (the job's own last message stays; an error is that of an attempt before this one)
+        [[UPDATE _lyn_job_progress SET status = 'completed', progress = 100, error = NULL, result = ?, updated_at = ?,
+            message = CASE WHEN message IN ('', 'Queued') OR message LIKE 'Retry in %' THEN 'Completed' ELSE message END
+          WHERE job_id = ?]],
         { encoded, now, job.id },
         conn
       )

@@ -1,31 +1,59 @@
--- Code scaffolders for projects (--minimal/--api/--saas), components, models, migrations, and CRUD pages.
-local fs = require("lyn.util.fs")
-local str = require("lyn.util.str")
+-- What `lynlua make`, `make:model`, `make:migration`, `make:crud` and Studio's CRUD generator write, in the folders
+-- lyn.json names. (`lynlua new` is lyn.cli.new_app.)
 local Db = require("lyn.db.db")
 local Schema = require("lyn.db.schema")
+local Version = require("lyn.version")
+local fs = require("lyn.util.fs")
+local str = require("lyn.util.str")
 
 local M = {}
 
-function M.parse_fields(spec)
-  local out = {}
-  if type(spec) ~= "string" or str.trim(spec) == "" then return out end
-  for part in spec:gmatch("[^,]+") do
-    local segs = str.split(str.trim(part), ":")
-    local name = str.trim(segs[1] or "")
-    if name ~= "" then
-      out[#out + 1] = {
-        name = name,
-        type = str.trim(segs[2] or "string"):lower(),
-        nullable = segs[3] == "nullable",
-      }
-    end
+local EXT = Version.EXTENSION
+local TEMPLATES = fs.join(fs.dirname((debug.getinfo(1, "S").source:gsub("^@", ""))), "templates")
+
+local function fail(msg) error(msg, 0) end
+
+-- { ok = true, ... } of what fn returns, or { ok = false, error }
+local function result(fn, ...)
+  local ok, res = pcall(fn, ...)
+  if ok then
+    res.ok = true
+    return res
   end
-  return out
+  return { ok = false, error = tostring(res) }
 end
 
 -- Names end up in generated code: plain identifiers only.
 local function is_identifier(s)
   return type(s) == "string" and #s <= 64 and s:match("^[A-Za-z_][A-Za-z0-9_]*$") ~= nil
+end
+
+-- ---------------------------------------------------------------------------------------------------------------
+-- CRUD pages
+-- ---------------------------------------------------------------------------------------------------------------
+
+-- What a field's type means: its validate() rule
+local FIELD_RULES = {
+  string = "string", text = "string", int = "integer", integer = "integer", float = "numeric", number = "numeric",
+  bool = "boolean", boolean = "boolean", email = "email",
+}
+
+-- "title:string,price:float,notes:text:nullable"
+function M.parse_fields(spec)
+  local out = {}
+  for part in tostring(spec or ""):gmatch("[^,]+") do
+    local bits = str.split(part, ":")
+    local name = str.trim(bits[1])
+    local kind = str.trim(bits[2] or "string"):lower()
+    if name ~= "" and name ~= "id" then
+      out[#out + 1] = {
+        name = name,
+        type = FIELD_RULES[kind] and kind or "string",
+        nullable = str.trim(bits[3] or ""):lower() == "nullable",
+      }
+    end
+  end
+  return out
 end
 
 -- Columns a generated page must not show or accept without the developer asking for them by name.
@@ -37,154 +65,221 @@ local function is_secret_column(name)
   return false
 end
 
-function M.introspect_fields(table_name)
-  if not Db.has_connection() or not Schema.has_table(table_name) then return {} end
-  local cols = Schema.columns(table_name)
+local SKIPPED = { id = true, created_at = true, updated_at = true, deleted_at = true }
+
+local function fields_of_columns(columns, hidden)
   local out = {}
-  for _, c in ipairs(cols) do
-    if c.name ~= "id" and c.name ~= "created_at" and c.name ~= "updated_at" and is_identifier(c.name)
-      and not is_secret_column(c.name) then
-      local t = (c.type or "TEXT"):upper()
-      local lt = "string"
-      if t:find("INT", 1, true) then lt = "int"
-      elseif t:find("REAL", 1, true) or t:find("FLOAT", 1, true) or t:find("NUM", 1, true) then lt = "float"
-      elseif t:find("BOOL", 1, true) then lt = "bool" end
-      out[#out + 1] = { name = c.name, type = lt, nullable = c.nullable }
+  for _, c in ipairs(columns) do
+    if not c.pk and not SKIPPED[c.name] and is_identifier(c.name) and not is_secret_column(c.name) and not hidden[c.name] then
+      local t = tostring(c.type or ""):upper()
+      local kind = "string"
+      if t:find("INT", 1, true) then kind = "int"
+      elseif t:find("REAL", 1, true) or t:find("FLO", 1, true) or t:find("DOU", 1, true) or t:find("NUM", 1, true)
+        or t:find("DEC", 1, true) then kind = "float"
+      elseif t:find("BOOL", 1, true) then kind = "bool" end
+      out[#out + 1] = { name = c.name, type = kind, nullable = c.nullable }
     end
   end
   return out
 end
 
-function M.generate_crud(project, opts)
-  opts = opts or {}
-  local raw_model = str.trim(opts.model or "")
-  if raw_model == "" then
-    return { ok = false, error = "Specify a model or table name" }
-  end
-  if not raw_model:match("^[A-Za-z][A-Za-z0-9_ -]*$") or #raw_model > 64 then
-    return { ok = false, error = "Model names can only have letters, digits, spaces, - and _" }
-  end
-  local pascal = str.pascal_case(raw_model)
-  local slug = str.slugify(raw_model)
-  local tbl = str.snake_case(raw_model)
-  if not Db.has_connection() or not Schema.has_table(tbl) then
-    if Schema.has_table and Db.has_connection() and Schema.has_table(str.pluralize(tbl)) then
-      tbl = str.pluralize(tbl)
-    end
-  end
-  local fields = M.parse_fields(opts.fields or "")
-  if #fields == 0 then
-    fields = M.introspect_fields(tbl)
-  end
-  if #fields == 0 then
-    fields = { { name = "name", type = "string", nullable = false } }
-  end
-
-  for _, f in ipairs(fields) do
-    if not is_identifier(f.name) then
-      return { ok = false, error = "Invalid field name: " .. str.log_safe(f.name, 80) }
-    end
-  end
-
-  local auth_line = opts.auth and "-- @auth\n" or ""
-  local col_names = { '"id"' }
-  local field_inputs = {}
-  local state_decls = {}
-  local insert_pairs = {}
-  local reset_lines = {}
-  for _, f in ipairs(fields) do
-    col_names[#col_names + 1] = '"' .. f.name .. '"'
-    state_decls[#state_decls + 1] = string.format('  local f_%s = ""', f.name)
-    insert_pairs[#insert_pairs + 1] = string.format('    %s = payload.%s', f.name, f.name)
-    reset_lines[#reset_lines + 1] = string.format('    f_%s = ""', f.name)
-    field_inputs[#field_inputs + 1] = string.format(
-      '        <input placeholder="%s" value={f_%s} onInput={function(e) f_%s = e.target.value end} />',
-      str.humanize(f.name), f.name, f.name
-    )
-  end
-
-  local payload_kv = {}
-  for _, f in ipairs(fields) do
-    payload_kv[#payload_kv + 1] = string.format("%s = f_%s", f.name, f.name)
-  end
-
-  local code = table.concat({
-    "-- Auto-generated CRUD page for " .. pascal
-      .. (opts.auth and "" or "\n-- WARNING: without @auth, everyone can list, create and delete these rows. Add -- @auth(...) above each function."),
-    "",
-    auth_line .. "-- @route('GET', '/api/" .. slug .. "')",
-    "function list_" .. tbl .. "()",
-    '  return db("' .. tbl .. '"):select(' .. table.concat(col_names, ", ") .. '):order_by("id", "desc"):limit(200):get()',
-    "end",
-    "",
-    auth_line .. "function create_" .. tbl .. "(payload)",
-    '  local id = db("' .. tbl .. '"):insert_get_id({',
-    table.concat(insert_pairs, ",\n"),
-    "  })",
-    '  return db("' .. tbl .. '"):find(id)',
-    "end",
-    "",
-    auth_line .. "function delete_" .. tbl .. "(id)",
-    '  db("' .. tbl .. '"):where("id", id):delete()',
-    "  return { ok = true }",
-    "end",
-    "",
-    auth_line .. "-- @route('/" .. slug .. "')",
-    "function " .. pascal .. "CrudPage()",
-    "  local items = list_" .. tbl .. "()",
-    table.concat(state_decls, "\n"),
-    "  local function onCreate()",
-    "    local created = create_" .. tbl .. "({ " .. table.concat(payload_kv, ", ") .. " })",
-    "    items = table_merge({ created }, items)",
-    table.concat(reset_lines, "\n"),
-    "  end",
-    "  local function onDelete(id)",
-    "    delete_" .. tbl .. "(id)",
-    "    items = table_filter(items, function(r) return r.id ~= id end)",
-    "  end",
-    "  return (",
-    '    <main class="crud-page">',
-    "      <h1>" .. pascal .. " Manager</h1>",
-    '      <div class="crud-form">',
-    table.concat(field_inputs, "\n"),
-    '        <button type="button" onClick={onCreate}>Add ' .. pascal .. "</button>",
-    "      </div>",
-    "      <table>",
-    "        <thead><tr>" .. table.concat(str.map(col_names, function(c) return "<th>" .. c:gsub('"', '') .. "</th>" end), "") .. "<th></th></tr></thead>",
-    "        <tbody>",
-    "          {table_map(items, function(row)",
-    '            return <tr key={row.id}>' .. table.concat(str.map(col_names, function(c) local k = c:gsub('"', ''); return "<td>{tostring(row." .. k .. ' or "")}</td>' end), "") .. '<td><button type="button" onClick={function() onDelete(row.id) end}>Delete</button></td></tr>',
-    "          end)}",
-    "        </tbody>",
-    "      </table>",
-    "    </main>",
-    "  )",
-    "end",
-  }, "\n")
-
-  local pages_dir = fs.join(project:source_dir(), "pages")
-  local target_path = fs.join(pages_dir, pascal .. "Page.lynl")
-  if fs.is_file(target_path) and not opts.force then
-    return { ok = false, error = "File already exists: " .. target_path }
-  end
-  fs.mkdir_p(pages_dir)
-  fs.write_atomic(target_path, code)
-  return {
-    ok = true,
-    path = target_path,
-    route = "/" .. slug,
-    component = pascal .. "CrudPage",
-    table = tbl,
-  }
+function M.introspect_fields(table_name)
+  if not Db.has_connection() or not Schema.has_table(table_name) then return {} end
+  return fields_of_columns(Schema.columns(table_name), {})
 end
 
-function M.make_component(project, name, force)
-  local pascal = str.pascal_case(name)
-  local p = fs.join(project:source_dir(), "components", pascal .. ".lynl")
-  if fs.is_file(p) and not force then
-    return { ok = false, error = "Component already exists: " .. p }
+local function studly(name)
+  return (name:gsub("[^%w]+", " "):gsub("(%w)(%w*)", function(a, b) return a:upper() .. b end):gsub("%s+", ""))
+end
+
+local function singular_of(word)
+  if word:find("[^aeiouAEIOU]ies$") then return word:sub(1, -4) .. "y" end
+  if word:find("sses$") or word:find("shes$") or word:find("ches$") or word:find("xes$") or word:find("zes$") then
+    return word:sub(1, -3)
   end
-  local code = string.format([[function %s(title)
+  local low = word:lower()
+  if low:find("ss$") or low:find("us$") or low:find("is$") or low:find("news$") or low:find("series$") then return word end
+  return (word:gsub("[sS]$", ""))
+end
+
+local function plural_of(word)
+  local low = word:lower()
+  if low:find("news$") or low:find("series$") then return word end
+  return str.pluralize(word)
+end
+
+-- An ORM model of the app (app/models/invoice.lua), or nil
+local function model_of(project, singular)
+  local path = fs.join(project.root, "app", "models", str.snake_case(singular) .. ".lua")
+  if not fs.is_file(path) then return nil end
+  project:boot()
+  local chunk = loadfile(path, "t")
+  if not chunk then return nil end
+  setfenv(chunk, require("lyn.runtime.helpers").script_scope())
+  local ok, model = pcall(chunk)
+  return ok and type(model) == "table" and model._table and model or nil
+end
+
+-- What one row and several are called, the table, and its fields. A table that is there is used as it is.
+local function introspect(project, given, fields)
+  local tables = {}
+  if Db.has_connection() then
+    for _, name in ipairs(Schema.tables()) do tables[name] = true end
+  end
+  local singular, plural, tbl, model
+  if tables[given] then
+    tbl, plural = given, studly(given)
+    singular = singular_of(plural)
+  else
+    singular = studly(given)
+    plural = plural_of(singular)
+    model = model_of(project, singular)
+    tbl = model and model._table or str.snake_case(plural)
+    -- "Person" with a table called person, not persons
+    if not model and not tables[tbl] and tables[str.snake_case(singular)] then tbl = str.snake_case(singular) end
+  end
+  if not singular:find("^%a") or #singular > 64 then fail("Invalid model name: '" .. str.log_safe(given, 100) .. "'") end
+  if not is_identifier(tbl) then
+    fail("The generator can't write a page for the table '" .. str.log_safe(tbl, 100)
+      .. "': its name may only have letters, digits and underscores")
+  end
+
+  local columns = tables[tbl] and Schema.columns(tbl) or {}
+  if #columns > 0 then
+    local has_id = false
+    for _, c in ipairs(columns) do has_id = has_id or c.name == "id" end
+    if not has_id then fail("The table '" .. tbl .. "' has no id column, which a CRUD page finds its rows by") end
+  end
+  if #fields == 0 and model then
+    local hidden = {}
+    for _, name in ipairs(model._hidden) do hidden[name] = true end
+    for _, name in ipairs(model._fillable) do
+      if not hidden[name] and is_identifier(name) and not is_secret_column(name) then
+        local kind = tostring(model._casts[name] or "string"):lower()
+        fields[#fields + 1] = { name = name, type = FIELD_RULES[kind] and kind or "string", nullable = false }
+      end
+    end
+    if #fields == 0 then fields = fields_of_columns(columns, hidden) end
+  elseif #fields == 0 then
+    fields = fields_of_columns(columns, {})
+  end
+  if #fields == 0 then
+    fields = { { name = "name", type = "string", nullable = false }, { name = "status", type = "string", nullable = true } }
+  end
+  return singular, plural, tbl, fields
+end
+
+local function template(name) return assert(fs.read_file(fs.join(TEMPLATES, name))) end
+
+local function fill(text, values)
+  return (text:gsub("@{([%w_]+)}", values))
+end
+
+local function lua_list(names)
+  return table.concat(str.map(names, function(n) return '"' .. n .. '"' end), ", ")
+end
+
+local function page_source(singular, plural, tbl, fields, opts)
+  local names, rules, columns, converted = {}, {}, {}, {}
+  for i, f in ipairs(fields) do
+    names[i] = f.name
+    local rule = FIELD_RULES[f.type]
+    rules[i] = string.format('    %s = "%s|%s",', f.name, f.nullable and "nullable" or "required", rule)
+    columns[i] = string.format('    { key = "%s", label = "%s", hint = "%s" },', f.name, str.humanize(f.name),
+      rule == "boolean" and "true or false" or (rule == "integer" or rule == "numeric") and "a number" or "")
+    if rule == "boolean" then
+      converted[#converted + 1] = string.format('  if clean.%s ~= nil then clean.%s = str_contains("1 true on yes", tostring(clean.%s):lower()) and 1 or 0 end',
+        f.name, f.name, f.name)
+    elseif f.nullable and rule ~= "string" then
+      converted[#converted + 1] = string.format('  if clean.%s == "" then clean.%s = json_decode("null") end', f.name, f.name)
+    end
+  end
+  local values = {
+    singular = str.snake_case(singular), plural = str.snake_case(plural), Singular = singular, Plural = plural,
+    component = plural .. "Page", table = tbl, per_page = opts.virtual and "500" or "15",
+    guard = opts.auth and "-- @auth\n" or "",
+    warning = opts.auth and "-- Generated by make:crud. It is yours from here on.\n"
+      or "-- Generated by make:crud. WARNING: without -- @auth above each function, everyone can read, change and delete\n"
+        .. "-- these rows.\n",
+    sortable = lua_list({ "id", unpack(names) }), searched = lua_list(names), selected = lua_list({ "id", unpack(names) }),
+    rules = table.concat(rules, "\n"), columns = table.concat(columns, "\n"), converted = table.concat(converted, "\n"),
+    virtual_state = opts.virtual and "  local top = state(0)\n" or "",
+  }
+  values.body = fill(template(opts.virtual and "crud-virtual.lynl" or "crud-table.lynl"), values):gsub("\n$", "")
+  return fill(template("crud.lynl"), values)
+end
+
+-- Writes a page that lists, searches, sorts, adds, edits and deletes the rows of a table. opts: model (a table, an ORM
+-- model of app/models, or a new thing's name), fields ("title:string,price:float"), virtual, auth, force. A page that
+-- the app doesn't compile with is not kept.
+function M.generate_crud(project, opts)
+  opts = opts or {}
+  return result(function()
+    local given = str.trim(type(opts.model) == "string" and opts.model or "")
+    if given == "" then fail("Specify a model or table name") end
+    local singular, plural, tbl, fields = introspect(project, given, M.parse_fields(opts.fields))
+    local seen = {}
+    for _, f in ipairs(fields) do
+      if not is_identifier(f.name) then fail("Invalid field name: " .. str.log_safe(f.name, 80)) end
+      if seen[f.name] then fail("The field '" .. f.name .. "' is there twice") end
+      seen[f.name] = true
+    end
+    if not project.pages_dir then fail('This app has no pages folder ("pages": false in lyn.json)') end
+    -- A file of one of these names is not a page of its own
+    local file = (plural == "Layout" or plural == "NotFound" or plural == "Index") and plural .. "Page" or plural
+    local path = fs.join(project.pages_dir, file .. EXT)
+    project:add_file(path, page_source(singular, plural, tbl, fields, opts), { overwrite = opts.force == true, what = "CRUD page" })
+    local component = project:module_prefix_for(path) .. "." .. plural .. "Page"
+    local route = project:routes():for_component(component)
+    return {
+      path = path, component = component, table = tbl, route = route and route.path or nil,
+      mode = opts.virtual and "VirtualList" or "Paginated DataTable", fields = fields,
+    }
+  end)
+end
+
+-- ---------------------------------------------------------------------------------------------------------------
+-- Components, models, migrations
+-- ---------------------------------------------------------------------------------------------------------------
+
+-- The folder in `parent` that `name` means: one that is there, whatever its case, or a new one
+local function folder_in(parent, name)
+  for _, entry in ipairs(fs.is_dir(parent) and fs.list_dir(parent) or {}) do
+    if entry:lower() == name:lower() and fs.is_dir(fs.join(parent, entry)) then return fs.join(parent, entry) end
+  end
+  return fs.join(parent, name)
+end
+
+local function write_file(path, code, force, what)
+  if fs.is_symlink(path) then fail(path .. " is a symbolic link; not writing through it") end
+  if not fs.mkdir_p(fs.dirname(path)) then fail("Cannot create " .. fs.dirname(path)) end
+  local ok
+  if force then ok = fs.write_atomic(path, code) else ok = fs.write_new_file(path, code) end
+  if not ok then
+    fail(fs.exists(path) and not force and what .. " already exists: " .. path or "Cannot write " .. path)
+  end
+end
+
+-- name: "NoteCard", or in folders of the components folder ("cart/LineItem"); "pages/..." is in the pages folder
+function M.make_component(project, name, force)
+  return result(function()
+    local parts = {}
+    for part in tostring(name or ""):gmatch("[^/\\]+") do parts[#parts + 1] = part end
+    local component = str.pascal_case(table.remove(parts) or "")
+    if not component:find("^%a[%w_]*$") then fail("Give the component a name with letters and digits, for example cart/LineItem") end
+    local dir = project.components_dir
+    local top = parts[1] and parts[1]:lower()
+    if top == "components" or (top == "pages" and project.pages_dir) then
+      if top == "pages" then dir = project.pages_dir end
+      table.remove(parts, 1)
+    end
+    for _, part in ipairs(parts) do
+      if not part:find("^[%w_-]+$") then fail("'" .. str.log_safe(part, 80) .. "' is not a valid name: use letters, digits and underscores") end
+      dir = folder_in(dir, part)
+    end
+    local path = fs.join(dir, component .. EXT)
+    write_file(path, string.format([[
+function %s(title)
   title = title or "%s"
   return (
     <section class="%s">
@@ -192,167 +287,62 @@ function M.make_component(project, name, force)
     </section>
   )
 end
-]], pascal, pascal, str.slugify(pascal))
-  fs.mkdir_p(fs.dirname(p))
-  fs.write_atomic(p, code)
-  return { ok = true, path = p, component = pascal }
+]], component, component, (str.snake_case(component):gsub("_", "-"))), force == true, "Component")
+    return { path = path, component = component }
+  end)
 end
 
 function M.make_model(project, name, force)
-  local pascal = str.pascal_case(name)
-  local tbl = str.pluralize(str.snake_case(name))
-  local p = fs.join(project.root, "app", "models", str.snake_case(name) .. ".lua")
-  if fs.is_file(p) and not force then
-    return { ok = false, error = "Model already exists: " .. p }
-  end
-  local code = string.format([[local Model = require("lyn.db.model")
+  return result(function()
+    local model = str.pascal_case(name)
+    if not is_identifier(model) then fail("Invalid model name: '" .. str.log_safe(name, 100) .. "'") end
+    local tbl = str.pluralize(str.snake_case(model))
+    local path = fs.join(project.root, "app", "models", str.snake_case(model) .. ".lua")
+    write_file(path, string.format([[
+local Model = require("lyn.db.model")
 
-local %s = Model.define({
+return Model.define("%s", {
   table = "%s",
+  -- The columns create(), fill() and update() may set from a form: list what a visitor may send, nothing else gets in
   fillable = { "name" },
+  -- Columns left out of JSON, such as password_hash
+  hidden = {},
   casts = { id = "int" },
-  timestamps = true,
 })
-
-return %s
-]], pascal, tbl, pascal)
-  fs.mkdir_p(fs.dirname(p))
-  fs.write_atomic(p, code)
-  return { ok = true, path = p, model = pascal, table = tbl }
+]], model, tbl), force == true, "Model")
+    return { path = path, model = model, table = tbl }
+  end)
 end
 
 function M.make_migration(project, name)
-  local stamp = os.date("%Y%m%d_%H%M%S")
-  local slug = str.snake_case(name or "migration")
-  local dir = fs.join(project.root, "database", "migrations")
-  local p = fs.join(dir, stamp .. "_" .. slug .. ".lua")
-  local code = [[local Schema = require("lyn.db.schema")
+  return result(function()
+    local slug = str.snake_case(tostring(name or ""):gsub("[^%w]+", "_"))
+    if slug == "" then fail("Invalid migration name: '" .. str.log_safe(name, 100) .. "'") end
+    local tbl = slug:gsub("^create_", ""):gsub("^drop_", ""):gsub("^add_.*_to_", ""):gsub("_table$", "")
+    if tbl == "" then tbl = "items" end
+    local path = fs.join(project.migrations_dir, os.date("%Y%m%d_%H%M%S") .. "_" .. slug .. ".lua")
+    write_file(path, string.format([[
+local Schema = require("lyn.db.schema")
 
 return {
   up = function()
-    -- Schema.create("items", function(t)
-    --   t:id()
-    --   t:string("name")
-    --   t:timestamps()
-    -- end)
-  end,
-  down = function()
-    -- Schema.drop_if_exists("items")
-  end,
-}
-]]
-  fs.mkdir_p(dir)
-  fs.write_atomic(p, code)
-  return { ok = true, path = p }
-end
-
-function M.scaffold_app(dir, opts)
-  opts = opts or {}
-  local preset = opts.preset or "default"
-  fs.mkdir_p(fs.join(dir, "ui", "pages"))
-  fs.mkdir_p(fs.join(dir, "public"))
-
-  local app_name = fs.basename(dir)
-  fs.write_atomic(fs.join(dir, "lyn.json"), string.format([[{
-  "name": "%s",
-  "sourceDir": "ui",
-  "publicDir": "public",
-  "cacheDir": ".lyn/cache",
-  "navigation": "spa",
-  "bootstrap": "bootstrap.lua"
-}
-]], app_name))
-
-  -- H-34: keep secrets, databases and caches out of the app's git repo
-  if not fs.exists(fs.join(dir, ".gitignore")) then
-    fs.write_atomic(fs.join(dir, ".gitignore"), [[# Secrets
-.env
-.env.*
-!.env.example
-*.pem
-*.key
-*.p12
-# Local databases, uploads and other runtime data
-storage/
-*.sqlite
-*.sqlite-wal
-*.sqlite-shm
-*.db
-*.db-*
-# Lyn caches
-.lyn/
-.lyn-cache/
-# Tooling
-node_modules/
-coverage/
-*.log
-.DS_Store
-]])
-  end
-
-  fs.write_atomic(fs.join(dir, "bootstrap.lua"), [[local Lyn = require("lyn")
-local fs = require("lyn.util.fs")
-
--- Lyn has loaded the project's .env before this runs (variables already set in the environment win).
-return function(project)
-  Lyn.Db.connect("sqlite:" .. fs.join(project.root, "storage", "app.sqlite"), { wal = true })
-end
-]])
-
-  fs.write_atomic(fs.join(dir, "public", "style.css"), [[body { font-family: system-ui, sans-serif; max-width: 760px; margin: 40px auto; padding: 0 20px; color: #1e293b; }
-button { background: #4f5b93; color: #fff; border: none; padding: 8px 14px; border-radius: 6px; cursor: pointer; }
-]])
-
-  if preset == "api" then
-    fs.write_atomic(fs.join(dir, "ui", "api.lynl"), [[-- @route('GET', '/api/health')
-function api_health()
-  return { ok = true, service = "]] .. app_name .. [[", time = os.time() }
-end
-]])
-  else
-    fs.write_atomic(fs.join(dir, "ui", "pages", "index.lynl"), [[-- @route('/')
-function HomePage()
-  local count = 0
-  return (
-    <main>
-      <h1>Welcome to ]] .. app_name .. [[</h1>
-      <p>Powered by Lyn Lua (LuaJIT + JSX).</p>
-      <button type="button" onClick={function() count = count + 1 end}>Clicked {count} times</button>
-    </main>
-  )
-end
-]])
-  end
-
-  -- `lynlua test` runs it
-  fs.write_atomic(fs.join(dir, "tests", "test_app.lua"), preset == "api" and [[test("the API answers", function(t)
-  t:get("/api/health"):assert_ok():assert_json({ ok = true })
-end)
-]] or [[test("the home page opens", function(t)
-  t:get("/"):assert_ok():assert_see("Welcome")
-end)
-]])
-
-  if preset == "saas" then
-    fs.mkdir_p(fs.join(dir, "database", "migrations"))
-    fs.write_atomic(fs.join(dir, "database", "migrations", "001_init.lua"), [[local Schema = require("lyn.db.schema")
-return {
-  up = function()
-    Schema.create("users", function(t)
+    Schema.create("%s", function(t)
       t:id()
-      t:string("name")
-      t:string("email"):unique()
-      t:string("password_hash")
-      t:string("role"):default("member")
       t:timestamps()
     end, { if_not_exists = true })
   end,
-  down = function() Schema.drop_if_exists("users") end,
+  down = function()
+    Schema.drop_if_exists("%s")
+  end,
 }
-]])
-  end
+]], tbl, tbl), false, "Migration")
+    return { path = path, table = tbl }
+  end)
+end
 
-  return { ok = true, dir = dir, preset = preset }
+-- (its name before it had a module of its own)
+function M.scaffold_app(dir, opts)
+  return require("lyn.cli.new_app").create(dir, opts)
 end
 
 return M

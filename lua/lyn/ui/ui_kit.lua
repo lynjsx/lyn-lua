@@ -1,60 +1,53 @@
--- Shareable UI Kit catalog, installer, and .lyn-ui.json bundle export/import.
+-- The UI kit: components that are copied into a project (lynlua ui:list, ui:add), and portable .lyn-ui.json bundles
+-- made from a project's own (ui:export, ui:install). A component is copied, not required: the project owns it from
+-- then on.
+local Version = require("lyn.version")
 local fs = require("lyn.util.fs")
 local json = require("lyn.util.json")
 local str = require("lyn.util.str")
 
 local M = {}
 
+M.SCHEMA = "lyn-ui/v1"
+
+local EXT = Version.EXTENSION
+
 local CATALOG = {
-  {
-    name = "DataTable",
-    version = "1.0.0",
-    description = "Sortable, searchable data table component with reactive filtering.",
-    tags = { "table", "data", "search", "sort" },
-    file = "DataTable.lynl",
-  },
-  {
-    name = "Pagination",
-    version = "1.0.0",
-    description = "Accessible pagination bar with prev/next controls and page counters.",
-    tags = { "pagination", "navigation", "list" },
-    file = "Pagination.lynl",
-  },
-  {
-    name = "VirtualList",
-    version = "1.0.0",
-    description = "Windowed virtual scrolling list for 10,000+ records with minimal DOM nodes.",
-    tags = { "virtual", "performance", "list" },
-    file = "VirtualList.lynl",
-  },
-  {
-    name = "CrudPanel",
-    version = "1.0.0",
-    description = "Turnkey CRUD container with filter bar and responsive table.",
-    tags = { "crud", "admin", "panel" },
-    file = "CrudPanel.lynl",
-  },
+  { name = "DataTable", category = "Data", tags = { "table", "data", "search", "sort" },
+    description = "Sortable, searchable data table component with reactive filtering." },
+  { name = "Pagination", category = "Navigation", tags = { "pagination", "navigation", "list" },
+    description = "Accessible pagination bar with prev/next controls and page counters." },
+  { name = "VirtualList", category = "Data", tags = { "virtual", "performance", "list" },
+    description = "Windowed virtual scrolling list for 10,000+ records with minimal DOM nodes." },
+  { name = "CrudPanel", category = "CRUD", tags = { "crud", "admin", "panel" },
+    description = "Turnkey CRUD container with filter bar and responsive table." },
 }
 
-local function kit_dir()
-  local info = debug.getinfo(1, "S")
-  local src = info and info.source or ""
-  local path = src:sub(1, 1) == "@" and src:sub(2) or src
-  return fs.join(fs.dirname(path), "components")
+local KIT_DIR = fs.join(fs.dirname((debug.getinfo(1, "S").source:gsub("^@", ""))), "components")
+
+-- { ok = true, ... } of what fn returns, or { ok = false, error }
+local function result(fn, ...)
+  local ok, res = pcall(fn, ...)
+  if ok then
+    res.ok = true
+    return res
+  end
+  return { ok = false, error = tostring(res) }
+end
+
+-- The folder components are installed into, and the module it is ("ui.components")
+function M.target(project)
+  local dir = project.components_dir
+  return dir, (project:display(dir):gsub("[/\\]+", "."))
 end
 
 function M.catalog(project)
-  local comp_dir = project and fs.join(project:source_dir(), "components") or nil
-  local out = {}
-  for _, item in ipairs(CATALOG) do
-    local installed = comp_dir ~= nil and fs.is_file(fs.join(comp_dir, item.file))
-    out[#out + 1] = {
-      name = item.name,
-      version = item.version,
-      description = item.description,
-      tags = item.tags,
-      file = item.file,
-      installed = installed,
+  local dir = project and M.target(project)
+  local out = json.array({})
+  for i, item in ipairs(CATALOG) do
+    out[i] = {
+      name = item.name, version = "1.0.0", category = item.category, description = item.description,
+      tags = json.array({ unpack(item.tags) }), installed = dir ~= nil and fs.is_file(fs.join(dir, item.name .. EXT)),
     }
   end
   return out
@@ -68,84 +61,126 @@ function M.find(name)
   return nil
 end
 
-function M.add(project, name, force)
-  local item = M.find(name)
-  if not item then
-    return { ok = false, error = "Unknown UI Kit component: " .. tostring(name) }
-  end
-  local src_path = fs.join(kit_dir(), item.file)
-  local content = fs.read_file(src_path)
-  if not content then
-    return { ok = false, error = "Component template missing: " .. src_path }
-  end
-  local target_dir = fs.join(project:source_dir(), "components")
-  local target_path = fs.join(target_dir, item.file)
-  if fs.is_file(target_path) and not force then
-    return { ok = false, error = "Component already exists at " .. target_path .. " (pass force=true to overwrite)" }
-  end
-  fs.mkdir_p(target_dir)
-  fs.write_atomic(target_path, content)
-  return {
-    ok = true,
-    name = item.name,
-    path = target_path,
-    namespace = "ui.components",
-  }
+-- The name of a component's file: letters, digits and _, with a capital first. nil when nothing usable is left
+-- or it is a path.
+function M.component_name(name)
+  name = tostring(name or "")
+  if name:find("[/\\]") or name:find("..", 1, true) then return nil end
+  local clean = name:gsub("[^A-Za-z0-9_]", "")
+  if not clean:find("^%a") then return nil end
+  return clean:sub(1, 1):upper() .. clean:sub(2)
 end
 
+local function write(project, name, source, force, requires)
+  local file = M.component_name(name) or error("Invalid component name: '" .. str.log_safe(name, 100) .. "'", 0)
+  local dir, namespace = M.target(project)
+  local path = fs.join(dir, file .. EXT)
+  project:refresh()
+  local have, missing = {}, {}
+  for _, c in pairs(project:components()) do have[c.name] = true end
+  for _, need in ipairs(type(requires) == "table" and requires or {}) do
+    if type(need) == "string" and not have[need] then missing[#missing + 1] = str.log_safe(need, 100) end
+  end
+  if #missing > 0 then
+    error(file .. " needs " .. table.concat(missing, ", ") .. ", which this project doesn't have: install that first", 0)
+  end
+  project:add_file(path, source, { overwrite = force == true, what = "Component" })
+  return { name = file, path = path, namespace = namespace }
+end
+
+-- Puts a component's source into the project's components folder: { ok, name, path, namespace } or { ok = false,
+-- error }. A component that doesn't compile there, or has a name the app already uses, is refused.
+function M.write(project, name, source, force, requires)
+  return result(write, project, name, source, force, requires)
+end
+
+function M.add(project, name, force)
+  return result(function()
+    local item = M.find(name)
+    if not item then
+      local names = str.map(CATALOG, function(c) return c.name end)
+      error("Unknown UI component '" .. str.log_safe(name, 100) .. "'. Available: " .. table.concat(names, ", "), 0)
+    end
+    return write(project, item.name, assert(fs.read_file(fs.join(KIT_DIR, item.name .. EXT))), force)
+  end)
+end
+
+-- The source file of the project a path (from its root, or absolute) names, or nil: nothing else is ever exported
+function M.source_file(project, file_path)
+  if type(file_path) ~= "string" or file_path:find("%z") then return nil end
+  local path = fs.realpath(str.starts_with(file_path, "/") and file_path or fs.join(project.root, file_path))
+  for _, abs in ipairs(path and project:files() or {}) do
+    if fs.realpath(abs) == path then return abs end
+  end
+  return nil
+end
+
+-- Packs a source file of the project: { ok, bundle }. The bundle names, under "requires", the app's other components
+-- it uses. opts: name, version, author, description, license, tags.
 function M.export_bundle(project, file_path, opts)
   opts = opts or {}
-  local full = file_path
-  if not str.starts_with(full, "/") then
-    full = fs.join(project.root, file_path)
+  local function field(key, default)
+    local v = opts[key]
+    return type(v) == "string" and v ~= "" and v or default
   end
-  local real_root = fs.realpath(project.root) or project.root
-  local real_file = fs.realpath(full)
-  if not real_file or not str.starts_with(real_file, real_root .. "/") or not fs.is_file(real_file) then
-    return { ok = false, error = "File not found inside project: " .. tostring(file_path) }
-  end
-  local source = fs.read_file(real_file)
-  local base = fs.basename(real_file):gsub("%.lynl$", "")
-  local bundle = {
-    schema = "lyn-ui/v1",
-    language = "lua",
-    name = (opts.name and opts.name ~= "") and opts.name or base,
-    version = (opts.version and opts.version ~= "") and opts.version or "1.0.0",
-    author = opts.author or "",
-    description = opts.description or "",
-    file = fs.basename(real_file),
-    source = source,
-  }
-  return { ok = true, bundle = bundle }
+  return result(function()
+    project:refresh()
+    local path = M.source_file(project, file_path)
+    local source = path and fs.read_file(path)
+    if not source then
+      error("Only " .. EXT .. " files inside configured project sources can be exported: "
+        .. str.log_safe(tostring(file_path or ""), 300), 0)
+    end
+    project:compile_source(path, source)
+    local here, requires, names = project:display(path), json.array({}), json.array({})
+    local by_id = {}
+    local components = project:graph().components
+    for _, c in ipairs(components) do by_id[c.id] = c end
+    for _, c in ipairs(components) do
+      if c.file == here then
+        names[#names + 1] = c.name
+        for _, use in ipairs(c.renders) do
+          local other = by_id[use.component]
+          if other and other.file ~= here and not str.contains_value(requires, other.name) then
+            requires[#requires + 1] = other.name
+          end
+        end
+      end
+    end
+    if #names == 0 then error("No Lyn components found in " .. here, 0) end
+    local name = field("name", fs.basename(path, EXT))
+    name = M.component_name(name) or error("Invalid component name: '" .. str.log_safe(name, 100) .. "'", 0)
+    return { bundle = {
+      schema = M.SCHEMA, language = "lua", name = name, version = field("version", "1.0.0"),
+      description = field("description", "Shareable Lyn UI component (" .. name .. ")"), author = field("author", ""),
+      license = field("license", "MIT"), tags = json.array(type(opts.tags) == "table" and opts.tags or { "lyn-ui" }),
+      file = fs.basename(path), components = names, source = source, requires = #requires > 0 and requires or nil,
+    } }
+  end)
 end
 
-function M.install_bundle(project, bundle_or_json, force)
-  local bundle = bundle_or_json
-  if type(bundle) == "string" then
-    local dec, err = json.decode(bundle)
-    if err or type(dec) ~= "table" then
-      return { ok = false, error = "Invalid JSON bundle: " .. tostring(err) }
+-- Installs a bundle (its JSON, or the decoded table).
+function M.install_bundle(project, bundle, force)
+  return result(function()
+    if type(bundle) == "string" then
+      local decoded, err = json.decode(bundle)
+      if err then error("Invalid .lyn-ui.json bundle: " .. tostring(err), 0) end
+      bundle = decoded
     end
-    bundle = dec
-  end
-  if type(bundle) ~= "table" or bundle.schema ~= "lyn-ui/v1" or type(bundle.source) ~= "string" then
-    return { ok = false, error = "Bundle must have schema 'lyn-ui/v1' and a string 'source'" }
-  end
-  local name = tostring(bundle.name or "Component"):gsub("[^A-Za-z0-9_]", "")
-  if name == "" then name = "Component" end
-  local target_dir = fs.join(project:source_dir(), "components")
-  local target_path = fs.join(target_dir, name .. ".lynl")
-  if fs.is_file(target_path) and not force then
-    return { ok = false, error = "Component already exists at " .. target_path }
-  end
-  fs.mkdir_p(target_dir)
-  fs.write_atomic(target_path, bundle.source)
-  return {
-    ok = true,
-    name = name,
-    path = target_path,
-    namespace = "ui.components",
-  }
+    if type(bundle) ~= "table" or bundle.schema ~= M.SCHEMA then
+      error("Unsupported UI bundle schema (expected " .. M.SCHEMA .. ")", 0)
+    end
+    for _, key in ipairs({ "name", "source" }) do
+      if bundle[key] ~= nil and type(bundle[key]) ~= "string" then
+        error("The UI bundle's \"" .. key .. "\" must be text", 0)
+      end
+    end
+    if (bundle.source or "") == "" then error("UI bundle is missing component source", 0) end
+    if bundle.language ~= nil and bundle.language ~= "lua" then
+      error("This UI bundle is for another language: " .. str.log_safe(bundle.language, 50), 0)
+    end
+    return write(project, bundle.name, bundle.source, force, bundle.requires)
+  end)
 end
 
 return M

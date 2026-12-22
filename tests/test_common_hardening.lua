@@ -42,7 +42,7 @@ local function mode_of(path)
 end
 
 local APP_FILES = {
-  ["lyn.json"] = [[{ "name": "hardening", "sourceDir": "ui", "publicDir": "public", "cacheDir": ".lyn-cache", "navigation": "spa" }]],
+  ["lyn.json"] = [[{ "name": "hardening", "sources": ["ui"], "public": "public", "cache": ".lyn-cache", "navigation": "spa" }]],
   ["public/.env"] = "SECRET=1\n",
   ["public/.git/config"] = "[core]\n",
   ["public/.well-known/security.txt"] = "Contact: mailto:security@example.test\n",
@@ -701,7 +701,7 @@ T.test("H-32/H-33/H-34 SECURITY.md, dependabot, .gitignore (repo and `lynlua new
   local dir = fs.mkdtemp("lyn-scaffold")
   require("lyn.ui.scaffold").scaffold_app(fs.join(dir, "app"), {})
   local app_gi = fs.read_file(fs.join(dir, "app", ".gitignore")) or ""
-  for _, pat in ipairs({ ".env", "storage/", "*.sqlite", ".lyn/" }) do T.contains(app_gi, pat) end
+  for _, pat in ipairs({ "\n.env\n", "/storage/", "database/*.sqlite", ".lyn-cache/", "*.pem" }) do T.contains(app_gi, pat) end
   fs.rm_rf(dir)
 end)
 

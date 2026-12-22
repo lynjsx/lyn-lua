@@ -24,13 +24,13 @@ function M.describe(meta)
     out[#out + 1] = meta.auth.ability and ("@auth('" .. meta.auth.ability .. "')") or "@auth"
   end
   if meta.rate_limit then
-    out[#out + 1] = string.format("@rate_limit(%d/%ds)", meta.rate_limit.max or 60, meta.rate_limit.decay or 60)
+    out[#out + 1] = string.format("@rate_limit(%d, %d)", meta.rate_limit.max or 60, meta.rate_limit.decay or 60)
   end
   for _, perm in ipairs(meta.permissions or {}) do
     out[#out + 1] = "@permission('" .. perm.key .. "')"
   end
   for _, mw in ipairs(meta.middlewares or {}) do
-    out[#out + 1] = "@middleware(" .. tostring(mw) .. ")"
+    out[#out + 1] = "@middleware('" .. tostring(mw) .. "')"
   end
   if meta.service then
     out[#out + 1] = "@service('" .. meta.service .. "')"
@@ -41,7 +41,7 @@ end
 -- A page's guards, with the middlewares its layouts bring
 function M.describe_page(route)
   local out = {}
-  for _, name in ipairs(route.layout_middlewares or {}) do out[#out + 1] = "@middleware(" .. name .. ") on the layout" end
+  for _, name in ipairs(route.layout_middlewares or {}) do out[#out + 1] = "@middleware('" .. name .. "') on the layout" end
   for _, text in ipairs(M.describe(route.meta)) do out[#out + 1] = text end
   return out
 end

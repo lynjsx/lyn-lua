@@ -1,0 +1,132 @@
+@{warning}
+@{guard}function list_@{plural}(search, sort_by, sort_dir, page, per_page)
+  local sortable = { @{sortable} }
+  local column = table_contains(sortable, sort_by) and sort_by or "id"
+  local query = db("@{table}"):select(@{selected})
+  local needle = trim(tostring(search or ""))
+  if needle ~= "" then
+    query = query:where(function(q)
+      for _, name in ipairs({ @{searched} }) do
+        q = q:or_where(name, "like", "%" .. needle .. "%")
+      end
+      return q
+    end)
+  end
+  return query:order_by(column, sort_dir == "asc" and "asc" or "desc"):paginate(per_page or @{per_page}, page or 1)
+end
+
+@{guard}-- @rate_limit(60, 60)
+function save_@{singular}(input)
+  input = type(input) == "table" and input or {}
+  local clean = validate(input, {
+@{rules}
+  })
+@{converted}
+  local id = tonumber(input.id)
+  if id then
+    db("@{table}"):where("id", id):update(clean)
+  else
+    id = db("@{table}"):insert_get_id(clean)
+  end
+  return db("@{table}"):select(@{selected}):find(id)
+end
+
+@{guard}-- @rate_limit(30, 60)
+function delete_@{singular}(id)
+  return db("@{table}"):where("id", tonumber(id)):delete() > 0
+end
+
+@{guard}function @{component}()
+  Page.title("@{Plural}")
+  local columns = {
+@{columns}
+  }
+  local first = list_@{plural}("", "id", "desc", 1, @{per_page})
+  local items = state(first.items)
+  local total = state(first.total)
+  local page = state(first.page)
+  local lastPage = state(first.lastPage)
+  local search = state("")
+  local sortBy = state("id")
+  local sortDir = state("desc")
+  local showForm = state(false)
+  local editing = state(0)
+  local draft = state({})
+  local problem = state("")
+@{virtual_state}
+  local function reload(wanted)
+    local res = list_@{plural}(search, sortBy, sortDir, wanted, @{per_page})
+    items = res.items
+    total = res.total
+    page = res.page
+    lastPage = res.lastPage
+  end
+  local function sortOn(key)
+    sortDir = (sortBy == key and sortDir == "asc") and "desc" or "asc"
+    sortBy = key
+    reload(1)
+  end
+  local function edit(row)
+    editing = row.id or 0
+    draft = row
+    problem = ""
+    showForm = true
+  end
+  local function put(key, value)
+    draft = table_merge(draft, { [key] = value })
+  end
+  local function save()
+    local input = draft
+    if editing ~= 0 then input = table_merge(draft, { id = editing }) end
+    local ok, err = pcall(save_@{singular}, input)
+    if not ok then
+      problem = err.message
+      return
+    end
+    showForm = false
+    problem = ""
+    reload(page)
+  end
+  local function remove(id)
+    delete_@{singular}(id)
+    reload(page)
+  end
+
+  return (
+    <main style="max-width:1040px;margin:32px auto;padding:0 16px;font:14px/1.5 ui-sans-serif,system-ui,sans-serif">
+      <section style="border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;background:#fff;color:#0f172a">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:14px 16px;border-bottom:1px solid #e2e8f0;background:#f8fafc">
+          <h1 style="margin:0;font-size:18px">@{Plural}</h1>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <input type="search" value={search} placeholder="Search @{Plural}..." onInput={function(e) search = e.target.value reload(1) end} style="padding:6px 10px;border:1px solid #cbd5e1;border-radius:6px;font:13px inherit;min-width:200px" />
+            <button type="button" onClick={function() edit({}) end} style="padding:7px 13px;border:none;border-radius:6px;background:#10b981;color:#fff;font-weight:600;cursor:pointer">+ New @{Singular}</button>
+          </div>
+        </div>
+
+        {showForm and (
+          <div style="padding:14px 16px;border-bottom:1px solid #e2e8f0;background:#f0fdf4">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+              <strong>{editing ~= 0 and ("Edit @{Singular} #" .. editing) or "New @{Singular}"}</strong>
+              <button type="button" onClick={function() showForm = false end} style="background:none;border:none;cursor:pointer;color:#64748b">✕</button>
+            </div>
+            {problem ~= "" and <p style="color:#dc2626;margin:0 0 8px;font-size:13px">{problem}</p> or ""}
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin-bottom:12px">
+              {table_map(columns, function(c)
+                return <label key={c.key} style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:#334155">
+                  <span>{c.label}</span>
+                  <input value={tostring(draft[c.key] == nil and "" or draft[c.key])} placeholder={c.hint} onInput={function(e) put(c.key, e.target.value) end} style="padding:6px 8px;border:1px solid #cbd5e1;border-radius:6px;font:13px inherit;background:#fff" />
+                </label>
+              end)}
+            </div>
+            <div style="display:flex;gap:8px">
+              <button type="button" onClick={function() save() end} style="padding:7px 14px;border:none;border-radius:6px;background:#10b981;color:#fff;font-weight:600;cursor:pointer">Save</button>
+              <button type="button" onClick={function() showForm = false end} style="padding:7px 12px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;cursor:pointer">Cancel</button>
+            </div>
+          </div>
+        ) or ""}
+
+@{body}
+      </section>
+    </main>
+  )
+end

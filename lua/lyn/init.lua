@@ -101,7 +101,7 @@ function M.reset_all()
   for _, m in ipairs(mods) do
     if type(m.reset) == "function" then m.reset() end
   end
-  local optional = { "lyn.admin.admin", "lyn.runtime.browser_functions", "lyn.runtime.component_context" }
+  local optional = { "lyn.config.project_config", "lyn.admin.admin", "lyn.runtime.browser_functions", "lyn.runtime.component_context" }
   for _, name in ipairs(optional) do
     local m = package.loaded[name]
     if type(m) == "table" and type(m.reset) == "function" then pcall(m.reset) end

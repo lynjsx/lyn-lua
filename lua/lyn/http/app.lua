@@ -122,7 +122,7 @@ function M:hot(public_dir)
   self:studio()
   if not self._admin then
     self._admin = AdminPanel.new(self.project, {
-      allow_loopback_dev = true,
+      allow_loopback_dev = not AdminPanel.has_env_credentials(),
       rpc_path = self.rpc_path,
       studio_url = function() return self._studio and "/_lyn/studio" or nil end,
     })
@@ -155,7 +155,7 @@ function M:admin(opts)
     refuse_in_production("Unguarded Lyn Admin (app:admin() without guard, ability, authenticate, or LYN_ADMIN_PASSWORD)")
   end
   self._admin = AdminPanel.new(self.project, {
-    title = opts.title or "Lyn Admin",
+    title = opts.title,
     guard = opts.guard,
     ability = opts.ability,
     authenticate = opts.authenticate,

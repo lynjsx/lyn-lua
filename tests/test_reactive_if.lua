@@ -11,7 +11,7 @@ local AppTester = require("lyn.testing.app_tester")
 local BrowserSession = require("lyn.testing.browser_session")
 
 local FILES = {
-  ["lyn.json"] = [[{ "name": "reactive-if", "sourceDir": "ui", "publicDir": "public", "cacheDir": ".lyn-cache" }]],
+  ["lyn.json"] = [[{ "name": "reactive-if", "sources": ["ui"], "public": "public", "cache": ".lyn-cache" }]],
   ["ui/components/Parts.lynl"] = [[
 function Shell(title, children)
   return <section class="shell"><h2>{title}</h2>{children}</section>

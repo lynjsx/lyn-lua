@@ -138,21 +138,18 @@ function M:load_env()
   return self._env_path
 end
 
+-- The app's own modules: require("app.models.post"), or require("models.post") for one in app/
+function M:add_module_paths()
+  for _, p in ipairs({ self.base_path .. "/?.lua", self.base_path .. "/?/init.lua", self.base_path .. "/app/?.lua" }) do
+    if not package.path:find(p, 1, true) then package.path = p .. ";" .. package.path end
+  end
+end
+
 function M:boot()
   if self._booted then return end
   self:load_env()
   self._booted = true
-  -- Ensure project root and app/ are on package.path for what the bootstrap requires
-  local add_paths = {
-    self.base_path .. "/?.lua",
-    self.base_path .. "/?/init.lua",
-    self.base_path .. "/app/?.lua",
-  }
-  for _, p in ipairs(add_paths) do
-    if not package.path:find(p, 1, true) then
-      package.path = p .. ";" .. package.path
-    end
-  end
+  self:add_module_paths()
   if self.bootstrap_file and fs.is_file(self.bootstrap_file) then
     local chunk, err = loadfile(self.bootstrap_file, "t")
     if not chunk then error("Bootstrap syntax error (" .. self.bootstrap_file .. "): " .. tostring(err)) end
@@ -192,15 +189,21 @@ function M:discover_files()
   return found
 end
 
-function M:compile_file(abs_path, global_fns, global_comps)
+-- names: { functions, components } of the whole app, name -> fqn
+local function compile_with(self, abs_path, src, names)
+  return FileCompiler.compile(src, {
+    path = self:display(abs_path),
+    module_prefix = self:module_prefix_for(abs_path),
+    resolve_server_fn = function(name) return names.functions[name] end,
+    resolve_component = function(name) return names.components[name] end,
+  })
+end
+
+function M:compile_file(abs_path, names)
+  names = names or { functions = {}, components = {} }
   local src = assert(fs.read_file(abs_path), "Cannot read " .. abs_path)
   local prefix = self:module_prefix_for(abs_path)
-  local compiled = FileCompiler.compile(src, {
-    path = self:display(abs_path),
-    module_prefix = prefix,
-    resolve_server_fn = function(name) return global_fns and global_fns[name] or nil end,
-    resolve_component = function(name) return global_comps and global_comps[name] or nil end,
-  })
+  local compiled = compile_with(self, abs_path, src, names)
   -- Write compiled Lua file into .lyn-cache/compiled/
   local compiled_dir = fs.join(self.cache_dir, "compiled")
   fs.mkdir_p(compiled_dir)
@@ -212,6 +215,65 @@ function M:compile_file(abs_path, global_fns, global_comps)
   compiled.abs_path = abs_path
   self._compiled_to_src[out_path] = abs_path
   return compiled
+end
+
+-- Compiles `source` as the file `abs_path` of this project would be, without writing anything: it may use the app's
+-- other components and functions. Raises a CompileError when it doesn't compile here, or has a name another file has.
+-- Call refresh() first.
+function M:compile_source(abs_path, source)
+  local names, where = { functions = {}, components = {} }, {}
+  local own = self:display(abs_path)
+  for _, c in pairs(self._compiled) do
+    if c.path ~= own then
+      for _, f in ipairs(c.functions) do names.functions[f.name], where[f.name] = f.fqn, c.path end
+      for _, f in ipairs(c.components) do names.components[f.name], where[f.name] = f.fqn, c.path end
+    end
+  end
+  for _, fqn in ipairs(self._wrappers or {}) do where[fqn:match("[^%.]+$")] = nil end -- (found by file, not by name)
+  local compiled = compile_with(self, abs_path, source, names)
+  for _, list in ipairs({ compiled.components, compiled.functions }) do
+    for _, f in ipairs(list) do
+      if where[f.name] then
+        error(CompileError.new("This app already has a " .. (f.name:find("^%u") and "component" or "function")
+          .. " called " .. f.name .. ", in " .. where[f.name] .. ": names are shared by the whole app", own, f.line or 1, 1), 0)
+      end
+    end
+  end
+  return compiled
+end
+
+-- Adds a source file to the project, or replaces one with opts.overwrite. A file the app can't be built with (see
+-- compile_source; or a page at a URL that is taken) isn't kept. Never writes through a symbolic link: that would change
+-- a file somewhere else. opts.what is what messages call it.
+function M:add_file(path, source, opts)
+  opts = opts or {}
+  local what = opts.what or "File"
+  self:refresh()
+  if fs.is_symlink(path) then error(path .. " is a symbolic link; not writing through it", 0) end
+  local before = fs.is_file(path) and fs.read_file(path) or nil
+  if before and not opts.overwrite then
+    error(what .. " already exists: " .. path .. " (pass --force to overwrite)", 0)
+  end
+  self:compile_source(path, source)
+  local known = {}
+  for _, p in ipairs(self._problems) do known[tostring(p)] = true end
+
+  if not fs.mkdir_p(fs.dirname(path)) then error("Cannot create " .. fs.dirname(path), 0) end
+  local ok
+  if before then ok = fs.write_atomic(path, source) else ok = fs.write_new_file(path, source) end
+  if not ok then
+    -- (of two at the same time, one creates it)
+    if not before and fs.lstat(path) then error(what .. " already exists: " .. path .. " (pass --force to overwrite)", 0) end
+    error("Cannot write " .. path, 0)
+  end
+  self:refresh()
+  for _, p in ipairs(self._problems) do
+    if not known[tostring(p)] then
+      if before then fs.write_atomic(path, before) else fs.remove(path) end
+      self:refresh()
+      error("The " .. what:lower():match("%a+$") .. " would not work here, so it was not kept: " .. tostring(p), 0)
+    end
+  end
 end
 
 -- Convert page file relative path under pages_dir to URL path (e.g. Products/Show.lynl -> /products/show/{param})
@@ -547,14 +609,14 @@ function M:refresh(force)
     return self._recompiled
   end
 
+  self:add_module_paths() -- (`check` and `build` compile without running the bootstrap)
   local t0 = fs.hrtime_ms()
   local files = self:discover_files()
   self._files = files
   self._recompiled = {}
 
   -- Pre-scan file declarations so cross-file server functions and components resolve cleanly
-  local global_fns = {}
-  local global_comps = {}
+  local names = { functions = {}, components = {} }
   local need_compile = {}
 
   -- What each file declares, kept while its mtime and size stay the same (DC-23: reading and hashing every file on
@@ -581,9 +643,9 @@ function M:refresh(force)
     for _, fn_name in ipairs(scan.decls) do
       local fqn = scan.prefix .. "." .. fn_name
       if fn_name:sub(1, 1):match("[A-Z]") then
-        global_comps[fn_name] = fqn
+        names.components[fn_name] = fqn
       else
-        global_fns[fn_name] = fqn
+        names.functions[fn_name] = fqn
       end
     end
     if force or self._mtimes[abs] ~= scan.sig or not self._compiled[abs] then
@@ -617,7 +679,7 @@ function M:refresh(force)
 
   for _, abs in ipairs(files) do
     if need_compile[abs] then
-      local ok, res = pcall(self.compile_file, self, abs, global_fns, global_comps)
+      local ok, res = pcall(self.compile_file, self, abs, names)
       if ok then
         self._compiled[abs] = res
         self._mtimes[abs] = need_compile[abs]

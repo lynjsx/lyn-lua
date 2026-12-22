@@ -9,6 +9,8 @@ return {
   "test_storage_mail_queue_schedule_live_mesh",
   "test_studio_admin_hmr_dev",
   "test_studio_graph",
+  "test_studio_contract",
+  "test_studio_remote",
   "test_uikit_lsp_cli_testing",
   "test_lsp_host_checks",
   "test_demo_apps",

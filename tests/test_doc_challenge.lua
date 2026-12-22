@@ -16,7 +16,7 @@ local CompileError = require("lyn.compiler.compile_error")
 local Validator = require("lyn.validation.validator")
 
 local FILES = {
-  ["lyn.json"] = [[{ "name": "doc-challenge", "sourceDir": "ui", "publicDir": "public", "cacheDir": ".lyn-cache", "navigation": "spa" }]],
+  ["lyn.json"] = [[{ "name": "doc-challenge", "sources": ["ui"], "public": "public", "cache": ".lyn-cache", "navigation": "spa" }]],
   ["public/ok.txt"] = "ok\n",
   ["ui/api/ep.lynl"] = [[
 -- @route('POST', '/api/echo')

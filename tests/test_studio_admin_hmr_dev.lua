@@ -78,9 +78,9 @@ T.test("Studio all 28 API endpoints, DNS rebinding guard, CSRF guard, SQL read-o
   -- DB browser, SQL runner read-only guard & write mode, migrations
   t:get("/_lyn/studio/api/db/tables", SH):assert_ok():assert_json({ connected = true })
   t:get("/_lyn/studio/api/db/rows?table=users", SH):assert_ok()
-  t:post("/_lyn/studio/api/db/query", { sql = "SELECT COUNT(*) AS c FROM users" }, SH):assert_ok():assert_json({ ok = true })
+  t:post("/_lyn/studio/api/db/query", { sql = "SELECT COUNT(*) AS c FROM users" }, SH):assert_ok():assert_json({ type = "select", count = 1 })
   t:post("/_lyn/studio/api/db/query", { sql = "DELETE FROM users" }, SH):assert_status(403)
-  t:post("/_lyn/studio/api/db/query", { sql = "UPDATE users SET role='lead'", allowWrite = true }, SH):assert_ok():assert_json({ ok = true })
+  t:post("/_lyn/studio/api/db/query", { sql = "UPDATE users SET role='lead'", allowWrite = true }, SH):assert_ok():assert_json({ type = "statement", affected = 1 })
   t:get("/_lyn/studio/api/migrations", SH):assert_ok()
   t:post("/_lyn/studio/api/migrations/run", {}, SH):assert_ok()
   t:post("/_lyn/studio/api/migrations/rollback", {}, SH):assert_ok()
@@ -88,7 +88,7 @@ T.test("Studio all 28 API endpoints, DNS rebinding guard, CSRF guard, SQL read-o
 
   -- Queue endpoints
   t:get("/_lyn/studio/api/queue", SH):assert_ok()
-  t:post("/_lyn/studio/api/queue/work", {}, SH):assert_ok():assert_json({ ok = true, processed = 1 })
+  t:post("/_lyn/studio/api/queue/work", "{}", SH):assert_ok():assert_json({ ok = true, processed = 1 })
   t:post("/_lyn/studio/api/queue/retry", { all = true }, SH):assert_ok()
   t:post("/_lyn/studio/api/queue/forget", { all = true }, SH):assert_ok()
 
@@ -101,16 +101,20 @@ T.test("Studio all 28 API endpoints, DNS rebinding guard, CSRF guard, SQL read-o
   t:get("/_lyn/studio/api/ui/catalog", SH):assert_ok()
   t:post("/_lyn/studio/api/ui/add", { name = "Pagination", force = true }, SH):assert_ok():assert_json({ ok = true })
   t:post("/_lyn/studio/api/ui/crud", { model = "Widget", fields = "title:string,price:float", force = true }, SH):assert_ok():assert_json({ ok = true })
-  local exp = t:post("/_lyn/studio/api/ui/export", { file = "ui/components/Pagination.lynl", name = "MyPager" }, SH):assert_ok():json()
+  local exp = t:post("/_lyn/studio/api/ui/export", { file = "ui/components/Pagination.lynl", version = "9.0.0" }, SH):assert_ok():json()
   T.ok(exp.ok and exp.bundle.schema == "lyn-ui/v1")
-  t:post("/_lyn/studio/api/ui/install", { bundle = exp.bundle, force = true }, SH):assert_ok():assert_json({ ok = true })
+  t:post("/_lyn/studio/api/ui/install", { bundle = json.encode(exp.bundle), force = true }, SH):assert_ok():assert_json({ ok = true })
 
   RemoteRegistry.clear_cache()
   RemoteRegistry.use_fetcher(function(url)
+    if url:find("/commits/", 1, true) then return { status = 200, body = json.encode({ sha = ("a1"):rep(20) }) } end
     if url:find("registry.json", 1, true) then
-      return { status = 200, body = json.encode({ commit = "abc123", components = { { name = "Badge", version = "1.0.0", category = "Display", tags = { "ui" }, file = "components/Badge.lynl", demo = "components/Demo.lynl" } } }) }
+      return { status = 200, body = json.encode({ components = { { name = "Badge", version = "1.0.0", category = "Display", tags = { "ui" }, file = "components/Badge.lynl", demo = "components/Demo.lynl" } } }) }
     end
-    return { status = 200, body = "function Badge() return <span>ok</span> end" }
+    if url:find("Demo.lynl", 1, true) then
+      return { status = 200, body = "function Demo()\n  return <p><Badge /></p>\nend\n" }
+    end
+    return { status = 200, body = "function Badge()\n  return <span>ok</span>\nend\n" }
   end)
   t:get("/_lyn/studio/api/ui/remote?repo=org/repo&branch=main", SH):assert_ok()
   t:get("/_lyn/studio/api/ui/remote/preview?repo=org/repo&branch=main&file=components/Badge.lynl", SH):assert_ok()
@@ -199,6 +203,7 @@ T.test("Profiler secret redaction, ErrorPage rendering, and HMR fingerprinting c
   T.contains(ep.body, "boom at line 1")
 
   -- HMR fingerprinting detects code & CSS changes
+  dir = fs.join(dir, "app") -- (a new app wants an empty folder)
   Scaffold.scaffold_app(dir, { preset = "default" })
   local proj = Lyn.Project.from_config(fs.join(dir, "lyn.json"))
   local hmr = Hmr.new(proj, proj:public_path())

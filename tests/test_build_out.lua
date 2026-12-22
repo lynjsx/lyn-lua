@@ -15,7 +15,7 @@ end
 local function app(extra)
   local dir = fs.realpath(fs.mkdtemp("lyn-build"))
   local files = {
-    ["lyn.json"] = '{ "bootstrap": "bootstrap.lua", "cacheDir": ".lyn/cache" }',
+    ["lyn.json"] = '{ "bootstrap": "bootstrap.lua", "cache": ".lyn/cache" }',
     ["bootstrap.lua"] = 'return function(project)\n  Db.connect("sqlite:" .. project.root .. "/storage/app.sqlite")\nend\n',
     ["database/migrations/001_notes.lua"] = 'local Schema = require("lyn.db.schema")\nreturn { up = function() Schema.create("notes", function(t) t:id() end) end }\n',
     ["ui/pages/index.lynl"] = 'function HomePage()\n  return (<b>{db("notes"):count()} notes, {require("app.words").hello}</b>)\nend\n',
@@ -80,7 +80,7 @@ T.test("the build runs somewhere else, in production", function()
   T.eq(ChildProcess.run({ "mv", dir .. "/dist", home .. "/site" }).code, 0)
   fs.rm_rf(dir)
   local site = home .. "/site"
-  local function run(cmd) return ChildProcess.run({ "env", "LUAJIT=" .. LUAJIT, "sh", "-c", "cd / && " .. cmd }, { timeout = 30 }) end
+  local function run(cmd) return ChildProcess.run({ "env", "-u", "APP_KEY", "LUAJIT=" .. LUAJIT, "sh", "-c", "cd / && " .. cmd }, { timeout = 30 }) end
   local res = run(site .. "/start --port=0")
   T.ok(res.code ~= 0, "no APP_KEY")
   T.contains(res.output, "APP_KEY")

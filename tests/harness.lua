@@ -52,6 +52,36 @@ function M.eq(actual, expected, msg)
   end
 end
 
+-- Any value as text with its keys in order, for the messages of `same`
+local function show(v, depth)
+  if type(v) == "string" then return string.format("%q", v) end
+  if type(v) ~= "table" or depth > 6 then return tostring(v) end
+  local parts, keys = {}, {}
+  for k in pairs(v) do keys[#keys + 1] = k end
+  table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+  for _, k in ipairs(keys) do
+    parts[#parts + 1] = (type(k) == "number" and "" or tostring(k) .. " = ") .. show(v[k], depth + 1)
+  end
+  return next(v) == nil and tostring(v):find("null", 1, true) and "null" or "{ " .. table.concat(parts, ", ") .. " }"
+end
+
+local function same(a, b)
+  if a == b then return true end
+  if type(a) ~= "table" or type(b) ~= "table" then return false end
+  local null = require("lyn.util.json").null
+  if a == null or b == null then return false end
+  for k, v in pairs(a) do if not same(v, b[k]) then return false end end
+  for k in pairs(b) do if a[k] == nil then return false end end
+  return true
+end
+
+-- Equal in everything they hold, tables too (json null is only equal to itself)
+function M.same(actual, expected, msg)
+  if not same(actual, expected) then
+    error((msg and (msg .. ": ") or "") .. "expected " .. show(expected, 0) .. ", got " .. show(actual, 0), 2)
+  end
+end
+
 function M.contains(haystack, needle, msg)
   if not tostring(haystack or ""):find(tostring(needle), 1, true) then
     error((msg and (msg .. ": ") or "") .. "expected '" .. tostring(haystack):sub(1, 160) .. "' to contain '" .. tostring(needle) .. "'", 2)

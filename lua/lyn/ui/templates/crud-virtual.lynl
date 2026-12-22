@@ -1,0 +1,26 @@
+        <div style="display:flex;padding:8px 14px;border-bottom:1px solid #e2e8f0;background:#f8fafc;font-weight:600;color:#475569;font-size:13px">
+          <div onClick={function() sortOn("id") end} style="width:64px;cursor:pointer">ID</div>
+          {table_map(columns, function(c)
+            return <div key={c.key} onClick={function() sortOn(c.key) end} style="flex:1;cursor:pointer">{c.label}</div>
+          end)}
+          <div style="width:130px;text-align:right">Actions</div>
+        </div>
+        <div onScroll={function(e) top = math.floor(e.target.scrollTop / 42) end} style="height:420px;overflow-y:auto;position:relative">
+          <div style={"height:" .. (#items * 42) .. "px;position:relative"}>
+            <div style={"transform:translateY(" .. (math.max(0, top - 5) * 42) .. "px)"}>
+              {table_map(table_slice(items, math.max(0, top - 5) + 1, math.max(0, top - 5) + 22), function(row)
+                return <div key={row.id} style="height:42px;display:flex;align-items:center;padding:0 14px;border-bottom:1px solid #f1f5f9;font-size:13px">
+                  <div style="width:64px;color:#64748b">#{row.id}</div>
+                  {table_map(columns, function(c)
+                    return <div key={c.key} style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{tostring(row[c.key] == nil and "" or row[c.key])}</div>
+                  end)}
+                  <div style="width:130px;text-align:right">
+                    <button type="button" onClick={function() edit(row) end} style="padding:4px 8px;border:1px solid #cbd5e1;border-radius:5px;background:#fff;cursor:pointer;margin-right:4px">Edit</button>
+                    <button type="button" onClick={function() remove(row.id) end} style="padding:4px 8px;border:1px solid #fecdd3;border-radius:5px;background:#fff1f2;color:#be123c;cursor:pointer">Delete</button>
+                  </div>
+                </div>
+              end)}
+            </div>
+          </div>
+        </div>
+        <div style="padding:10px 16px;border-top:1px solid #e2e8f0;background:#f8fafc;font-size:13px;color:#64748b">{#items} of {total}</div>
