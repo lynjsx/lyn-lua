@@ -83,14 +83,18 @@ function M:migrate()
     if not ran[name] then
       local full = fs.join(self.directory, name)
       local up_fn = load_migration(full)
-      Db.transaction(function()
+      local done_here = Db.transaction(function()
+        -- The transaction holds the database's write lock: another process that ran the same migration in the
+        -- meantime has written it down by now
+        if Db.table(M.TABLE, self.conn_name):where("migration", name):exists() then return false end
         up_fn(self.conn_name)
         Db.table(M.TABLE, self.conn_name):insert({
           migration = name,
           batch = batch,
         })
+        return true
       end, { connection = self.conn_name })
-      applied[#applied + 1] = name
+      if done_here then applied[#applied + 1] = name end
     end
   end
   return applied
@@ -110,14 +114,15 @@ function M:rollback(steps)
       local full = fs.join(self.directory, r.migration)
       if fs.is_file(full) then
         local _, down_fn = load_migration(full)
-        Db.transaction(function()
+        local done_here = Db.transaction(function()
+          if Db.table(M.TABLE, self.conn_name):where("id", r.id):delete() == 0 then return false end
           if type(down_fn) == "function" then down_fn(self.conn_name) end
-          Db.table(M.TABLE, self.conn_name):where("id", r.id):delete()
+          return true
         end, { connection = self.conn_name })
-      else
-        Db.table(M.TABLE, self.conn_name):where("id", r.id):delete()
+        if done_here then rolled_back[#rolled_back + 1] = r.migration end
+      elseif Db.table(M.TABLE, self.conn_name):where("id", r.id):delete() > 0 then
+        rolled_back[#rolled_back + 1] = r.migration
       end
-      rolled_back[#rolled_back + 1] = r.migration
     end
   end
   return rolled_back

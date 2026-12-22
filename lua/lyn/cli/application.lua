@@ -120,7 +120,7 @@ function M:_serve_split(project, app, host, port, flags)
   local Split = require("lyn.service.split")
   local DevServer = require("lyn.http.dev_server")
   project:refresh()
-  local luajit = arg and arg[-1] or "luajit"
+  local luajit = require("lyn.util.process").luajit()
   local framework = framework_dir()
   self.out("Lyn Lua services:")
   local split = Split.new({

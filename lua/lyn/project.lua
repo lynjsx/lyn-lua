@@ -90,9 +90,7 @@ function M:build()
   local t0 = fs.hrtime_ms()
   self:refresh()
   local dur = math.floor((fs.hrtime_ms() - t0) * 100) / 100
-  local count = #self._files
-  self.last_compile_info = { compiledFiles = count, durationMs = dur, time = os.date("%H:%M:%S") }
-  return { compiled_files = count, duration_ms = dur, problems = self:all_problems() }
+  return { compiled_files = #self._files, duration_ms = dur, problems = self:all_problems() }
 end
 function M:recompiled() return self._recompiled end
 function M:problems() return self._problems end
@@ -549,6 +547,7 @@ function M:refresh(force)
     return self._recompiled
   end
 
+  local t0 = fs.hrtime_ms()
   local files = self:discover_files()
   self._files = files
   self._recompiled = {}
@@ -652,6 +651,15 @@ function M:refresh(force)
   self:check_unreachable_guards()
   self:check_duplicates()
   self._routes_built = true
+  if #self._recompiled > 0 or not self.last_compile_info then
+    self.last_compile_info = {
+      durationMs = math.floor((fs.hrtime_ms() - t0) * 100) / 100,
+      compiledFiles = #self._recompiled,
+      totalFiles = #files,
+      time = os.date("%H:%M:%S"),
+      timestamp = os.time(),
+    }
+  end
   return self._recompiled
 end
 
@@ -739,11 +747,14 @@ function M:server_functions()
     local c = self._compiled[abs]
     if c then
       for _, fqn in ipairs(c.server_functions) do
-        local info = all_fns[fqn] or { fqn = fqn, path = c.path, line = 0, params = {}, meta = {} }
+        local info = out[fqn] or all_fns[fqn] or { fqn = fqn, path = c.path, line = 0, params = {}, meta = {} }
+        info.callers = info.callers or {}
+        for _, caller in ipairs(c.callers[fqn] or {}) do info.callers[#info.callers + 1] = caller end
         out[fqn] = info
       end
     end
   end
+  for _, info in pairs(out) do table.sort(info.callers) end
   return out
 end
 

@@ -20,6 +20,7 @@ local FAILED_JOB_COLUMNS = {
   { "unique_key", "TEXT" },
   { "priority", "INTEGER NOT NULL DEFAULT 0" },
   { "max_attempts", "INTEGER NOT NULL DEFAULT 3" },
+  { "error_type", "TEXT" },
 }
 
 function M.ensure_tables(connection)
@@ -58,7 +59,8 @@ function M.ensure_tables(connection)
       owner_id TEXT,
       unique_key TEXT,
       priority INTEGER NOT NULL DEFAULT 0,
-      max_attempts INTEGER NOT NULL DEFAULT 3
+      max_attempts INTEGER NOT NULL DEFAULT 3,
+      error_type TEXT
     )]],
     [[CREATE TABLE IF NOT EXISTS _lyn_job_progress (
       job_id INTEGER PRIMARY KEY,
@@ -181,6 +183,13 @@ local function public_error(err)
   return tostring(err)
 end
 
+-- What kind of error a job failed with, for the list of failed jobs
+local function error_type(err)
+  if require("lyn.validation.validation_error").is_validation_error(err) then return "ValidationError" end
+  if require("lyn.runtime.rpc_error").is_error(err) then return "RpcError" end
+  return "error"
+end
+
 -- Ends a job for good: removes it (only while this worker's reservation, identified by `attempts`, still holds),
 -- frees its unique key, and records the outcome. Returns false when another worker has taken the job over.
 local function finish(job, conn, record)
@@ -202,9 +211,9 @@ local function fail_job(job, conn, err)
     local owner = Db.select_one("SELECT owner_id FROM _lyn_job_progress WHERE job_id = ?", { job.id }, conn)
     Db.execute(
       [[INSERT INTO _lyn_failed_jobs (queue, name, payload, error, attempts, failed_at, owner_id, unique_key, priority,
-          max_attempts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)]],
+          max_attempts, error_type) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)]],
       { job.queue, job.name, job.payload, tostring(err), job.attempts, now, owner and owner.owner_id or json.null,
-        job.unique_key or json.null, tonumber(job.priority) or 0, tonumber(job.max_attempts) or 3 },
+        job.unique_key or json.null, tonumber(job.priority) or 0, tonumber(job.max_attempts) or 3, error_type(err) },
       conn
     )
     Db.execute(
@@ -382,6 +391,23 @@ function M.work(opts)
   return processed
 end
 
+-- Works on every queue that has jobs waiting, up to max_jobs in all
+function M.work_all(opts)
+  opts = opts or {}
+  local conn = opts.connection or "default"
+  local left, processed = tonumber(opts.max_jobs) or 100, {}
+  M.ensure_tables(conn)
+  local waiting = Db.select("SELECT DISTINCT queue FROM _lyn_jobs WHERE available_at <= ? ORDER BY queue", { os.time() }, conn)
+  for _, row in ipairs(waiting) do
+    if left <= 0 then break end
+    for _, res in ipairs(M.work({ queue = row.queue, max_jobs = left, lease = opts.lease, connection = conn })) do
+      processed[#processed + 1] = res
+      left = left - 1
+    end
+  end
+  return processed
+end
+
 function M.stats(connection)
   connection = connection or "default"
   if not (Db.has(connection) and M.ensure_tables(connection)) then
@@ -439,8 +465,8 @@ function M.retry_all(connection)
   local rows = M.failed(1000, connection)
   local count = 0
   for _, r in ipairs(rows) do
-    M.retry(r.id, connection)
-    count = count + 1
+    -- (nil when someone else retried or removed it in the meantime)
+    if M.retry(r.id, connection) then count = count + 1 end
   end
   return count
 end

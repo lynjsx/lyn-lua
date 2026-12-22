@@ -18,6 +18,7 @@ local config = {
   connection = "default",
   login_redirect = "/login",
   loader = nil,
+  accounts_resolver = nil, -- function(limit) -> the accounts Studio can switch to (default: the users table)
   token_secret = nil,
   revocations = nil,
   pbkdf2_iterations = nil, -- Auth.configure's value, else LYN_PBKDF2_ITERATIONS (read at each hash), else the default
@@ -68,6 +69,7 @@ function M.configure(opts)
   if opts.connection then config.connection = opts.connection end
   if opts.login_redirect then config.login_redirect = opts.login_redirect end
   if opts.loader ~= nil then config.loader = opts.loader end
+  if opts.accounts_resolver ~= nil then config.accounts_resolver = opts.accounts_resolver end
   if opts.token_secret ~= nil then config.token_secret = opts.token_secret end
   if opts.revocations ~= nil then config.revocations = opts.revocations end
   if opts.pbkdf2_iterations then
@@ -429,18 +431,60 @@ function M.impersonator_id()
   return v
 end
 
-function M.impersonatable_accounts(limit)
+-- An account for the tools that list them: no secrets, and "id" also when the id column has another name
+local function account(row)
+  local out = M.public_row(row)
+  if out.id == nil then out.id = row[config.id_column] end
+  return out
+end
+
+local function has_users_table()
   local Db = require("lyn.db.db")
-  if not Db.has(config.connection) then return {} end
-  local ok, rows = pcall(function()
-    return Db.table(config.table, config.connection):limit(limit or 50):get()
-  end)
-  if not ok or type(rows) ~= "table" then return {} end
-  local safe = {}
-  for _, r in ipairs(rows) do
-    safe[#safe + 1] = M.public_row(r)
+  return Db.has(config.connection) and require("lyn.db.schema").has_table(config.table, config.connection)
+end
+
+-- The accounts Studio can switch to: those of accounts_resolver, or the first ones of the users table
+function M.impersonatable_accounts(limit)
+  limit = limit or 50
+  local rows = {}
+  if type(config.accounts_resolver) == "function" then
+    rows = config.accounts_resolver(limit) or {}
+  elseif has_users_table() then
+    rows = require("lyn.db.db").table(config.table, config.connection):order_by(config.id_column, "asc"):limit(limit):get()
   end
-  return safe
+  local out = {}
+  for _, row in ipairs(rows) do
+    if type(row) == "table" and #out < limit then out[#out + 1] = account(row) end
+  end
+  return out
+end
+
+local function id_text(id) return type(id) == "number" and json.encode_number(id) or tostring(id) end
+
+-- The account with this id or, without an id, this email address (no secrets in it); nil when there is none
+function M.find_account(id, email)
+  local own_table = type(config.accounts_resolver) ~= "function" and has_users_table()
+  if own_table then
+    local users = require("lyn.db.db").table(config.table, config.connection)
+    if id ~= nil then
+      local row = users:where(config.id_column, id):first()
+      -- (SQLite takes "1.0" for the id 1)
+      if row and id_text(row[config.id_column]) == id_text(id) then return account(row) end
+    else
+      for _, column in ipairs(require("lyn.db.schema").columns(config.table, config.connection)) do
+        if column.name == "email" then
+          local row = users:where("email", email):first()
+          if row then return account(row) end
+        end
+      end
+    end
+  end
+  for _, row in ipairs(M.impersonatable_accounts(own_table and 200 or math.huge)) do
+    if id ~= nil and id_text(row.id) == id_text(id) then return row end
+    if id == nil and type(row.email) == "string" and row.email:lower() == tostring(email):lower() then return row end
+  end
+  local row = id ~= nil and type(config.loader) == "function" and config.loader(id) or nil
+  return type(row) == "table" and account(row) or nil
 end
 
 function M.clear_cache()
@@ -461,6 +505,7 @@ function M.reset()
     connection = "default",
     login_redirect = "/login",
     loader = nil,
+    accounts_resolver = nil,
     token_secret = nil,
     revocations = nil,
     pbkdf2_iterations = nil,

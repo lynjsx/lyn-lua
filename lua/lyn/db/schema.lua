@@ -165,7 +165,7 @@ end
 
 function M.tables(conn_name)
   conn_name = conn_name or "default"
-  local rows = Db.select("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name ASC", nil, conn_name)
+  local rows = Db.select("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT GLOB 'sqlite_*' ORDER BY name ASC", nil, conn_name)
   local out = {}
   for i, r in ipairs(rows) do out[i] = r.name end
   return out

@@ -134,6 +134,7 @@ function M.compile(src, opts)
   local compiled_components = {}
   local compiled_functions = {}
   local server_functions = {}   -- fqn -> true
+  local callers = {}            -- fqn -> the components that call it
   local all_permissions = {}
   local all_routes = {}
   local all_services = {}
@@ -270,12 +271,18 @@ function M.compile(src, opts)
         all_permissions[#all_permissions + 1] = p
       end
 
+      local called = {}
       local compiled = Component.compile({
         fn = fn, jsx_nodes = jsx_nodes, src = src, path = path,
         resolve_server_fn = resolve_server_fn, resolve_component = resolve_component,
         known_component = known_component, is_stateful = is_stateful,
-        local_components = local_comp_ast, server_functions = server_functions,
+        local_components = local_comp_ast, server_functions = called,
       })
+      for fqn in pairs(called) do
+        server_functions[fqn] = true
+        callers[fqn] = callers[fqn] or {}
+        table.insert(callers[fqn], fn.fqn)
+      end
       -- (nil: the body isn't Lua. It goes into the compiled file as it is, and loading that names the error's line)
       for bi, l in ipairs(compiled and compiled.lines or {}) do out_lines[fn.start_line + bi] = l end
       local interactive = compiled ~= nil and compiled.interactive
@@ -451,6 +458,7 @@ function M.compile(src, opts)
     functions = compiled_functions,
     routes = all_routes,
     server_functions = srv_list,
+    callers = callers,
     permissions = all_permissions,
     services = all_services,
   }
