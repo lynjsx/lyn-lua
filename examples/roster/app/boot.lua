@@ -1,4 +1,4 @@
--- ShiftGrid Roster bootstrap: SQLite WAL, seed staff/shifts/requests, Queue jobs, Admin console.
+-- ShiftGrid Roster, run once when the app starts: SQLite WAL, seed staff/shifts/requests, Queue jobs, Admin console.
 local Db = require("lyn.db.db")
 local Migrator = require("lyn.db.migrator")
 local Queue = require("lyn.queue.queue")
@@ -8,12 +8,12 @@ local Admin = require("lyn.admin.admin")
 local fs = require("lyn.util.fs")
 
 return function(project)
-  Db.connect("sqlite:" .. fs.join(project.root, "data", "roster.sqlite"), { wal = true })
-  Migrator.migrate(fs.join(project.root, "database", "migrations"))
+  Db.connect("sqlite:" .. project.database_file, { wal = true })
+  Migrator.migrate(project.migrations_dir)
 
   Storage.configure({
     default = "local",
-    disks = { ["local"] = { root = fs.join(project.root, "data", "storage") } },
+    disks = { ["local"] = { root = fs.join(project.root, "storage") } },
   })
 
   if Db.table("staff"):count() == 0 then

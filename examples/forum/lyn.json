@@ -1,8 +1,12 @@
 {
-  "name": "lyn-forum",
-  "sourceDir": "ui",
-  "publicDir": "public",
-  "cacheDir": ".lyn-cache",
+  "name": "LynForum",
+  "sources": ["ui"],
+  "pages": "ui/pages",
+  "components": "ui/components",
+  "public": "public",
+  "cache": ".lyn-cache",
   "navigation": "spa",
-  "bootstrap": "bootstrap.lua"
+  "bootstrap": "app/boot.lua",
+  "database": "database/app.sqlite",
+  "port": 8080
 }

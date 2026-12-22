@@ -25,7 +25,7 @@ function M.examples_copy()
   local fs = require("lyn.util.fs")
   local dir = fs.mkdtemp("lyn-examples")
   local q = function(s) return "'" .. s:gsub("'", "'\\''") .. "'" end
-  local ok = os.execute("cp -R " .. q(M.root .. "/examples") .. "/. " .. q(dir) .. " && rm -rf " .. q(dir) .. "/*/data " .. q(dir) .. "/*/.lyn-cache " .. q(dir) .. "/.lyn-cache")
+  local ok = os.execute("cp -R " .. q(M.root .. "/examples") .. "/. " .. q(dir) .. " && rm -rf " .. q(dir) .. "/*/data " .. q(dir) .. "/*/storage " .. q(dir) .. "/*/database/*.sqlite* " .. q(dir) .. "/*/.lyn-cache " .. q(dir) .. "/.lyn-cache")
   assert(ok == 0 or ok == true, "could not copy examples/ to " .. dir)
   examples_copy = dir
   return dir

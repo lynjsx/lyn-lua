@@ -1,13 +1,12 @@
--- BayaniCoop Cooperative Portal bootstrap.
+-- BayaniCoop Cooperative Portal: runs once when the app starts.
 local Db = require("lyn.db.db")
 local Migrator = require("lyn.db.migrator")
 local Auth = require("lyn.auth.auth")
 local Admin = require("lyn.admin.admin")
-local fs = require("lyn.util.fs")
 
 return function(project)
-  Db.connect("sqlite:" .. fs.join(project.root, "data", "coop.sqlite"), { wal = true })
-  Migrator.migrate(fs.join(project.root, "database", "migrations"))
+  Db.connect("sqlite:" .. project.database_file, { wal = true })
+  Migrator.migrate(project.migrations_dir)
 
   Auth.configure({ table = "members", identity_column = "email", password_column = "password_hash", login_redirect = "/login" })
 
