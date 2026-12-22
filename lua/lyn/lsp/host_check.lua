@@ -137,6 +137,13 @@ function M.project_root(file)
   return nil
 end
 
+-- The globals the text of a project's file defines
+local function globals_of_text(abs, text)
+  if abs:sub(-5) == ".lynl" then return globals_of_lynl(text) end
+  -- A Lua file: what its bytecode sets, or (when it doesn't load) what its text looks like it defines
+  return globals_set_by(text, "=" .. abs) or globals_of_lynl(text)
+end
+
 -- What each file of a project defines, kept while its mtime and size stay the same
 local file_cache = {}
 local function file_globals(abs)
@@ -145,38 +152,46 @@ local function file_globals(abs)
   local sig = tostring(st.mtime) .. ":" .. tostring(st.size)
   local c = file_cache[abs]
   if c and c.sig == sig then return c.set end
-  local text = fs.read_file(abs) or ""
-  local set
-  if abs:sub(-5) == ".lynl" then
-    set = globals_of_lynl(text)
-  else
-    -- A Lua file: what its bytecode sets, or (when it doesn't load) what its text looks like it defines
-    set = globals_set_by(text, "=" .. abs) or globals_of_lynl(text)
-  end
+  local set = globals_of_text(abs, fs.read_file(abs) or "")
   file_cache[abs] = { sig = sig, set = set }
   return set
 end
 
 -- Every global the project's other files define (the .lynl pages and components, app/boot.lua and its Lua
--- modules): those are in _G when the page runs
-function M.project_globals(file)
+-- modules): those are in _G when the page runs. `open` (uri -> text, the files open in the editor) wins over the disk:
+-- a function just written in another tab counts before it is saved, as does a file not saved yet.
+function M.project_globals(file, open)
   local root = M.project_root(file)
   local set = {}
+  local edited = {}
+  for uri, text in pairs(open or {}) do
+    local path = M.uri_path(uri)
+    if path and path ~= file and type(text) == "string" then edited[path] = text end
+  end
+  local function add(abs)
+    if abs == file then return end
+    local text = edited[abs]
+    edited[abs] = nil
+    for k in pairs(text and globals_of_text(abs, text) or file_globals(abs)) do set[k] = true end
+  end
+  local in_project
   if not root then
     -- A file of its own: the other .lynl files next to it are the app
     root = file and fs.dirname(file) or nil
-    if not root or not fs.is_dir(root) then return set end
-    for _, name in ipairs(fs.list_dir(root)) do
-      if name:sub(-5) == ".lynl" then
-        local abs = fs.join(root, name)
-        if abs ~= file then for k in pairs(file_globals(abs)) do set[k] = true end end
-      end
+    if not root then return set end
+    for _, name in ipairs(fs.is_dir(root) and fs.list_dir(root) or {}) do
+      if name:sub(-5) == ".lynl" then add(fs.join(root, name)) end
     end
-    return set
+    in_project = function(path) return fs.dirname(path) == root and path:sub(-5) == ".lynl" end
+  else
+    for _, abs in ipairs(fs.walk(root, { extensions = { lynl = true, lua = true }, max_files = 3000 })) do add(abs) end
+    in_project = function(path)
+      return path:sub(1, #root + 1) == root .. "/" and (path:sub(-5) == ".lynl" or path:sub(-4) == ".lua")
+    end
   end
-  local files = fs.walk(root, { extensions = { lynl = true, lua = true }, max_files = 3000 })
-  for _, abs in ipairs(files) do
-    if abs ~= file then for k in pairs(file_globals(abs)) do set[k] = true end end
+  -- (open files that aren't on disk yet)
+  for path in pairs(edited) do
+    if in_project(path) then add(path) end
   end
   return set
 end
@@ -313,12 +328,34 @@ function M.shadow_lua(text, path)
   return shadow
 end
 
--- Diagnostics for a page that compiled: `lua_code` is the compiled Lua, `text` the page, `file` its path (or nil)
-function M.diagnostics(text, lua_code, file)
+-- The column of byte `col` (0-based) of `line` as LSP counts it: in UTF-16 units, so a 2- or 3-byte UTF-8 character
+-- is one and a 4-byte one (an emoji) two
+local function utf16(line, col)
+  local units = 0
+  for i = 1, math.min(col, #line) do
+    local b = line:byte(i)
+    if b < 0x80 or b >= 0xC0 then units = units + (b >= 0xF0 and 2 or 1) end
+  end
+  return units + math.max(0, col - #line)
+end
+M.utf16 = utf16
+
+local function in_utf16(diags, lines)
+  for _, d in ipairs(diags) do
+    local line = lines[d.range.start.line + 1] or ""
+    d.range.start.character = utf16(line, d.range.start.character)
+    d.range["end"].character = utf16(line, d.range["end"].character)
+  end
+  return diags
+end
+
+-- Diagnostics for a page that compiled: `lua_code` is the compiled Lua, `text` the page, `file` its path (or nil),
+-- `open` the files open in the editor (uri -> text)
+function M.diagnostics(text, lua_code, file, open)
   local lines = str.split(text or "", "\n")
   local nlines = math.max(1, #lines)
   local chunk, err = load(lua_code, "=" .. (file or "page.lynl"), "t")
-  if not chunk then return { syntax_diagnostic(err, nlines, lines) } end
+  if not chunk then return in_utf16({ syntax_diagnostic(err, nlines, lines) }, lines) end
 
   -- The scope check reads the page as Lua (handlers included), or the compiled Lua when that can't be had
   local shadow = M.shadow_lua(text, file)
@@ -335,7 +372,7 @@ function M.diagnostics(text, lua_code, file)
     if a.op == "GGET" and not defined[a.name] and not STANDARD[a.name] and not helpers[a.name] and not browser[a.name]
       and a.name:sub(1, 2) ~= "__"
       and a.line >= 1 and a.line <= #lines then
-      project = project or M.project_globals(file)
+      project = project or M.project_globals(file, open)
       if not project[a.name] then
         local col = column_of(lines[a.line], a.name)
         local key = a.line .. ":" .. a.name
@@ -356,7 +393,7 @@ function M.diagnostics(text, lua_code, file)
     if x.range.start.line ~= y.range.start.line then return x.range.start.line < y.range.start.line end
     return x.range.start.character < y.range.start.character
   end)
-  return out
+  return in_utf16(out, lines)
 end
 
 -- The path of a file:// URI (nil for other URIs)
