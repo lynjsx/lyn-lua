@@ -2,6 +2,7 @@
 local FileCompiler = require("lyn.compiler.file_compiler")
 local CompileError = require("lyn.compiler.compile_error")
 local BrowserFunctions = require("lyn.runtime.browser_functions")
+local HostCheck = require("lyn.lsp.host_check")
 local str = require("lyn.util.str")
 
 local M = {}
@@ -27,10 +28,14 @@ local BUILTIN_DOCS = {
 
 local HTML_TAGS = { "div", "span", "p", "h1", "h2", "h3", "section", "main", "header", "footer", "nav", "ul", "li", "a", "button", "input", "textarea", "select", "option", "form", "table", "thead", "tbody", "tr", "th", "td", "img", "label" }
 
+-- Lyn's compiler first; a page that compiles is then checked by Lua itself (HostCheck): its syntax, and reads of
+-- globals that nothing defines
 function M.diagnostics(text, uri)
-  local ok, res = pcall(FileCompiler.compile, text or "", uri or "untitled.lynl")
+  local file = HostCheck.uri_path(uri)
+  local ok, res = pcall(FileCompiler.compile, text or "", { path = file or uri or "untitled.lynl" })
   if ok then
-    return {}, res
+    local hok, diags = pcall(HostCheck.diagnostics, text or "", res.lua_code, file)
+    return hok and diags or {}, res
   end
   local line, col, msg = 0, 0, tostring(res)
   if CompileError.is_error(res) then
