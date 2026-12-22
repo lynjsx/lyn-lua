@@ -76,13 +76,13 @@ end
 -- ---------------------------------------------------------------------------------------------------------------
 
 -- lyn-php's src/Dev/ui at the commit the files were copied from. A new copy: change these six lines, nothing else.
-local SOURCE_COMMIT = "c0435893bbabad9d19dd1c1d098453325da0e47e"
+local SOURCE_COMMIT = "a04c1a2f4ab17e40840dfb42687a84640a9e8050"
 local HASHES = {
-  ["admin-forbidden.html"] = "c0b658c5f8856905640bf945a088e5dd4a6d3075995d7f436e794ab0940e8bcc",
-  ["admin-login.html"] = "6bf88d207a20a44813e0b7640e2326c5bbe7a8d5819b4a17a820387a6501e530",
-  ["admin.html"] = "9db13d259400e20d6bf354fabc84efa76c0f2383d833af903db3b1ad12124925",
-  ["studio-graph.js"] = "69291bbca5b3c031b65b1c10d7aaad0e07db6b8586d3515fb286b7e72dd87d3c",
-  ["studio.html"] = "04cc6107cf1c3238d978b1d9bfcdb471a52253e23639d1922503d72c4b33a1e2",
+  ["admin-forbidden.html"] = "0bed1b8ecdfe8ff33415ce8d042afc007ca486075eadeed1a5bd02b8ab32e16a",
+  ["admin-login.html"] = "5220f7b6c6574481085bf999c6433bf12d7172de22af5c00d9eecd8f4c4ddc14",
+  ["admin.html"] = "f9b534977f4673dbffa9e72bfd425f4fba7b3fb0e84acf7d586c30bf368269ec",
+  ["studio-graph.js"] = "7fa92d536a4584e9d39c6a51505d993c2cf44e47338fc7f1133c532c4e035125",
+  ["studio.html"] = "1af507295f019ce5d2013dccbcea52c4df0565350ab44c1b7bfd67b395355c7c",
 }
 
 T.test("the shared pages are lyn-php's files, byte for byte", function()
@@ -129,6 +129,9 @@ end)
 
 local GUARDS = {
   overview = "read", routes = "read", graph = "read", services = "read", middlewares = "read", impersonation = "read",
+  ["db/connections"] = "read", schedules = "read",
+  live = "call", mail = "call", ["mail/message"] = "call",
+  ["live/send"] = "mutation", ["schedules/run"] = "mutation", ["mail/clear"] = "mutation",
   ["db/tables"] = "read", ["db/rows"] = "read", migrations = "read", queue = "read", cache = "read", profiler = "read",
   ["ui/catalog"] = "read", diagnostics = "read",
   ["ui/remote"] = "call", ["ui/remote/preview"] = "call", ["ui/remote/demo"] = "frame",
@@ -247,12 +250,13 @@ T.test("overview: counts, framework, all features and texts", function()
     T.same(d.dbDriver, json.null)
     T.same(d.framework.id, "lyn-lua")
     T.same(d.framework.fileExt, ".lynl")
-    T.same(#d.features, 24)
+    T.same(#d.features, 29)
     T.same(type(d.lastCompile.timestamp), "number")
     T.same(d.lastCompile.totalFiles, 5)
     T.same(#d.env, 0)
     for _, key in ipairs({ "envEmpty", "cacheEmpty", "servicesEmpty", "rpcPlaceholder", "middlewareEmpty", "accountsEmpty",
-      "dbNotConnected", "queueEmpty", "queueProgressEmpty", "crudAuthLabel", "bundlePlaceholder" }) do
+      "dbNotConnected", "queueEmpty", "queueProgressEmpty", "crudAuthLabel", "bundlePlaceholder",
+      "liveEmpty", "liveEventsEmpty", "schedulesEmpty", "schedulesNote", "mailEmpty" }) do
       T.ok(type(d.text[key]) == "string" and d.text[key] ~= "", key)
     end
 
@@ -318,7 +322,9 @@ T.test("graph and diagnostics", function()
     local g = S.studio(t, "graph"):assert_ok():json()
     T.same(#g.components, 4)
     T.same(g.problems, {})
-    T.same(S.studio(t, "diagnostics"):assert_ok():json(), { files = 5, problems = {} })
+    local clean = S.studio(t, "diagnostics"):assert_ok():json()
+    T.same({ clean.files, clean.problems, #clean.checked }, { 5, {}, 5 })
+    T.same(clean.checked[1], { file = "ui/api/notes.lynl", errors = 0, warnings = 0 })
     fs.write_file(fs.join(dir, "ui/pages/broken.lynl"), "\r\nfunction Broken()\r\n  return <p>\r\nend\r\n")
     local d = S.studio(t, "diagnostics"):json()
     T.same(d.files, 6)
@@ -327,6 +333,15 @@ T.test("graph and diagnostics", function()
     T.same(d.problems[1].line, 3)
     T.same(type(d.problems[1].column), "number")
     T.ok(d.problems[1].message ~= "")
+    T.same({ #d.checked, d.checked[1], d.checked[2].file },
+      { 6, { file = "ui/pages/broken.lynl", errors = 1, warnings = 0 }, "ui/api/notes.lynl" }, "most errors first, then by file")
+    -- A file that isn't a component has a row when a problem names it
+    fs.write_file(fs.join(dir, "lyn.json"), '{ "port": "x" }')
+    local Project = require("lyn.project")
+    local studio = Studio.new(Project.from_config(fs.join(dir, "lyn.json")), {})
+    d = Studio.ACTIONS["diagnostics"][2](studio)
+    T.same({ d.checked[1].errors, d.checked[2].errors, #d.checked, d.files }, { 1, 1, 7, 6 })
+    T.ok(d.checked[1].file == "lyn.json" or d.checked[2].file == "lyn.json")
   end)
 end)
 
@@ -580,12 +595,24 @@ T.test("Studio with a database driver of the app's own", function()
       asked[#asked + 1] = sql
       if sql:find("^SELECT") then return { { b = 1, a = "x" }, { a = "y" }, { a = "z" } } end
       return {}
-    end })
+    end, exec = function(_, sql) asked[#asked + 1] = sql return 0 end })
     local d = S.studio(t, "db/query", { sql = "SELECT a, b FROM t" }):assert_ok():json()
     T.same({ d.type, d.count, #d.rows, d.rows[1], d.rows[2] }, { "select", 3, 3, { a = "x", b = 1 }, { a = "y", b = json.null } })
-    T.same(asked, { "SELECT a, b FROM t" })
+    T.same(asked, { "START TRANSACTION READ ONLY", "SELECT a, b FROM t", "ROLLBACK" })
     T.contains(S.studio(t, "db/query", { sql = "SELECT 1 # x" }):json().error, "# comment")
     T.same(S.studio(t, "overview"):json().dbDriver, "mysql")
+    -- The transaction ends when the read fails too
+    asked = {}
+    Db.connect({ driver = "pgsql", query = function() error("no such table for app:S3cr/et@1@db.example") end,
+      exec = function(_, sql) asked[#asked + 1] = sql return 0 end })
+    local r = S.studio(t, "db/query", { sql = "SELECT 1" })
+    T.same({ r.status, asked }, { 500, { "BEGIN READ ONLY", "ROLLBACK" } })
+    T.contains(r:json().error, "for ••••••••@db.example")
+    -- A connection that has no way to refuse or take back a write reads nothing, unless writes are allowed
+    Db.connect({ driver = "other", query = function() return {} end })
+    r = S.studio(t, "db/query", { sql = "SELECT 1" })
+    T.same({ r.status, r:json().error }, { 403,
+      'Not run, because this database has no read-only mode. To run it anyway, enable "Allow write queries"' })
   end)
 end)
 

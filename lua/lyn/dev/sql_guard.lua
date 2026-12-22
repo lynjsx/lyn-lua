@@ -163,16 +163,28 @@ function M.problem(sql, driver)
   return nil
 end
 
--- Runs a statement problem() accepted, on a connection that refuses writes meanwhile, and keeps the first `keep` rows
--- and only counts the rest: a table of millions doesn't fill the memory. Returns { columns, rows, count }.
-function M.read(sql, keep, seconds)
-  local options = { keep = keep, seconds = seconds }
-  if Db.driver() ~= "sqlite" then return Db.read(sql, nil, options) end
-  -- Back to what it was, whatever happens to the query: the app uses this connection too
-  local before = Db.select_one("PRAGMA query_only")
-  Db.statement("PRAGMA query_only = ON")
-  local ok, result = pcall(Db.read, sql, nil, options)
-  Db.statement("PRAGMA query_only = " .. ((before and tonumber(before.query_only) or 0) == 1 and "ON" or "OFF"))
+-- How the other databases begin a transaction that is rolled back, one that can't write where they have it
+local BEGIN = { pgsql = "BEGIN READ ONLY", mysql = "START TRANSACTION READ ONLY", sqlsrv = "BEGIN TRANSACTION" }
+
+-- Runs a statement problem() accepted, on a connection that refuses writes meanwhile or takes them back, and keeps the
+-- first `keep` rows and only counts the rest: a table of millions doesn't fill the memory. Returns { columns, rows,
+-- count }, or nil when the connection has no way to do that.
+function M.read(sql, keep, seconds, name)
+  local options = { keep = keep, seconds = seconds, connection = name }
+  local conn, driver = Db.connection(name), Db.driver(name)
+  if type(conn.exec) ~= "function" then return nil end
+  local ok, result
+  if driver == "sqlite" then
+    -- Back to what it was, whatever happens to the query: the app uses this connection too
+    local before = Db.select_one("PRAGMA query_only", nil, name)
+    Db.statement("PRAGMA query_only = ON", nil, name)
+    ok, result = pcall(Db.read, sql, nil, options)
+    Db.statement("PRAGMA query_only = " .. ((before and tonumber(before.query_only) or 0) == 1 and "ON" or "OFF"), nil, name)
+  else
+    Db.statement(BEGIN[driver] or "BEGIN", nil, name)
+    ok, result = pcall(Db.read, sql, nil, options)
+    Db.statement("ROLLBACK", nil, name)
+  end
   if not ok then error(result, 0) end
   return result
 end

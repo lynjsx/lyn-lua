@@ -8,16 +8,18 @@ local Version = require("lyn.version")
 
 local M = {}
 
--- Every Studio section (tab.section); the page hides the ones a port leaves out
+-- The Studio sections (tab.section) of this port; the page hides the others: there are no durable workflows and no traces
+-- in lyn-lua
 M.STUDIO_FEATURES = {
   "overview.summary", "overview.env", "overview.cache",
   "routes.pages", "routes.endpoints", "routes.rpc", "routes.services", "routes.playground",
   "graph",
   "auth.impersonation", "auth.matrix", "auth.global", "auth.builtin",
-  "db.tables", "db.sql", "db.migrations", "db.queue",
+  "db.tables", "db.sql", "db.migrations", "db.queue", "db.connections",
+  "activity.live", "activity.schedules", "activity.mail",
   "ui.catalog", "ui.remote", "ui.crud", "ui.export", "ui.install",
   "profiler",
-  "diagnostics",
+  "diagnostics", "diagnostics.files",
 }
 
 M.ADMIN_FEATURES = { "groups", "login", "devLogin", "rbac", "rbac.inspect", "docs", "csv.import", "csv.export" }
@@ -50,6 +52,11 @@ function M.studio_text()
     dbNotConnected = 'No database connected. Set <code>"database"</code> in lyn.json, or call <code>Db.connect(\'sqlite:database/app.sqlite\')</code> in app/boot.lua.',
     queueEmpty = "No active or delayed jobs in queue. Dispatch jobs with <code>dispatch('job_name', { ... })</code>.",
     queueProgressEmpty = "No tracked progress yet. Call <code>ctx.progress(pct, msg)</code> inside a job handler.",
+    liveEmpty = "No channels. Pages may follow one after <code>Live.channel('orders', function(user) return user ~= nil end)</code> in app/boot.lua.",
+    liveEventsEmpty = "No events yet. The app sends one with <code>Live.publish('orders', { id = 1 })</code>.",
+    schedulesEmpty = "No scheduled tasks. Add one with <code>Schedule.call('clean-up', function() clean_up() end):daily('03:00')</code> in app/boot.lua.",
+    schedulesNote = "Due tasks run while <code>lynlua schedule:work</code> runs, or when cron calls <code>lynlua schedule:run</code> every minute. The dev server doesn't start them.",
+    mailEmpty = "No mail yet. Mail sent with <code>Mailer.send(message)</code> shows here; queued mail does once <code>lynlua queue:work</code> has sent it.",
     crudAuthLabel = "Protect with <code>-- @auth</code>",
     bundlePlaceholder = '{"schema":"lyn-ui/v1","name":"MyCard","source":"function MyCard(props) ... end"}',
   }

@@ -124,11 +124,7 @@ M.offset_at = offset_at
 
 function M:matches_wall_clock(minute, hour, day, month, weekday)
   local f = self.fields
-  if not (f[1][minute] and f[2][hour] and f[4][month]) then return false end
-  if self.day_star then
-    return f[3][day] == true and f[5][weekday] == true
-  end
-  return f[3][day] == true or f[5][weekday] == true
+  return f[1][minute] == true and f[2][hour] == true and self:matches_day(day, month, weekday)
 end
 
 -- Offset change in the 3 hours up to ts (Vixie cron's window): { at, delta, offset_before } or nil.
@@ -172,15 +168,33 @@ function M:is_due(ts, tz)
   end)
 end
 
+-- Whether the entry can match in some minute of this day
+function M:matches_day(day, month, weekday)
+  local f = self.fields
+  if not f[4][month] then return false end
+  if self.day_star then return f[3][day] == true and f[5][weekday] == true end
+  return f[3][day] == true or f[5][weekday] == true
+end
+
+local FOUR_YEARS = 1461 * 86400 -- the 29th of February comes back within them
+
+-- The next minute after from_ts that is_due() says yes to, within four years; nil when there is none
 function M:next_run_date(from_ts, tz)
   local ts = (from_ts or os.time())
   -- Advance to start of next minute
   ts = ts - (ts % 60) + 60
+  local last = ts + FOUR_YEARS
   return M.with_zone(tz, function()
-    -- Scan up to 1 year (527040 minutes)
-    for _ = 1, 527040 do
+    while ts <= last do
       if self:is_due(ts) then return ts end
-      ts = ts + 60
+      local l = os.date("*t", ts)
+      local midnight = ts + 86400 - (l.hour * 3600 + l.min * 60 + l.sec)
+      -- A day that can't match is skipped whole, unless the clocks change in it
+      if not self:matches_day(l.day, l.month, l.wday - 1) and offset_at(ts) == offset_at(midnight) then
+        ts = midnight
+      else
+        ts = ts + 60
+      end
     end
     return nil
   end)

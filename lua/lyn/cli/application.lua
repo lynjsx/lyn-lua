@@ -4,7 +4,6 @@ local Project = require("lyn.project")
 local App = require("lyn.http.app")
 local FileCompiler = require("lyn.compiler.file_compiler")
 local ServerRegistry = require("lyn.runtime.server_registry")
-local Db = require("lyn.db.db")
 local Migrator = require("lyn.db.migrator")
 local Queue = require("lyn.queue.queue")
 local Schedule = require("lyn.schedule.schedule")
@@ -25,6 +24,16 @@ local BOOLEAN_FLAGS = {
   ["no-hot"] = true, force = true, virtual = true, auth = true, minimal = true, api = true, saas = true, all = true,
   once = true, split = true, freeze = true,
 }
+
+-- From now on this process notes the mails it sends and the tasks it runs for Lyn Studio, when it may (in development, and
+-- Studio was in use lately). Returns the store.
+local function keep_activity(project)
+  local ActivityStore = require("lyn.dev.activity_store")
+  ActivityStore.keep_in(project:cache_path())
+  require("lyn.mail.mailer").watch(ActivityStore.note_mail)
+  Schedule.watch(ActivityStore.note_run)
+  return ActivityStore.new(project:cache_path())
+end
 
 local function parse_args(argv)
   local cmd = argv[1] or "help"
@@ -404,6 +413,8 @@ function M:run(argv)
   if cmd == "queue:work" or cmd == "queue:status" or cmd == "queue:failed" or cmd == "queue:retry" then
     project:boot()
     if cmd == "queue:work" then
+      keep_activity(project)
+      require("lyn.mail.mailer").ensure_queue_handler() -- (the app only calls Mailer.queue() in another process)
       local res = Queue.work({ queue = flags.queue or "default", max_jobs = tonumber(flags.max) or 100 })
       self.out("Processed " .. #res .. " job(s)")
     elseif cmd == "queue:status" then
@@ -424,7 +435,10 @@ function M:run(argv)
   if cmd == "schedule:list" or cmd == "schedule:run" or cmd == "schedule:work" then
     Schedule.use_lock_directory(fs.join(project:cache_path(), "schedule-locks"))
     project:boot()
-    if cmd == "schedule:list" then
+    if cmd ~= "schedule:list" then keep_activity(project) end
+    if type(flags.studio) == "string" then -- Run now in Lyn Studio: this one task
+      require("lyn.dev.task_runs").child(project, flags.studio)
+    elseif cmd == "schedule:list" then
       for _, t in ipairs(Schedule.tasks()) do
         self.out(string.format("  %-15s %s %s", t.expression, t.name, t.description))
       end
@@ -487,6 +501,11 @@ function M:run(argv)
       return self:_serve_node(app, host, port)
     end
     if not flags["no-hot"] then app:hot() end
+    local activity = keep_activity(project)
+    if app:studio_panel() then
+      pcall(activity.renew, activity)
+      pcall(activity.prune_mails, activity)
+    end
     if flags.split then return self:_serve_split(project, app, host, port, flags) end
     return self:_serve(app, host, port)
   end

@@ -61,8 +61,9 @@ local function load_migration(path)
   end
 end
 
+-- What ran: a map by name, and the number of the last batch. Makes nothing: without the table, nothing ran.
 function M:ran_map()
-  self:ensure_table()
+  if not Schema.has_table(M.TABLE, self.conn_name) then return {}, 0 end
   local rows = Db.table(M.TABLE, self.conn_name):order_by("id", "ASC"):get()
   local map = {}
   local max_batch = 0
@@ -76,6 +77,7 @@ end
 
 function M:migrate()
   if type(self) == "string" then return M.new(self):migrate() end
+  self:ensure_table()
   local ran, max_batch = self:ran_map()
   local batch = max_batch + 1
   local applied = {}

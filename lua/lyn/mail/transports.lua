@@ -294,4 +294,16 @@ function SmtpTransport:send(message)
 end
 M.SmtpTransport = SmtpTransport
 
+-- What Lyn Studio calls a transport, never a host, a user or a key; and whether it hands mails to somebody rather than
+-- only writing them down. One of the app's own is "custom", or what its metatable says in __name.
+function M.name_of(transport)
+  local class = getmetatable(transport)
+  if class == ArrayTransport then return "memory", false end
+  if class == LogTransport then return (transport.path or transport.logger) and "log" or "memory", false end
+  if class == SmtpTransport then return "smtp", true end
+  if class == HttpApiTransport then return tostring(transport.provider), true end
+  local name = type(class) == "table" and rawget(class, "__name")
+  return type(name) == "string" and name ~= "" and name or "custom", true
+end
+
 return M

@@ -4,13 +4,16 @@
 -- Who may use it: a request made on this computer (lyn.http.local_visitor), or one the app's own guard lets in. Never
 -- a page of another website: Host, Origin and Sec-Fetch-Site are checked first, and everything that changes something
 -- is a POST with a header no other site can send.
+local ActivityStore = require("lyn.dev.activity_store")
 local Attributes = require("lyn.http.attributes")
 local Auth = require("lyn.auth.auth")
 local Cache = require("lyn.cache")
 local Db = require("lyn.db.db")
 local Env = require("lyn.config.env")
 local JsonBody = require("lyn.http.json_body")
+local Live = require("lyn.live.live")
 local LocalVisitor = require("lyn.http.local_visitor")
+local Mask = require("lyn.dev.mask")
 local Mesh = require("lyn.service.mesh")
 local Migrator = require("lyn.db.migrator")
 local PortInfo = require("lyn.dev.port_info")
@@ -24,6 +27,8 @@ local Schema = require("lyn.db.schema")
 local ServiceAuth = require("lyn.service.service_auth")
 local SharedUi = require("lyn.dev.shared_ui")
 local SqlGuard = require("lyn.dev.sql_guard")
+local TaskRuns = require("lyn.dev.task_runs")
+local Text = require("lyn.dev.text")
 local ToolHost = require("lyn.http.tool_host")
 local UiKit = require("lyn.ui.ui_kit")
 local Version = require("lyn.version")
@@ -47,7 +52,10 @@ local PAGE_HEADERS = {
   ["Referrer-Policy"] = "no-referrer",
 }
 
-local function failed(message, status, headers) return Response.json({ error = message }, status, headers) end
+-- Every error and every refusal goes through here: without what is secret in it, and never kept by the browser
+local function failed(message, status, headers)
+  return Response.json({ error = Mask.message(message) }, status, str.merge({ ["Cache-Control"] = "no-store" }, headers or {}))
+end
 
 -- opts: migrations_dir, guard (fn(req) -> true lets the request in, instead of the local-visitor rule), allowed_hosts,
 -- global_middlewares (fn() -> names)
@@ -60,6 +68,7 @@ function M.new(project, profiler, opts)
     guard = opts.guard,
     allowed_hosts = opts.allowed_hosts or {},
     global_middlewares = opts.global_middlewares,
+    activity = ActivityStore.new(project:cache_path()),
   }, M)
 end
 
@@ -150,6 +159,18 @@ local function rounded_ms(since) return math.floor((fs.hrtime_ms() - since) * 10
 local function query(req, name)
   local v = req.query[name]
   return type(v) == "string" and str.trim(v) or ""
+end
+
+-- The connection an action is for: nil, the default one, when none is named; else one of the app's, spelled the same.
+-- given: what was sent, a parameter of the address or a field of the body
+local function connection(given)
+  if given == nil or given == "" then return nil end
+  if type(given) ~= "string" then RpcError.raise('"connection" must be text', 422) end
+  if given == "default" and not Db.has_connection() then return nil end -- (not connected, which is another answer)
+  for _, known in ipairs(Db.list()) do
+    if known.name == given then return given end
+  end
+  RpcError.raise('No connection is called "' .. Text.cut(str.utf8_sanitize(given), 100) .. '"', 404)
 end
 
 local function number_query(req, name, default, min, max)
@@ -302,7 +323,7 @@ end }
 
 -- Who the session is signed in as
 local function identity(extra)
-  extra.currentUser = or_null(Auth.public_row(Auth.user()))
+  extra.currentUser = or_null(Auth.account(Auth.user()))
   extra.isImpersonating = Auth.is_impersonating()
   extra.impersonatorId = or_null(Auth.impersonator_id())
   return extra
@@ -342,8 +363,8 @@ end }
 -- Database
 -- ---------------------------------------------------------------------------------------------------------------
 
-local function need_database()
-  if not Db.has_connection() then RpcError.raise("Database is not connected", 400) end
+local function need_database(name)
+  if not Db.has_connection(name) then RpcError.raise("Database is not connected", 400) end
 end
 
 local function binary(value)
@@ -368,87 +389,184 @@ local function shown(found)
   return out
 end
 
-local function columns_of(name)
+local function columns_of(name, conn)
   local out = json.array({})
-  for i, c in ipairs(Schema.columns(name)) do
+  for i, c in ipairs(Schema.columns(name, conn)) do
     out[i] = { name = c.name, type = c.type, nullable = c.nullable, default = or_null(c.default), pk = c.pk }
   end
   return out
 end
 
-local function count_of(name)
-  return tonumber(Db.select_one("SELECT COUNT(*) AS c FROM " .. Db.quote_name(name)).c)
+local function count_of(name, conn)
+  return tonumber(Db.select_one("SELECT COUNT(*) AS c FROM " .. Db.quote_name(name, conn), nil, conn).c)
 end
 
-actions["db/tables"] = { read, function()
-  if not Db.has_connection() then return { connected = false, tables = json.array({}) } end
+actions["db/connections"] = { read, function()
+  return { default = Db.has_connection() and "default" or json.null, connections = json.array(Db.list()) }
+end }
+
+actions["db/tables"] = { read, function(_, req)
+  local conn = connection(req.query.connection)
+  if not Db.has_connection(conn) then return { connected = false, tables = json.array({}) } end
+  local is_default = conn == nil or conn == "default"
   local out = json.array({})
-  for i, name in ipairs(Schema.tables()) do
+  for i, name in ipairs(Schema.tables(conn)) do
     -- (a broken view or virtual table says so in its own row; the others are still there)
     local ok, table_or_error = pcall(function()
-      return { name = name, rows = count_of(name), columns = columns_of(name) }
+      -- (another connection's rows aren't counted: a reporting database can have tables of billions)
+      return { name = name, rows = is_default and count_of(name) or json.null, columns = columns_of(name, conn) }
     end)
     out[i] = ok and table_or_error
-      or { name = name, rows = json.null, columns = json.array({}), error = tostring(table_or_error) }
+      or { name = name, rows = json.null, columns = json.array({}), error = Mask.message(table_or_error) }
   end
-  return { connected = true, driver = Db.driver(), tables = out }
+  return { connected = true, driver = Db.driver(conn), tables = out }
 end }
 
 actions["db/rows"] = { read, function(_, req)
-  need_database()
+  local conn = connection(req.query.connection)
+  need_database(conn)
   local name = req.query.table
-  if type(name) ~= "string" or not str.contains_value(Schema.tables(), name) then return failed("Unknown table", 404) end
+  if type(name) ~= "string" or not str.contains_value(Schema.tables(conn), name) then return failed("Unknown table", 404) end
   local per_page = number_query(req, "perPage", 25, 1, 100)
-  local total = count_of(name)
+  local total = count_of(name, conn)
   local last = math.max(1, math.ceil(total / per_page))
   local page = number_query(req, "page", 1, 1, 1e12)
-  local found = Db.read("SELECT * FROM " .. Db.quote_name(name) .. " LIMIT ? OFFSET ?", { per_page, (page - 1) * per_page })
+  local found = Db.read("SELECT * FROM " .. Db.quote_name(name, conn) .. " LIMIT ? OFFSET ?", { per_page, (page - 1) * per_page },
+    { connection = conn })
   return { items = shown(found), total = total, page = page, perPage = per_page, lastPage = last,
-    hasMore = page < last, columns = columns_of(name) }
+    hasMore = page < last, columns = columns_of(name, conn) }
 end }
 
+local WRITES = '. To run it anyway, enable "Allow write queries"'
+
 actions["db/query"] = { mutation, function(_, req)
-  need_database()
   local body = JsonBody.of(req)
+  local conn = connection(body:value("connection"))
   local sql = str.trim(body:text("sql"))
   local allow_write = body:flag("allowWrite") and body:value("allowWrite") == true -- (not 1 or "1" either)
+  need_database(conn)
   if sql == "" then return failed("SQL query is required", 400) end
-  local problem = SqlGuard.problem(sql, Db.driver())
-  if problem and not allow_write then
-    return failed("Not run, because " .. problem .. '. To run it anyway, enable "Allow write queries"', 403)
-  end
+  local problem = SqlGuard.problem(sql, Db.driver(conn))
+  if problem and not allow_write then return failed("Not run, because " .. problem .. WRITES, 403) end
   local started = fs.hrtime_ms()
   if not problem then
-    local found = SqlGuard.read(sql, 200, M.QUERY_SECONDS)
-    return { type = "select", rows = shown(found), count = found.count, durationMs = rounded_ms(started) }
+    local found = SqlGuard.read(sql, 200, M.QUERY_SECONDS, conn)
+    if found then return { type = "select", rows = shown(found), count = found.count, durationMs = rounded_ms(started) } end
+    if not allow_write then return failed("Not run, because this database has no read-only mode" .. WRITES, 403) end
   end
-  local affected = Db.statement(sql)
+  local affected = Db.statement(sql, nil, conn)
   return { type = "statement", affected = tonumber(affected) or 0, durationMs = rounded_ms(started) }
 end }
 
-function M:_migrations()
+function M:_migrations(conn)
   local out = json.array({})
-  for i, m in ipairs(Migrator.status(self.migrations_dir)) do
+  for i, m in ipairs(Migrator.new(self.migrations_dir, conn):status()) do
     out[i] = { migration = m.migration, status = m.status, batch = or_null(m.batch), ran_at = or_null(m.ran_at) }
   end
   return out
 end
 
-actions["migrations"] = { read, function(self)
-  if not Db.has_connection() then return { connected = false, migrations = json.array({}) } end
-  return { connected = true, directory = self.migrations_dir, migrations = self:_migrations() }
+actions["migrations"] = { read, function(self, req)
+  local conn = connection(req.query.connection)
+  if not Db.has_connection(conn) then return { connected = false, migrations = json.array({}) } end
+  return { connected = true, directory = self.migrations_dir, runnable = true, migrations = self:_migrations(conn) }
 end }
 
-actions["migrations/run"] = { mutation, function(self)
-  need_database()
-  local applied = json.array(Migrator.migrate(self.migrations_dir))
-  return { ok = true, applied = applied, migrations = self:_migrations() }
+-- Runs the app's migrations, "migrate" or "rollback", on the connection the call names. Another one than the default
+-- stands in for it meanwhile: a migration that names no connection must not touch the default database.
+function M:_run_migrations(req, what)
+  local conn = connection(JsonBody.of(req):value("connection"))
+  need_database(conn)
+  local function run() return Migrator[what](Migrator.new(self.migrations_dir, conn)) end
+  local names = (conn == nil or conn == "default") and run() or Db.stand_in(conn, run)
+  return json.array(names), self:_migrations(conn)
+end
+
+actions["migrations/run"] = { mutation, function(self, req)
+  local applied, migrations = self:_run_migrations(req, "migrate")
+  return { ok = true, applied = applied, migrations = migrations }
 end }
 
-actions["migrations/rollback"] = { mutation, function(self)
-  need_database()
-  local undone = json.array(Migrator.rollback(self.migrations_dir))
-  return { ok = true, rolledBack = undone, migrations = self:_migrations() }
+actions["migrations/rollback"] = { mutation, function(self, req)
+  local undone, migrations = self:_run_migrations(req, "rollback")
+  return { ok = true, rolledBack = undone, migrations = migrations }
+end }
+
+-- ---------------------------------------------------------------------------------------------------------------
+-- Activity
+-- ---------------------------------------------------------------------------------------------------------------
+
+local CHANNELS, EVENTS, PAYLOAD_SHOWN, PAYLOAD_SENT = 200, 50, 8 * 1024, 64 * 1024
+
+actions["live"] = { studio_call, function()
+  local found = Live.recent(EVENTS)
+  local events, channels = json.array({}), json.array({})
+  for i, e in ipairs(found.events or {}) do
+    events[i] = { id = e.id, channel = e.channel, event = json.null, createdAt = or_null(tonumber(e.ts)),
+      payload = Text.cut_bytes(str.utf8_sanitize(tostring(e.payload or "null")), PAYLOAD_SHOWN) }
+  end
+  for i, c in ipairs(Live.channels(found.channels, CHANNELS)) do
+    channels[i] = { name = c.name, pattern = c.pattern, subscribers = or_null(c.subscribers) }
+  end
+  return { transport = Live.transport_name(), scope = found.shared and "shared" or "process", history = "all", payloads = true,
+    error = or_null(found.why), channels = channels, events = found.why and json.null or events }
+end }
+
+actions["live/send"] = { mutation, function(_, req)
+  local body = JsonBody.of(req)
+  local channel, payload = str.trim(body:text("channel")), body:text("payload")
+  if channel == "" then return failed("A channel is required", 400) end
+  if channel:find("%z") then return failed("A channel's name can't have a NUL byte in it", 422) end
+  if Live.is_pattern(channel) then
+    return failed('"' .. Text.cut(channel, 100) .. '" stands for many channels: write the name of one', 422)
+  end
+  if #payload > PAYLOAD_SENT then return failed('"payload" is longer than 64 KiB', 422) end
+  if str.trim(payload) == "" then payload = "null" end
+  local _, wrong = json.decode(payload)
+  if wrong then return failed([["payload" isn't valid JSON]], 422) end
+  Live.publish_or_fail(channel, json.raw(payload)) -- (as it was written: a Lua number would round what is past 2^53)
+  return { ok = true, registered = Live.is_registered(channel) }
+end }
+
+actions["schedules"] = { read, function(self)
+  return { scope = "shared", tasks = TaskRuns.list(self.project, self.activity) }
+end }
+
+actions["schedules/run"] = { mutation, function(self, req)
+  local id = JsonBody.of(req):id()
+  if id == nil then return failed("An id is required", 400) end
+  if not TaskRuns.find(tostring(id)) then return failed("No task has this id", 404) end
+  return TaskRuns.run(self.project, tostring(id), req.in_copy and TaskRuns.WAIT_MS or TaskRuns.WAIT_ALONE_MS)
+end }
+
+local MAIL_ROW = { "id", "sentAt", "to", "recipients", "subject", "transport", "status", "error" }
+local MAIL = { "from", "replyTo", "cc", "bcc", "text", "html", "cut", "headers", "attachments", unpack(MAIL_ROW) }
+
+local function mail_with(mail, fields)
+  local out = {}
+  for _, name in ipairs(fields) do out[name] = or_null(mail[name]) end
+  return out
+end
+
+actions["mail"] = { studio_call, function(self)
+  local messages = json.array({})
+  for i, mail in ipairs(self.activity:mails()) do messages[i] = mail_with(mail, MAIL_ROW) end
+  return { scope = "shared", messages = messages }
+end }
+
+actions["mail/message"] = { studio_call, function(self, req)
+  local id = req.query.id
+  if id ~= nil and type(id) ~= "string" then return failed('"id" must be text', 422) end
+  if id == nil or id == "" then return failed("An id is required", 400) end
+  for _, mail in ipairs(self.activity:mails()) do -- (never a file's name: only an id of the list is one)
+    if mail.id == id then return mail_with(mail, MAIL) end
+  end
+  return failed("This mail is no longer kept", 404)
+end }
+
+actions["mail/clear"] = { mutation, function(self)
+  self.activity:clear_mails()
+  return { ok = true }
 end }
 
 -- ---------------------------------------------------------------------------------------------------------------
@@ -481,13 +599,13 @@ actions["queue"] = { read, function()
   local errors = {}
   for i, p in ipairs(Queue.recent_progress(25)) do
     progress[i] = { jobId = p.job_id, queue = p.queue, name = p.name, status = p.status, progress = tonumber(p.progress) or 0,
-      message = p.message or "", result = or_null(p.result), error = or_null(p.error), updatedAt = tonumber(p.updated_at) or 0 }
+      message = p.message or "", result = or_null(p.result), error = p.error and Mask.secrets(p.error) or json.null, updatedAt = tonumber(p.updated_at) or 0 }
   end
   local waiting = Queue.list(50)
   for _, j in ipairs(waiting) do
     if (tonumber(j.attempts) or 0) > 0 then
       local p = Queue.progress(j.id)
-      errors[j.id] = p and p.error
+      errors[j.id] = p and p.error and Mask.secrets(p.error)
     end
   end
   for i, j in ipairs(waiting) do
@@ -499,7 +617,7 @@ actions["queue"] = { read, function()
   end
   for i, f in ipairs(Queue.failed(50)) do
     failures[i] = { id = f.id, queue = f.queue, name = f.name, payload = f.payload or "{}", attempts = tonumber(f.attempts) or 0,
-      exception_class = f.error_type or "error", error_message = f.error or "", trace = json.null,
+      exception_class = f.error_type or "error", error_message = Mask.secrets(f.error or ""), trace = json.null,
       failed_at = tonumber(f.failed_at) or 0 }
   end
   return { connected = true, initialized = true, stats = queue_stats(), jobs = jobs, failed = failures, progress = progress }
@@ -554,7 +672,8 @@ actions["cache"] = { read, function()
   local found = Cache.inspect(200)
   local entries = json.array({})
   for i, e in ipairs(found.entries) do entries[i] = { key = e.key, bytes = e.bytes, expiresAt = or_null(e.expiresAt) } end
-  return { store = found.store, listed = found.listed, entries = entries, now = os.time(), error = or_null(found.error) }
+  return { store = found.store, listed = found.listed, entries = entries, now = os.time(),
+    error = found.error and Mask.message(found.error) or json.null }
 end }
 
 actions["cache/forget"] = { mutation, function(_, req)
@@ -635,7 +754,7 @@ actions["ui/remote/demo"] = { frame, function(_, req)
     local shows = RemoteRegistry.preview(repo, component.commit, demo)
     return RemoteDemo.render(component.source, shows.source, fs.basename(file, Version.EXTENSION) .. " Demo")
   end)
-  if not ok then return Response.text(str.utf8_sanitize(tostring(html)), 500, RemoteDemo.HEADERS) end
+  if not ok then return Response.text(Mask.message(html), 500, RemoteDemo.HEADERS) end
   return Response.html(html, 200, RemoteDemo.HEADERS)
 end }
 
@@ -695,30 +814,40 @@ actions["ui/install"] = { mutation, function(self, req)
 end }
 
 actions["diagnostics"] = { read, function(self)
-  local problems = json.array({})
-  for i, p in ipairs(self.project:check()) do
+  local problems, checked, errors = json.array({}), json.array({}), {}
+  local found = self.project:check()
+  for _, path in ipairs(self.project:files()) do errors[self.project:display(path)] = 0 end
+  for i, p in ipairs(found) do
     problems[i] = { message = p.message, file = p.source_path, line = p.source_line, column = p.source_column }
+    if p.source_path ~= "" then errors[p.source_path] = (errors[p.source_path] or 0) + 1 end -- (also a file that isn't a component: lyn.json)
   end
-  return { files = #self.project:files(), problems = problems }
+  for file, n in pairs(errors) do checked[#checked + 1] = { file = file, errors = n, warnings = 0 } end
+  table.sort(checked, function(a, b)
+    if a.errors ~= b.errors then return a.errors > b.errors end
+    return a.file < b.file
+  end)
+  return { files = #self.project:files(), checked = checked, problems = problems }
 end }
 
 -- ---------------------------------------------------------------------------------------------------------------
 
 M.ACTIONS = actions
 
--- These wait for GitHub or a demo: the dev server has them answered apart, so that the app goes on meanwhile
-local SLOW = { ["ui/remote"] = true, ["ui/remote/preview"] = true, ["ui/remote/demo"] = true, ["ui/remote/install"] = true }
+-- These wait for GitHub, a demo or a task: the dev server has them answered apart, so that the app goes on meanwhile
+local SLOW = { ["ui/remote"] = true, ["ui/remote/preview"] = true, ["ui/remote/demo"] = true, ["ui/remote/install"] = true,
+  ["schedules/run"] = true }
 
 function M:_api(action, req)
   local entry = actions[action]
   if not entry then return failed("Unknown studio endpoint", 404) end
   local refused = entry[1](req)
   if refused then return refused end
+  pcall(self.activity.renew, self.activity) -- Studio is in use: mails and runs are kept for another day
   if SLOW[action] and req.apart and req.apart() then return Response.new(202, {}, "") end -- (nobody gets this one)
   local ok, res = pcall(entry[2], self, req)
   if not ok then
     if RpcError.is_error(res) then return failed(res.message, res.status) end
-    return failed(tostring(res), 500)
+    return failed(res, 500)
   end
   if Response.is_response(res) then return res end
   return Response.json(res, 200, { ["Cache-Control"] = "no-store" })

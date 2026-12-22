@@ -182,7 +182,41 @@ function M:all_recipients()
   return out
 end
 
+local function sorted_names(headers)
+  local names = {}
+  for name in pairs(headers) do names[#names + 1] = name end
+  table.sort(names)
+  return names
+end
+
+-- Returns a function that gives the headers after the addresses and the subject, { { name, value }, ... } in order: those
+-- of the message to_mime() built since then, with its Date and Message-ID; the app's own when none was built, because an
+-- HTTP API makes the message.
+function M:note_headers()
+  self._note = true
+  return function()
+    local out, built = {}, self._note
+    self._note = nil
+    if built == true then
+      for _, name in ipairs(sorted_names(self._headers)) do out[#out + 1] = { name, self._headers[name] } end
+      return out
+    end
+    local head, after_subject = built:sub(1, (built:find("\r\n\r\n", 1, true) or #built + 1) - 1) .. "\r\n", false
+    for name, value in head:gmatch("([^:\r\n]+):[ \t]*([^\r\n]*)\r\n") do
+      if after_subject then out[#out + 1] = { name, value } end
+      after_subject = after_subject or name == "Subject"
+    end
+    return out
+  end
+end
+
 function M:to_mime()
+  local mime = self:_mime()
+  if self._note then self._note = mime:sub(1, 65536) end
+  return mime
+end
+
+function M:_mime()
   local lines = {}
   local function fmt_list(list)
     local p = {}
@@ -197,8 +231,8 @@ function M:to_mime()
   lines[#lines + 1] = "Date: " .. os.date("!%a, %d %b %Y %H:%M:%S +0000")
   lines[#lines + 1] = "Message-ID: <" .. crypto.uuid4() .. "@lyn.local>"
   lines[#lines + 1] = "MIME-Version: 1.0"
-  for k, v in pairs(self._headers) do
-    lines[#lines + 1] = k .. ": " .. v
+  for _, name in ipairs(sorted_names(self._headers)) do
+    lines[#lines + 1] = name .. ": " .. self._headers[name]
   end
 
   local function chunk_b64(data)

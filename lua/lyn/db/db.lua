@@ -25,6 +25,27 @@ local function notify_change(name)
   for _, fn in ipairs(change_listeners) do pcall(fn, name) end
 end
 
+-- While stand_in() runs, the name of the connection that is meant by "default" and by no name
+local standing_in = nil
+
+local function named(name)
+  if name == nil or name == "default" then return standing_in or "default" end
+  return name
+end
+
+-- Runs fn() with the connection `name` in the place of the default one: what fn asks of no connection, or of
+-- "default", goes to it. For Lyn Studio, which runs the app's migrations on another connection.
+function M.stand_in(name, fn)
+  local before = standing_in
+  standing_in = name
+  notify_change("default") -- (what is remembered of the default's tables isn't true of this one)
+  local ok, result = pcall(fn)
+  standing_in = before
+  notify_change("default")
+  if not ok then error(result, 0) end
+  return result
+end
+
 function M.register(dsn_or_name, opts)
   opts = opts or {}
   if type(opts) == "table" and opts.database and not tostring(dsn_or_name):find(":", 1, true) then
@@ -81,7 +102,7 @@ function M.connect(dsn_or_conn, opts)
 end
 
 function M.enable_wal(name)
-  name = name or "default"
+  name = named(name)
   local conn = M.connection(name)
   if conn.driver == "sqlite" and conn.path ~= ":memory:" then
     pcall(function() conn:exec("PRAGMA journal_mode = WAL;") end)
@@ -89,17 +110,17 @@ function M.enable_wal(name)
 end
 
 function M.has_connection(name)
-  name = name or "default"
+  name = named(name)
   return connections[name] ~= nil or configs[name] ~= nil
 end
 M.has = M.has_connection
 
 function M.is_connected(name)
-  return connections[name or "default"] ~= nil
+  return connections[named(name)] ~= nil
 end
 
 function M.connection(name)
-  name = name or "default"
+  name = named(name)
   if connections[name] then return connections[name] end
   if configs[name] then
     return M.connect(configs[name].dsn, str.merge(configs[name].opts, { name = name, wal = configs[name].wal }))
@@ -195,7 +216,7 @@ function M.flush_query_log()
 end
 
 function M.select(sql, bindings, name)
-  name = name or "default"
+  name = named(name)
   local conn = M.connection(name)
   local clean = check_bindings(bindings)
   local t0 = fs.hrtime_ms()
@@ -209,7 +230,7 @@ end
 -- seconds (a limit on the time it takes), connection.
 function M.read(sql, bindings, opts)
   opts = opts or {}
-  local name = opts.connection or "default"
+  local name = named(opts.connection)
   local conn = M.connection(name)
   local clean = check_bindings(bindings)
   local t0 = fs.hrtime_ms()
@@ -260,7 +281,7 @@ local function settle_raw_hooks(name, conn, sql, failed)
 end
 
 function M.statement(sql, bindings, name)
-  name = name or "default"
+  name = named(name)
   local conn = M.connection(name)
   local t0 = fs.hrtime_ms()
   local ok, affected = pcall(function()
@@ -280,11 +301,11 @@ end
 M.execute = M.statement
 
 function M.last_insert_id(name)
-  return M.connection(name or "default"):last_insert_id()
+  return M.connection(name):last_insert_id()
 end
 
 function M.insert(sql, bindings, name)
-  name = name or "default"
+  name = named(name)
   local conn = M.connection(name)
   local clean = check_bindings(bindings)
   local t0 = fs.hrtime_ms()
@@ -299,7 +320,21 @@ function M.table(table_name, name)
 end
 
 function M.transaction_level(name)
-  return tx_depth[name or "default"] or 0
+  return tx_depth[named(name)] or 0
+end
+
+-- The connections the app registered, "default" first and then by name: { { name, driver }, ... }. Opens none.
+function M.list()
+  local names, out = {}, {}
+  for name in pairs(configs) do names[name] = true end
+  for name in pairs(connections) do names[name] = true end
+  names = str.keys(names)
+  table.sort(names, function(a, b)
+    if (a == "default") ~= (b == "default") then return a == "default" end
+    return a < b
+  end)
+  for i, name in ipairs(names) do out[i] = { name = name, driver = connections[name] and connections[name].driver or "sqlite" } end
+  return out
 end
 
 -- The connections that are inside a transaction now (a set of names).
@@ -329,14 +364,14 @@ end
 -- True inside any open transaction: the framework's own (Db.transaction, nested savepoints) and ones begun with
 -- raw SQL on the connection, which only the driver knows about (B1).
 function M.in_transaction(name)
-  name = name or "default"
+  name = named(name)
   if M.transaction_level(name) > 0 then return true end
   local conn = connections[name]
   return conn ~= nil and driver_in_transaction(conn)
 end
 
 function M.after_commit(callback, name)
-  name = name or "default"
+  name = named(name)
   local level = tx_depth[name] or 0
   if level == 0 then
     if connections[name] and driver_in_transaction(connections[name]) then
@@ -362,7 +397,7 @@ end
 function M.transaction(callback, opts)
   if type(opts) == "string" then opts = { connection = opts } end
   opts = opts or {}
-  local name = opts.connection or "default"
+  local name = named(opts.connection)
   local attempts = math.max(1, tonumber(opts.attempts) or 3)
   local immediate = opts.immediate ~= false
   local conn = M.connection(name)

@@ -1,5 +1,6 @@
 -- Cron Task Scheduler with fluent Task builder and flock-backed without_overlapping() guard.
 local CronExpression = require("lyn.schedule.cron_expression")
+local Db = require("lyn.db.db")
 local fs = require("lyn.util.fs")
 local crypto = require("lyn.util.crypto")
 
@@ -83,36 +84,52 @@ local function due_between(task, from, to)
   return false
 end
 
+local watcher = nil
+
+-- fn(tasks, index) is called before each task runs, and what it returns after it: fn("ran" | "failed", time in ms, error).
+-- nil: nobody watches. The workers note each task's last run for Lyn Studio this way (lyn.dev.activity_store).
+function M.watch(fn) watcher = fn end
+
+-- The file that is locked while a task without_overlapping() runs; nil for one that may overlap
+function M.lock_file(task)
+  return task.no_overlap and fs.join(get_lock_dir(), crypto.sha256(task.name) .. ".lock") or nil
+end
+
+-- Runs a task now, due or not, unless another run of it holds its lock. Returns { name, status = "ok" | "error" |
+-- "skipped_overlap", result, error, duration_ms }. A transaction it leaves open is rolled back: the next task would write
+-- into it.
+function M.run_task(index)
+  local task = tasks[index]
+  local lock = M.lock_file(task)
+  local fd
+  if lock then
+    fs.mkdir_private(fs.dirname(lock))
+    fd = fs.flock_try(lock)
+    if not fd then return { name = task.name, status = "skipped_overlap" } end
+  end
+  local before = Db.open_transactions()
+  local noted, done = pcall(watcher or function() end, tasks, index)
+  local started = fs.hrtime_ms()
+  local ok, res = pcall(task.fn)
+  local took = fs.hrtime_ms() - started
+  Db.rollback_leftover(before)
+  if noted and done then pcall(done, ok and "ran" or "failed", took, not ok and res or nil) end
+  if fd then fs.flock_unlock(fd) end
+  return { name = task.name, status = ok and "ok" or "error", result = ok and res or nil,
+    error = not ok and tostring(res) or nil, duration_ms = took }
+end
+
 -- Runs the tasks due in the minute of `ts` (default: now). With `since`, also those that were due in an earlier
--- minute from `since` on, each once.
+-- minute from `since` on, each once. One whose expression can't be read fails, and the others run.
 function M.run_due(ts, since)
   ts = ts or os.time()
   local ran = {}
-  for _, t in ipairs(tasks) do
-    if due_between(t, since or ts, ts) then
-      local fd = nil
-      local skipped = false
-      if t.no_overlap then
-        local dir = get_lock_dir()
-        fs.mkdir_private(dir)
-        local lpath = fs.join(dir, crypto.sha256(t.name) .. ".lock")
-        fd = fs.flock_try(lpath)
-        if not fd then
-          skipped = true
-        end
-      end
-      if skipped then
-        ran[#ran + 1] = { name = t.name, status = "skipped_overlap" }
-      else
-        local ok, res = pcall(t.fn)
-        if fd then fs.flock_unlock(fd) end
-        ran[#ran + 1] = {
-          name = t.name,
-          status = ok and "ok" or "error",
-          result = ok and res or nil,
-          error = not ok and tostring(res) or nil,
-        }
-      end
+  for i, t in ipairs(tasks) do
+    local readable, due = pcall(due_between, t, since or ts, ts)
+    if not readable then
+      ran[#ran + 1] = { name = t.name, status = "error", error = tostring(due) }
+    elseif due then
+      ran[#ran + 1] = M.run_task(i)
     end
   end
   return ran

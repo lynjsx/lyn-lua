@@ -439,11 +439,13 @@ function M.impersonator_id()
 end
 
 -- An account for the tools that list them: no secrets, and "id" also when the id column has another name
-local function account(row)
+function M.account(row)
+  if type(row) ~= "table" then return nil end
   local out = M.public_row(row)
   if out.id == nil then out.id = row[config.id_column] end
   return out
 end
+local account = M.account
 
 local function has_users_table()
   local Db = require("lyn.db.db")

@@ -6,6 +6,7 @@ local json = require("lyn.util.json")
 local crypto = require("lyn.util.crypto")
 local Env = require("lyn.config.env")
 local str = require("lyn.util.str")
+local fs = require("lyn.util.fs")
 
 local M = {}
 
@@ -22,6 +23,7 @@ end)
 local connection = "default"
 local token_secret = nil
 local hub_url = nil
+local stream_counter = nil
 
 -- Automatic pruning of _lyn_live_events: every `every` events this process publishes on a connection (and on its
 -- first one), rows older than `max_age` seconds are deleted, and all but the newest `max_events`. A client that
@@ -204,41 +206,158 @@ function M.set_hub_url(url)
   hub_url = url
 end
 
+-- Without a database an event's id is the time in ms, and always more than the last one's: a cursor must not pass two
+-- events by because they came in one second.
+local last_id = 0
+
+-- Stores the event and hands it to the transport and the open streams. Returns it, and why the transport failed.
+local function deliver(channel, payload, conn)
+  local now = os.time()
+  local event_id
+  if Db.has(conn) and M.ensure_table(conn) then
+    Db.execute(
+      "INSERT INTO _lyn_live_events (channel, payload, created_at) VALUES (?, ?, ?)",
+      { channel, json.encode(payload), now },
+      conn
+    )
+    event_id = Db.last_insert_id(conn)
+    auto_prune(conn)
+  else
+    json.encode(payload) -- (what can't be sent fails here too)
+    event_id = math.max(last_id + 1, math.floor(fs.hrtime_ms()))
+    last_id = event_id
+  end
+
+  local ev = { id = event_id, channel = channel, payload = payload, ts = now }
+  local failure
+  if active_transport and active_transport.publish then
+    local ok, result, why = pcall(active_transport.publish, active_transport, channel, ev)
+    if not ok then why = result or "the transport failed" end
+    failure = why ~= nil and tostring(why) or nil
+  end
+  for i = 1, #publish_listeners do
+    pcall(publish_listeners[i], ev)
+  end
+  return ev, failure
+end
+
 -- Publishes an event. Inside a transaction (framework or raw BEGIN) the event is held until the outermost COMMIT
--- and dropped on ROLLBACK (B1); the return value is then { pending = true, channel = ..., payload = ... }.
+-- and dropped on ROLLBACK (B1); the return value is then { pending = true, channel = ..., payload = ... }. A transport
+-- that fails doesn't fail the app: the event is stored, and pages that poll get it.
 function M.publish(channel, payload, conn)
   conn = conn or connection
   if Db.has(conn) and Db.is_connected(conn) and Db.in_transaction(conn) then
     Db.after_commit(function() M.publish(channel, payload, conn) end, conn)
     return { pending = true, channel = channel, payload = payload or {} }
   end
-  local now = os.time()
-  local encoded = json.encode(payload or {})
-  local event_id = now
+  return (deliver(channel, payload or {}, conn))
+end
 
-  if Db.has(conn) and M.ensure_table(conn) then
-    Db.execute(
-      "INSERT INTO _lyn_live_events (channel, payload, created_at) VALUES (?, ?, ?)",
-      { channel, encoded, now },
-      conn
-    )
-    event_id = Db.last_insert_id(conn)
-    auto_prune(conn)
-  end
-
-  local ev = {
-    id = event_id,
-    channel = channel,
-    payload = payload or {},
-    ts = now,
-  }
-  if active_transport and active_transport.publish then
-    pcall(active_transport.publish, active_transport, channel, ev)
-  end
-  for i = 1, #publish_listeners do
-    pcall(publish_listeners[i], ev)
-  end
+-- publish() for Lyn Studio, which wants to know: raises when the transport didn't take the event
+function M.publish_or_fail(channel, payload)
+  local ev, failure = deliver(channel, payload, connection)
+  if failure then error(failure, 0) end
   return ev
+end
+
+-- ---------------------------------------------------------------------------------------------------------------
+-- For Lyn Studio's Live Hub. Nothing here makes a table.
+-- ---------------------------------------------------------------------------------------------------------------
+
+-- fn() tells how many open streams follow each channel, as { [channel] = number }: the server that holds them sets it.
+-- nil when nobody can count them, such as one of several OpenResty workers.
+function M.count_streams(fn) stream_counter = fn end
+
+-- Whether a name stands for many channels: it holds a {placeholder}
+function M.is_pattern(name) return name:find("{[A-Za-z0-9_]+}") ~= nil end
+
+local function rule_for(channel)
+  for _, rule in ipairs(channel_rules) do
+    if channel:find(rule.lua_pat) then return rule end
+  end
+end
+
+-- Whether any page can follow a channel, if its guard lets it
+function M.is_registered(channel)
+  return channel:find("^job:%d+$") ~= nil or rule_for(channel) ~= nil
+end
+
+local TRANSPORTS = { ["lyn.live.redis_transport"] = "redis", ["lyn.live.mercure_transport"] = "mercure" }
+
+-- "memory", "database", "redis", "mercure", or for a transport of the app's own what its metatable says in __name, or "custom"
+function M.transport_name()
+  if active_transport then
+    local class = getmetatable(active_transport)
+    for module, name in pairs(TRANSPORTS) do
+      if class ~= nil and class == package.loaded[module] then return name end
+    end
+    local name = type(class) == "table" and rawget(class, "__name")
+    return type(name) == "string" and name ~= "" and name or "custom"
+  end
+  return Db.has(connection) and "database" or "memory"
+end
+
+-- The newest events on every channel, and the channels of the newest 1,000 with the latest event first. Returns
+-- { events = { { id, channel, payload (JSON text), ts }, ... }, channels = { name, ... }, shared = true when they are
+-- every process's }; events is nil, and `why` says why, when they are kept nowhere.
+function M.recent(limit)
+  local events, channels = {}, {}
+  if Db.has(connection) then
+    if require("lyn.db.schema").has_table("_lyn_live_events", connection) then
+      -- (the start of the payload is enough to show; it can be of any length)
+      events = Db.select("SELECT id, channel, substr(payload, 1, " .. M.PAYLOAD_SHOWN .. ") AS payload, created_at AS ts "
+        .. "FROM _lyn_live_events ORDER BY id DESC LIMIT ?", { limit }, connection)
+      for i, row in ipairs(Db.select("SELECT channel, MAX(id) AS latest FROM (SELECT id, channel FROM _lyn_live_events "
+        .. "ORDER BY id DESC LIMIT 1000) AS newest GROUP BY channel ORDER BY latest DESC", nil, connection)) do
+        channels[i] = row.channel
+      end
+    end
+    return { events = events, channels = channels, shared = true }
+  end
+  local ring = active_transport and active_transport._ring
+  if type(ring) ~= "table" then
+    return { channels = channels, shared = false, why = active_transport
+      and "This transport keeps no events that can be listed. With a database connected, they are kept there."
+      or "No event is kept: that takes a database or a transport." }
+  end
+  local seen = {}
+  for i = #ring, 1, -1 do
+    local ev = ring[i]
+    if #events < limit then events[#events + 1] = { id = ev.id, channel = ev.channel, payload = json.encode(ev.payload), ts = ev.ts } end
+    if not seen[ev.channel] then
+      seen[ev.channel] = true
+      channels[#channels + 1] = ev.channel
+    end
+  end
+  return { events = events, channels = channels, shared = false }
+end
+M.PAYLOAD_SHOWN = 8200 -- characters of a payload that recent() reads
+
+-- Every channel there is something to say about, at most `limit`: the names and patterns the app registered, in order,
+-- then `active` ones, then those somebody follows. { { name, pattern, subscribers = number or nil }, ... }
+function M.channels(active, limit)
+  local counts = stream_counter and stream_counter() or nil
+  local out, seen = {}, {}
+  local function add(name)
+    if seen[name] or #out >= limit then return end
+    seen[name] = true
+    out[#out + 1] = { name = name, pattern = M.is_pattern(name) }
+  end
+  for _, rule in ipairs(channel_rules) do add(rule.pattern) end
+  for _, name in ipairs(active) do add(name) end
+  if counts then
+    local followed = str.keys(counts)
+    table.sort(followed)
+    for _, name in ipairs(followed) do add(name) end
+    for _, channel in ipairs(out) do
+      channel.subscribers = 0
+      local pat = compile_pattern(channel.name)
+      for name, n in pairs(counts) do
+        if name:find(pat) then channel.subscribers = channel.subscribers + n end
+      end
+    end
+  end
+  return out
 end
 
 function M.latest_cursor(channels, conn)
@@ -380,6 +499,7 @@ function M.reset()
   connection = "default"
   token_secret = nil
   hub_url = nil
+  stream_counter = nil
   for k, v in pairs(RETENTION_DEFAULTS) do retention[k] = v end
   published_since_prune = {}
 end

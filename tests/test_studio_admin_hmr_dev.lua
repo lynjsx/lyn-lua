@@ -82,9 +82,9 @@ T.test("Studio all 28 API endpoints, DNS rebinding guard, CSRF guard, SQL read-o
   t:post("/_lyn/studio/api/db/query", { sql = "DELETE FROM users" }, SH):assert_status(403)
   t:post("/_lyn/studio/api/db/query", { sql = "UPDATE users SET role='lead'", allowWrite = true }, SH):assert_ok():assert_json({ type = "statement", affected = 1 })
   t:get("/_lyn/studio/api/migrations", SH):assert_ok()
-  t:post("/_lyn/studio/api/migrations/run", {}, SH):assert_ok()
-  t:post("/_lyn/studio/api/migrations/rollback", {}, SH):assert_ok()
-  t:post("/_lyn/studio/api/migrations/run", {}, SH):assert_ok()
+  t:post("/_lyn/studio/api/migrations/run", json.object({}), SH):assert_ok()
+  t:post("/_lyn/studio/api/migrations/rollback", json.object({}), SH):assert_ok()
+  t:post("/_lyn/studio/api/migrations/run", json.object({}), SH):assert_ok()
 
   -- Queue endpoints
   t:get("/_lyn/studio/api/queue", SH):assert_ok()

@@ -1,0 +1,138 @@
+-- Lyn Studio's Schedules page: the scheduled tasks with what is known of their runs, and Run now.
+--
+-- Run now starts `lynlua schedule:run` for one task, a process of its own: the task runs as it does from the scheduler
+-- (nobody is signed in, there is no request), one that ends its process or crashes doesn't take the dev server along,
+-- and a long one goes on when Studio has stopped waiting.
+local ActivityStore = require("lyn.dev.activity_store")
+local CronExpression = require("lyn.schedule.cron_expression")
+local Mask = require("lyn.dev.mask")
+local Process = require("lyn.util.process")
+local Schedule = require("lyn.schedule.schedule")
+local crypto = require("lyn.util.crypto")
+local fs = require("lyn.util.fs")
+local json = require("lyn.util.json")
+local str = require("lyn.util.str")
+
+local M = {}
+
+-- How long Studio waits for the end. The dev server is one process: while it waits itself, nobody else is answered. A
+-- copy of it (dev_server's answer_apart) holds nobody up.
+M.WAIT_MS = 30000
+M.WAIT_ALONE_MS = 3000
+
+local STILL_RUNNING = "Not run: it is still running"
+
+local function or_null(v) if v == nil then return json.null end return v end
+
+-- Where the scheduler of `lynlua schedule:work` has its locks, so that both see the same ones
+function M.use_locks_of(project) Schedule.use_lock_directory(fs.join(project:cache_path(), "schedule-locks")) end
+
+-- What schedules/run takes: the task's position and name, so that the id of a task that was moved or renamed since finds
+-- nothing rather than another one.
+local function id_of(index, task) return index - 1 .. ":" .. str.utf8_sanitize(task.name) end
+
+-- The position of the task with this id, or nil
+function M.find(id)
+  for i, task in ipairs(Schedule.tasks()) do
+    if id_of(i, task) == id then return i end
+  end
+  return nil
+end
+
+function M.list(project, store)
+  M.use_locks_of(project)
+  local tasks, runs, out = Schedule.tasks(), store:runs(), json.array({})
+  local keys = ActivityStore.task_keys(tasks)
+  for i, task in ipairs(tasks) do
+    local readable, expression = pcall(CronExpression.parse, task.expression)
+    local zone = task.tz or Schedule.timezone() or fs.getenv("TZ")
+    local lock, known = Schedule.lock_file(task), runs[keys[i]] or {}
+    out[i] = {
+      id = id_of(i, task),
+      name = task.name,
+      description = task.description ~= "" and task.description or json.null,
+      expression = tostring(task.expression),
+      timezone = zone and zone ~= "" and zone:gsub("^:", "") or json.null, -- null: this computer's local time
+      problem = readable and json.null or Mask.message(tostring(expression):gsub("^[^:]*:%d+: ", "")),
+      nextRun = readable and or_null(expression:next_run_date(nil, task.tz or Schedule.timezone())) or json.null,
+      running = known.running == true or (lock ~= nil and fs.is_locked(lock) == true),
+      lastRun = or_null(known.last),
+    }
+  end
+  return out
+end
+
+local function failed(why) return { ok = false, status = "failed", durationMs = json.null, error = why } end
+
+-- lynlua itself, from where this file is
+local function command()
+  local here = debug.getinfo(1, "S").source:gsub("^@", ""):gsub("lua/lyn/dev/task_runs%.lua$", "")
+  return fs.join(fs.realpath(here ~= "" and here or ".") or here, "bin", "lynlua")
+end
+
+-- Processes nobody waited for to the end: asked again at the next run, so that the system can forget them
+local left = {}
+local function forget_ended()
+  for pid in pairs(left) do
+    if Process.exited(pid) then left[pid] = nil end
+  end
+end
+
+-- Runs the task and waits for its end, but not for longer than wait_ms
+function M.run(project, id, wait_ms)
+  forget_ended()
+  -- The id goes in a file and the result comes back in it: a name can have characters a command line can't
+  local dir = fs.join(project:cache_path(), "studio")
+  if not fs.own_folder(dir) then return failed("The task didn't run: the folder " .. dir .. " can't be written to") end
+  local file = fs.join(dir, "run-" .. crypto.random_hex(12) .. ".json")
+  local written, why = fs.write_new_file(file, json.encode({ id = id }), fs.PRIVATE_FILE_MODE)
+  if not written then return failed("The task didn't run: " .. why) end
+  io.stdout:flush() -- (what the task prints goes to the server's log, after what is there)
+  local started, pid = pcall(Process.spawn, { Process.luajit(), command(), "schedule:run", "--dir=" .. project.root, "--studio=" .. file })
+  if not started then
+    fs.remove(file)
+    return failed("The task didn't run: " .. Mask.message(pid))
+  end
+  local till, code = fs.hrtime_ms() + wait_ms, nil
+  repeat
+    code = Process.exited(pid)
+    if not code then fs.sleep_ms(10) end
+  until code or fs.hrtime_ms() > till
+  local result = json.decode(fs.read_file(file) or "", { null_value = json.null })
+  fs.remove(file) -- and a process that goes on finds out that nobody waits for its result
+  if not code then left[pid] = true end
+  if type(result) == "table" and result.status then return result end
+  if not code then return { ok = true, status = "running", durationMs = json.null, error = json.null } end
+  return failed("The task ended its process (" .. (code > 128 and "signal " .. code - 128 or "exit code " .. code) .. ")")
+end
+
+-- What the process of run() does, after app/boot.lua has registered the tasks
+function M.child(project, file)
+  local request = json.decode(fs.read_file(file) or "")
+  local id = type(request) == "table" and request.id
+  local function answer(result)
+    local f = io.open(file, "r+b") -- (not made again when Studio has stopped waiting and deleted it)
+    if not f then return end
+    local text = json.encode(result)
+    f:write(text, (" "):rep(f:seek("end") - #text)) -- over the request, which may have been longer
+    f:close()
+  end
+  local index = M.find(id)
+  if not index then
+    return answer(failed("`lynlua schedule:run` doesn't know this task: register it in the file that \"bootstrap\" in lyn.json names"))
+  end
+  -- One Run now of a task at a time, also of a task that may overlap: a second click is a mistake
+  local lock = fs.flock_try(fs.join(project:cache_path(), "studio", "run-now-" .. crypto.sha1(id) .. ".lock"))
+  local result = lock and Schedule.run_task(index) or { status = "skipped_overlap" }
+  if result.status == "ok" then
+    answer({ ok = true, status = "ran", durationMs = math.floor(result.duration_ms * 100 + 0.5) / 100, error = json.null })
+  elseif result.status == "error" then
+    answer({ ok = false, status = "failed", durationMs = math.floor(result.duration_ms * 100 + 0.5) / 100,
+      error = ActivityStore.reason(result.error) })
+  else
+    answer({ ok = false, status = "skipped", durationMs = json.null, error = STILL_RUNNING })
+  end
+  fs.flock_unlock(lock)
+end
+
+return M

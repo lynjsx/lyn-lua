@@ -517,6 +517,12 @@ function M.lua_pattern(s)
   return (s:gsub("%%", "%%%%"):gsub("[%^%$%(%)%.%[%]%*%+%-%?]", "%%%0"):gsub("%z", "%%z"))
 end
 
+-- s with every `find` in it, taken as it is, replaced by `by`
+function M.replace_all(s, find, by)
+  if find == "" or not s:find(find, 1, true) then return s end
+  return table.concat(M.split(s, find), by)
+end
+
 function M.contains_value(list, value)
   for _, v in ipairs(list or {}) do
     if v == value then return true end

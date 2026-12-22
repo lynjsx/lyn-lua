@@ -87,6 +87,7 @@ function M:connection_for(channels)
   }
 end
 
+-- Returns the event, and why the hub didn't take it
 function M:publish(channel, event)
   self._seq = self._seq + 1
   local ev = {
@@ -111,7 +112,9 @@ function M:publish(channel, event)
   if self.sender then
     self.sender("POST", self.hub_url, headers, body)
   elseif self.hub_url:match("^https?://") and not self.hub_url:find("127.0.0.1:3000", 1, true) then
-    pcall(Outbound.request, "POST", self.hub_url, { headers = headers, body = body })
+    local ok, res, why = pcall(Outbound.request, "POST", self.hub_url, { headers = headers, body = body })
+    if not ok or not res then return ev, tostring(ok and why or res) end
+    if (tonumber(res.status) or 0) >= 300 then return ev, "The hub answered HTTP " .. tostring(res.status) end
   end
   return ev
 end

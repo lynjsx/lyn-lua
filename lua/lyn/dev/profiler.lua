@@ -486,7 +486,7 @@ function M:record(req, res, route_info, queries, duration_ms, error_msg)
       rpc = rpc or json.null,
     },
     context = {
-      user = type(u) == "table" and { id = u.id, name = u.name, email = u.email, role = u.role } or json.null,
+      user = type(u) == "table" and { id = Auth.account(u).id, name = u.name, email = u.email, role = u.role } or json.null,
       isImpersonating = Auth.is_impersonating(),
       values = json.object(secrets:table(Context.all_values())),
     },

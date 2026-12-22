@@ -13,6 +13,14 @@ local str = require("lyn.util.str")
 
 local M = {}
 
+-- Without the spaces and tabs around it. Nothing else is left out of an address: a line break or a NUL isn't part of one
+local function bare(s)
+  s = tostring(s or "")
+  local from, to = s:find("[^ \t]"), #s
+  while from and s:find("^[ \t]", to) do to = to - 1 end
+  return from and s:sub(from, to) or ""
+end
+
 -- Headers in which proxies name the visitor's address, in the order they are read
 local ADDRESS_HEADERS = {
   "x-forwarded-for", "x-real-ip", "cf-connecting-ip", "true-client-ip", "x-client-ip", "x-cluster-client-ip", "fly-client-ip",
@@ -24,7 +32,7 @@ local ADDRESS_ENDINGS = { "forwarded-for", "real-ip", "connecting-ip", "client-i
 -- 127.0.0.0/8 or ::1, also written ::ffff:127.0.0.1; "localhost" too. Nothing around the address: no brackets, no
 -- zone, no port.
 function M.is_loopback(address)
-  address = str.trim(address):lower()
+  address = bare(address):lower()
   if address ~= "localhost" and address:find("[^%x:%.]") then return false end
   return Security.is_loopback(address)
 end
@@ -32,7 +40,7 @@ end
 -- The name in a Host header, lowercased, without its port or IPv6 brackets. nil when it is no name with maybe a port:
 -- what is left of "localhost:80@evil.test" or "[::1].evil.test" names nothing.
 function M.host_name(host)
-  host = str.trim(host):lower()
+  host = bare(host):lower()
   local address = host:match("^%[([%x:%.]*)%]$") or host:match("^%[([%x:%.]*)%]:%d*$") or host:match("^[%x:%.]*:[%x:%.]*:[%x:%.]*$")
   if address then return Security.parse_ipv6(address) and address or nil end
   local name = host:match("^[^:]*$") or host:match("^([^:]*):%d*$")
@@ -42,7 +50,7 @@ end
 -- Whether a request asks for this computer by name. Every browser and tunnel sends Host; a request without one is a
 -- local program's.
 function M.asks_for_this_computer(req)
-  local host = str.trim(req:header("host"))
+  local host = bare(req:header("host"))
   return host == "" or M.is_local_host(host)
 end
 
@@ -60,8 +68,8 @@ end
 
 -- (one quote alone stays, and makes the value unreadable)
 local function unquote(s)
-  s = str.trim(s)
-  return s:match('^"(.*)"$') or s
+  s = bare(s)
+  return bare(s:match('^"(.*)"$') or s)
 end
 
 -- hops: addresses, maybe with a port. Anything else ("unknown", "_hidden", more than an address) counts as remote: a
@@ -70,8 +78,8 @@ local function has_remote(hops)
   for _, hop in ipairs(hops) do
     hop = unquote(hop)
     if hop ~= "" then
-      local bare = hop:gsub(":%d+$", "")
-      local address = bare:match("^%[([^%[%]]+)%]$") or (not bare:find("[:%[%]]") and bare) or hop
+      local name = hop:gsub(":%d+$", "")
+      local address = name:match("^%[([^%[%]]+)%]$") or (not name:find("[:%[%]]") and name) or hop
       if not M.is_loopback(address) then return true end
     end
   end
@@ -86,23 +94,24 @@ local function has_other_host(names, host)
   return false
 end
 
--- The for= and host= values of a Forwarded header (RFC 7239), or nil when a part of it isn't name=value and nothing
--- else: text after a value, or a quote that isn't closed, can hide what a proxy added.
+-- The for= and host= values of a Forwarded header (RFC 7239), or nil when it doesn't read as name=value pairs from end
+-- to end: text after a value, a quote that isn't closed, a value that isn't there or a line break can hide what a proxy
+-- added. An address that was left empty counts as one, and names nobody at this computer.
 local function forwarded(value)
   local out, i, n = { ["for"] = {}, host = {} }, 1, #value
-  while i <= n do
-    local name, at = value:match("^%s*([^%s;,=\"]+)%s*=%s*()", i)
-    if name then
-      local quoted = value:match('^"[^"\\]*"', at)
-      local found = quoted or value:match('^[^;,%s"]*', at)
-      local values = out[name:lower()]
-      if values then values[#values + 1] = found end
-      i = at + #found
-    end
-    i = value:match("^%s*[;,]()", i) or value:match("^%s*$", i) and n + 1
+  while true do
+    i = value:match("^[ \t;,]*()", i)
+    if i > n then return out end
+    local name, at = value:match("^([%w!#$%%&'*+.^`|~_-]+)[ \t]*=[ \t]*()", i)
+    if not name then return nil end
+    local found = value:match('^"[^"\\]*"', at) or value:match('^[^;,%s"\\]+', at)
+    if not found then return nil end
+    i = value:match("^[ \t]*()[;,]", at + #found) or value:match("^[ \t]*$", at + #found) and n + 1
     if not i then return nil end
+    name = name:lower()
+    if name == "for" and not found:find('[^" \t]') then found = "unknown" end
+    if out[name] then out[name][#out[name] + 1] = found end
   end
-  return out
 end
 
 -- What a header says about the visitor: true when it names one who isn't at this computer
@@ -132,7 +141,7 @@ function M.remote_header(headers)
   for name, value in pairs(headers or {}) do
     name = tostring(name)
     local kind = type(value)
-    value = (kind == "string" or kind == "number") and str.trim(value) or "unreadable"
+    value = (kind == "string" or kind == "number") and bare(value) or "unreadable"
     if name:lower() == "host" then host = M.host_name(value) end
     if value ~= "" then
       local key = M.header_name(name)

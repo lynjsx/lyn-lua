@@ -264,6 +264,13 @@ function M:bind()
   self.unsub_live = Live.on_publish(function(ev)
     self:broadcast_live(ev)
   end)
+  Live.count_streams(function()
+    local counts = {}
+    for _, cl in pairs(self.live_sse_clients) do
+      for channel in pairs(cl.channels) do counts[channel] = (counts[channel] or 0) + 1 end
+    end
+    return counts
+  end)
   return self.bound_port
 end
 
@@ -537,6 +544,7 @@ function M:dispatch_request(cfd, req)
   local apart = false
   req.apart = function()
     apart = self:answer_apart(cfd)
+    req.in_copy = self.is_copy -- (it holds nobody up)
     return apart
   end
   local res = self.app:handle(req)
@@ -796,6 +804,7 @@ function M:stop()
   if self.unsub_live then
     self.unsub_live()
     self.unsub_live = nil
+    require("lyn.live.live").count_streams(nil)
   end
   for _, set in ipairs({ self.pending_clients, self.writers, self.sse_clients, self.live_sse_clients }) do
     for _, fd in ipairs(str.keys(set)) do self:close_client(fd) end

@@ -45,6 +45,24 @@ function M.row(keys, values)
   return setmetatable(values or {}, { __lyn_json_type = "object", __lyn_json_keys = keys })
 end
 
+-- JSON text that decode() has accepted, as a value: encode() writes it as it is, without the white space between its
+-- parts. For what must come out as it went in: a Lua number holds whole numbers up to 2^53 only, and an object has no
+-- order.
+local raw_mt = {}
+function M.raw(text)
+  local out, at = {}, 1
+  while true do
+    local open = text:find('"', at, true)
+    out[#out + 1] = text:sub(at, (open or #text + 1) - 1):gsub("[ \t\r\n]+", "")
+    if not open then break end
+    local close = text:find('["\\]', open + 1)
+    while text:byte(close) == 92 do close = text:find('["\\]', close + 2) end
+    out[#out + 1] = text:sub(open, close)
+    at = close + 1
+  end
+  return setmetatable({ text = table.concat(out) }, raw_mt)
+end
+
 local escape_map = {
   ['"'] = '\\"',
   ['\\'] = '\\\\',
@@ -55,15 +73,16 @@ local escape_map = {
   ['\t'] = '\\t',
 }
 
+local function for_tag(out)
+  return (out:gsub("<", "\\u003c"):gsub(">", "\\u003e"):gsub("&", "\\u0026"):gsub("'", "\\u0027")
+    :gsub("\226\128\168", "\\u2028"):gsub("\226\128\169", "\\u2029")) -- H-27: U+2028/U+2029
+end
+
 local function encode_string(s, hex_tag)
   local out = strutil.utf8_sanitize(s):gsub('[%z\1-\31\\"]', function(c)
     return escape_map[c] or string.format("\\u%04x", c:byte())
   end)
-  if hex_tag then
-    out = out:gsub("<", "\\u003c"):gsub(">", "\\u003e"):gsub("&", "\\u0026"):gsub("'", "\\u0027")
-      :gsub("\226\128\168", "\\u2028"):gsub("\226\128\169", "\\u2029") -- H-27: U+2028/U+2029
-  end
-  return '"' .. out .. '"'
+  return '"' .. (hex_tag and for_tag(out) or out) .. '"'
 end
 
 local function is_sequence(t)
@@ -114,6 +133,7 @@ local function encode_val(v, opts, depth, seen)
   elseif tv == "string" then
     return encode_string(v, opts.hex_tag)
   elseif tv == "table" then
+    if getmetatable(v) == raw_mt then return opts.hex_tag and for_tag(v.text) or v.text end
     if seen[v] then
       error("Circular reference detected during JSON encoding")
     end
