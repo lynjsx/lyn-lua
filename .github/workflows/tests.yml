@@ -1,7 +1,7 @@
 name: tests
 
 # The Lua suite (tests/run.lua: compiler, HTTP, batteries, admin/RBAC, CLI/LSP, demo apps, common hardening) on
-# LuaJIT, plus the browser-runtime tests in Node and a check that runtime/dist is built from runtime/*.js.
+# LuaJIT, the pages of Studio and the Admin Console (tests/js/pages, in Node), plus the browser-runtime tests in Node and a check that runtime/dist is built from runtime/*.js.
 # Lyn Lua needs LuaJIT (it uses the FFI, bit and jit.util); PUC Lua 5.x can't run it, so there is no 5.x job.
 # The FFI loads libsqlite3 (libsqlite3-dev gives the unversioned .so) and, for PBKDF2, libcrypto (OpenSSL).
 on:
@@ -77,6 +77,8 @@ jobs:
           node --version
       - name: live() in several tabs
         run: node tests/live_tabs.mjs
+      - name: Install jsdom (the pages of Studio and the Admin Console run in it)
+        run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Lua tests
         run: luajit tests/run.lua
       - name: Browser runtime tests
@@ -97,7 +99,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
-      - run: npm ci --no-audit --no-fund
+      - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: node runtime/build.mjs
       - run: git diff --exit-code -- runtime/dist
 
@@ -118,6 +120,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y luajit libsqlite3-dev libssl-dev curl
+      - run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Tests with coverage
         shell: bash
         run: luajit tests/coverage.lua | tee coverage.txt

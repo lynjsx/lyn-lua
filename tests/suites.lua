@@ -13,6 +13,7 @@ return {
   "test_studio_contract",
   "test_studio_activity",
   "test_studio_connections",
+  "test_studio_pages",
   "test_studio_remote",
   "test_demo_sandbox",
   "test_profiler",

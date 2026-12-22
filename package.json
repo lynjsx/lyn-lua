@@ -1,11 +1,12 @@
 {
   "private": true,
-  "description": "Only for working on Lyn Lua itself: minifies the browser runtime (runtime/*.js) into runtime/dist. Apps that use Lyn Lua don't need Node.",
+  "description": "Only for working on Lyn Lua itself: minifies the browser runtime (runtime/*.js) into runtime/dist, and has the DOM that the tests of Studio's pages run in. Apps that use Lyn Lua don't need Node.",
   "scripts": {
     "build": "node runtime/build.mjs",
     "watch": "node runtime/build.mjs --watch"
   },
   "devDependencies": {
+    "jsdom": "29.1.1",
     "terser": "5.51.4"
   }
 }
