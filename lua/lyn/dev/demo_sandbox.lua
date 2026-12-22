@@ -37,7 +37,7 @@ local LIMITS = {
 function M.limit(what, value)
   local resource = LIMITS[ffi.os][what]
   if resource and ffi.C.setrlimit(resource, ffi.new("struct lyn_rlimit", value, value)) ~= 0 then
-    error("the limit on " .. what:gsub("_", " ") .. " can't be set", 0)
+    error("Demos aren't run here: the limit on " .. what:gsub("_", " ") .. " can't be set", 0)
   end
 end
 
@@ -113,12 +113,13 @@ function M.shut_in()
       error("Demos aren't run here: macOS's sandbox can't be used", 0)
     end
   elseif by == "filter" then
+    M.limit("open_files", 0) -- (first: the filter doesn't let a limit be set)
     filter()
   end
   -- A last look: whether a folder that everybody may open is refused now, and because it isn't allowed
   local fd = by and ffi.C.open("/", 0) or 0
   if fd >= 0 or ffi.errno() ~= 1 then error("Demos aren't run here: the system doesn't keep them in", 0) end
-  M.limit("open_files", 0)
+  if by == "sandbox" then M.limit("open_files", 0) end -- (after: the sandbox opens files of its own)
 end
 
 return M

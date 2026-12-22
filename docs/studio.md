@@ -1,10 +1,10 @@
 # Lyn Studio (`/_lyn/studio`)
 
-**Lyn Studio** (`lyn.dev.studio`, `lyn.dev.profiler`, and the page in `lua/lyn/dev/ui/`) is a built-in, zero-dependency developer dashboard at `/_lyn/studio` whenever hot reload is active (`./bin/lynlua serve` or `app:studio()`). Its page is the same file in every Lyn port, with dark and light themes. Its **8 tabs** cover the work around your code: trying server functions, the component graph, switching between accounts, browsing SQLite tables, running SQL, migrations and queues, installing components, generating CRUD pages, and what each request cost.
+**Lyn Studio** (`lyn.dev.studio`, `lyn.dev.profiler`, and the page in `lua/lyn/dev/ui/`) is a built-in, zero-dependency developer dashboard at `/_lyn/studio` whenever hot reload is active (`./bin/lynlua serve` or `app:studio()`). Its page is the same file in every Lyn port, with dark and light themes. Its **9 tabs** cover the work around your code: trying server functions, the component graph, switching between accounts, browsing SQLite tables, running SQL, migrations and queues, live events, scheduled tasks and sent mail, installing components, generating CRUD pages, and what each request cost.
 
 ## What You Will Learn
 
-- How to open Lyn Studio and use every one of its **8 top-level tabs**.
+- How to open Lyn Studio and use every one of its **9 top-level tabs**.
 - How to test endpoints and RPCs in the interactive Playground without writing `curl` commands.
 - How dev-only Account Impersonation lets you test RBAC roles in one click.
 - How to catch N+1 SQL queries using the live Request & SQL Profiler.
@@ -22,7 +22,7 @@ Open `http://127.0.0.1:8080/_lyn/studio`. Use the top bar to switch between dark
 
 ---
 
-## Complete Tour of All 8 Studio Tabs
+## Complete Tour of All 9 Studio Tabs
 
 | Tab # | Tab Name | What You Can Inspect & Run |
 | --- | --- | --- |
@@ -31,9 +31,12 @@ Open `http://127.0.0.1:8080/_lyn/studio`. Use the top bar to switch between dark
 | 3 | **Components** | The component graph: every component with its props, what it renders and with which props, the pages and their layouts, and who reads or writes each `context()` and server `Context` value. See [The Component Graph](#the-component-graph) below. |
 | 4 | **Auth & Middleware** | **Account impersonation**, the `project:use(...)` middleware in the order it runs, and which routes are protected and how (`@auth`, `@permission`, `@rate_limit`, `@middleware`, `@service`). |
 | 5 | **Database** | Tables, columns and rows, the **SQL Runner**, **migrations** (run, roll back the last batch), and the **queue**: waiting, delayed, reserved and failed jobs, their progress, **Work Ready Jobs**, **Retry**, **Forget**. |
-| 6 | **UI & Generator** | The built-in **UI kit** (`DataTable`, `Pagination`, `VirtualList`, `CrudPanel`), the **Remote Library** (components of a GitHub repository, installed from the commit you looked at), `.lyn-ui.json` bundles (export and install), and the **CRUD generator** (`make:crud`). |
-| 7 | **Profiler** | The last requests with their time, status, response size, every SQL query with its bindings and its time, and the errors. |
-| 8 | **Diagnostics** | What `./bin/lynlua check` finds, with file, line and column. |
+| 6 | **Activity** | The **Live Hub** (channels and the last events, and a form that sends one), **Schedules** (tasks, their next and last run, **Run now**) and **Sent Mail**. See [The Activity Tab](#the-activity-tab) below. |
+| 7 | **UI & Generator** | The built-in **UI kit** (`DataTable`, `Pagination`, `VirtualList`, `CrudPanel`), the **Remote Library** (components of a GitHub repository, installed from the commit you looked at, with demos you can try: [what a demo can do](ui-components.md#what-a-demo-can-do-on-your-computer)), `.lyn-ui.json` bundles (export and install), and the **CRUD generator** (`make:crud`). |
+| 8 | **Profiler** | The last requests with their time, status, response size, every SQL query with its bindings and its time, and the errors. |
+| 9 | **Diagnostics** | What `./bin/lynlua check` finds, with file, line and column, and every file it looked at. |
+
+No error, statement or header that Studio shows has a password in it: the user and password of an address (`redis://app:S3cr/et@1@cache:6379`), `password=...`, and the values of the secret keys of your `.env` are replaced by dots.
 
 ## The Component Graph
 
@@ -63,6 +66,42 @@ A component's `id` is its full name, the same one the routes and the compiled co
 
 ---
 
+## The Activity Tab
+
+### Live Hub
+
+Lists the channels that pages may follow (`Live.channel("orders:{id}", ...)`, `Live.watch("tasks")`) and those with events, how many pages follow each, and the last 50 events with their payload as it was sent. **Send** publishes a test event as `Live.publish()` does, so every page that follows the channel gets it. It says so when no guard matches the channel, because then no page can follow it.
+
+- Events are kept in the default database (`_lyn_live_events`), so those of `queue:work` and other processes are here too. An app without a database has the events of the server's own process only, and the page says that.
+- The number of followers counts the streams this server holds open. Pages that ask every few seconds instead (under `--split` or OpenResty, or through a proxy that doesn't stream) aren't in it.
+- Events have no names in Lyn Lua, only a channel and a payload.
+
+### Schedules
+
+Lists each task of `Schedule` with its expression, its time zone, when it runs next and how its last run went, whether `lynlua schedule:work`, `schedule:run` or this page ran it. A task whose expression can't be read says why; the others run on. **Run now** runs one, due or not:
+
+- in a process of its own (`lynlua schedule:run` with your `app/boot.lua`), as from the scheduler: nobody is signed in, there is no request, and a task that ends its process or crashes doesn't take the server along;
+- it doesn't count as this minute's run. `:without_overlapping()` is kept, and a second **Run now** of a task that still runs is skipped;
+- Studio waits up to 30 seconds for the end, and answers your other pages meanwhile. A longer task goes on by itself, and its result is in the list later. When the server can't make a copy of itself to wait in (four are waiting already), it waits 3 seconds.
+
+### Sent Mail
+
+Lists the mails that the app handed to its transport, or couldn't, with every recipient, the headers, the text, the names of the attachments, and the HTML as it looks. The links of a mail are listed next to it to be copied: they don't work inside its picture, pictures from the web aren't loaded, and no script runs. It shows what your app gave the mailer: Resend, Postmark and Mailgun [leave out](mail.md#configuring-mail-transports) `cc`, `bcc` and attachments. A transport of your own is `custom` in the list, or what it has as `__name`.
+
+### What Is Kept for These Pages
+
+The last 50 mails (8 MB in all, 256 KiB of each body, for 24 hours) and each task's last run are kept in `.lyn-cache/studio`, in files only your own account can read, so the server, `queue:work` and `schedule:work` show the same. Of an attachment only its name, type and size are kept.
+
+Mails hold sign-in links and people's addresses, so nothing is kept
+
+- in production (`APP_ENV` or `LYN_ENV`);
+- in tests (`lynlua test`, `Mailer.fake()`), or by a script of your own: only by `lynlua serve`, `queue:work`, `schedule:work` and `schedule:run`;
+- when nobody has used Studio for 24 hours, or on another computer than the one the server was started on (the folder may have been copied to a server).
+
+Two containers of one app, a server and a worker, have a host name each, so the worker's mail isn't kept: give both the same `hostname:`.
+
+---
+
 ## Practical Student & Developer Workflows
 
 ### 1. Testing Any Server RPC or JSON Endpoint in Seconds
@@ -88,6 +127,7 @@ In the **Database** tab you can:
 - Browse any table, also one with a name like `order-items`; `NULL` is marked, and binary values show as text with their size.
 - Run one query at a time in the **SQL Runner** (`SELECT status, COUNT(*) AS n FROM tasks GROUP BY status`). It reads only: `SELECT`, `WITH`, `EXPLAIN` and reading `PRAGMA`s run on a connection that can't write. Tick **Allow write queries** for anything else. The first 200 rows show as a table, one column per field; switch to **JSON** for the raw answer.
 - Apply pending migrations or roll back the last batch with one click. They come from lyn.json's `migrations` folder.
+- With more than one connection (`Db.register("reports", { database = ... })`), choose one above the tables. Tables, rows, SQL and migrations are then that connection's, and every heading names it. Its rows are counted only when you open a table. **Run Migrations** and **Rollback** ask once more there, and the connection stands in for the default one while they run, so that a migration's `Schema.create(...)` makes its table there. The queue is always the default connection's.
 - Watch `_lyn_jobs`, `_lyn_job_progress` and `_lyn_failed_jobs`, run the jobs that are ready with **Work Ready Jobs**, or queue failed jobs again. A job retried twice at once runs once.
 
 ### 4. Catching N+1 SQL Queries with the Profiler

@@ -25,6 +25,7 @@ pcall(ffi.cdef, "int fcntl(int fd, int cmd, ...);")
 pcall(ffi.cdef, "int pipe(int fds[2]); long read(int fd, void *buf, size_t count);")
 pcall(ffi.cdef, "int posix_spawn_file_actions_adddup2(void *actions, int fd, int newfd);")
 pcall(ffi.cdef, "int proc_pid_rusage(int pid, int flavor, void *buffer);")
+pcall(ffi.cdef, "int getpagesize(void);")
 
 local M = {}
 local WNOHANG = 1
@@ -93,9 +94,12 @@ function M.spawn_apart(argv, opts)
   return pid[0], pipes and { pipes[1].read, pipes[2].read }
 end
 
--- The bytes of memory a process uses, where the system says so to its parent (macOS); else 0
+-- The bytes of memory a process uses, or 0 where the system doesn't say
 function M.memory_of(pid)
-  if ffi.os ~= "OSX" then return 0 end
+  if ffi.os ~= "OSX" then
+    local pages = (fs.read_file("/proc/" .. pid .. "/statm") or ""):match("^%d+ (%d+)")
+    return tonumber(pages or 0) * ffi.C.getpagesize()
+  end
   local usage = ffi.new("uint64_t[64]")
   return ffi.C.proc_pid_rusage(pid, 0, usage) == 0 and tonumber(usage[9]) or 0 -- (its footprint)
 end
