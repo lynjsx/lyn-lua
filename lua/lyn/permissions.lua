@@ -3,6 +3,7 @@
 local Db = require("lyn.db.db")
 local str = require("lyn.util.str")
 local fs = require("lyn.util.fs")
+local json = require("lyn.util.json")
 
 local M = {}
 
@@ -28,6 +29,9 @@ end
 function M.use_connection(conn)
   connection = conn or "default"
 end
+
+-- Whether there is a database to keep roles, groups and permissions in
+function M.is_connected() return Db.has(connection) end
 
 function M.ensure_tables(conn)
   conn = conn or connection
@@ -82,6 +86,17 @@ function M.ensure_tables(conn)
   end
   tables_ready[conn] = true
   return true
+end
+
+-- All of a change or nothing of it
+local function in_transaction(fn) return Db.transaction(fn, connection) end
+
+-- Whether there are roles to read. A database that can only be read, and has no such tables, has none.
+local function has_roles()
+  if not Db.has(connection) then return false end
+  local ok, err = pcall(M.ensure_tables, connection)
+  if not ok and not tostring(err):lower():find("readonly", 1, true) then error(err, 0) end
+  return ok
 end
 
 function M.define(key, opts)
@@ -158,6 +173,9 @@ local function user_id_of(user)
   return user
 end
 
+-- An id as the tables keep it (tostring() makes "1e+15" of a large one)
+local function id_text(id) return type(id) == "number" and json.encode_number(id) or tostring(id) end
+
 function M.effective_permissions(user)
   if user == nil then
     local Auth = require("lyn.auth.auth")
@@ -166,7 +184,7 @@ function M.effective_permissions(user)
   if user == nil then return {} end
 
   local uid = user_id_of(user)
-  local cache_key = uid ~= nil and tostring(uid) or nil
+  local cache_key = uid ~= nil and id_text(uid) or nil
   if cache_key and user_cache[cache_key] then
     return user_cache[cache_key]
   end
@@ -191,8 +209,8 @@ function M.effective_permissions(user)
   end
 
   -- 2. SQL RBAC (direct user roles + group roles)
-  if uid ~= nil and Db.has(connection) and M.ensure_tables(connection) then
-    local uid_s = tostring(uid)
+  if uid ~= nil and has_roles() then
+    local uid_s = id_text(uid)
     local direct = Db.select([[
       SELECT DISTINCT rp.permission_key
       FROM lyn_user_roles ur
@@ -261,7 +279,7 @@ function M.list_objects()
       source = v.source,
     }
   end
-  if Db.has(connection) and M.ensure_tables(connection) then
+  if has_roles() then
     local rows = Db.select("SELECT key, label, group_name, description, source FROM lyn_permission_objects ORDER BY group_name, key", nil, connection)
     for _, r in ipairs(rows) do
       if not merged[r.key] then
@@ -293,34 +311,185 @@ function M.delete_object(key)
   M.clear_cache()
 end
 
--- Discover permission keys from compiled metadata & .lynl source files
-function M.discover_in_project(project)
-  local found = {}
-  local function record(key, src)
-    if not key or key == "" then return end
-    for part in key:gmatch("[^|]+") do
-      local k = str.trim(part)
-      if k ~= "" and not found[k] then
-        found[k] = true
-        if not defined[k] then
-          M.define(k, { source = src or "discovered" })
+-- ---------------------------------------------------------------------------------------------------------------
+-- What the code of an app checks
+-- ---------------------------------------------------------------------------------------------------------------
+
+local function category_of(key)
+  if key == "*" then return "System" end
+  local first = key:match("^([^.:]+)[.:]")
+  return first and str.humanize(first) or "General"
+end
+
+local function label_of(key)
+  if key == "*" then return "Full Access (All Permissions)" end
+  local parts = {}
+  for part in key:gmatch("[^.:]+") do parts[#parts + 1] = str.humanize(part) end
+  return table.concat(parts, " — ")
+end
+
+local function line_of(code, at)
+  local _, newlines = code:sub(1, at - 1):gsub("\n", "")
+  return newlines + 1
+end
+
+-- The functions of a file with the byte each starts at, to say which one a place is in
+local function functions_in(code)
+  local out = {}
+  for at, name in ("\n" .. code):gmatch("()\n[%l%s]-function%s+([%a_][%w_.:]*)%s*%(") do
+    out[#out + 1] = { at = at, name = name:match("[%w_]+$") }
+  end
+  return out
+end
+
+local function enclosing(functions, at)
+  local name = ""
+  for _, f in ipairs(functions) do
+    if f.at > at then break end
+    name = f.name
+  end
+  return name
+end
+
+-- Whether the code at this byte stands in markup: the last `return` before it begins with a tag
+local function in_markup(code, at)
+  local after
+  for rest_at in code:sub(1, at - 1):gmatch("return()%s*%(?%s*<") do after = rest_at end
+  local last
+  for plain in code:sub(1, at - 1):gmatch("%f[%w_]return()%f[^%w_]") do last = plain end
+  return after ~= nil and after == last
+end
+
+-- Every permission found in one file, as add(key, source, details)
+local function scan(code, file, add)
+  local functions = functions_in(code)
+  local function source(kind, tag, at, component)
+    return { kind = kind, tag = tag, component = component or enclosing(functions, at), file = file, line = line_of(code, at) }
+  end
+  for at, tag, attributes in code:gmatch("()<([%a][%w_.:-]*)(%f[%s][^<>]*)") do
+    for key in attributes:gmatch("%spermission%s*=%s*[\"']([^\"']+)[\"']") do
+      add(key, source(tag:find("^%u") and "jsx_component" or "jsx_tag", "<" .. tag .. " permission>", at))
+    end
+  end
+  for _, name in ipairs({ "is_allowed", "isAllowed", "Permissions.allowed" }) do
+    for at, key in code:gmatch("%f[%w_]()" .. str.lua_pattern(name) .. "%s*%(%s*[\"']([^\"']+)[\"']") do
+      add(key, source(in_markup(code, at) and "jsx_flow" or "component_body", name .. "()", at))
+    end
+  end
+  for at, args, below in code:gmatch("()%-%-%s*@permission%s*(%b())([^\n]*\n[^\n]*)") do
+    local owner = code:sub(at):match("^.-\n[%l%s]-function%s+([%a_][%w_]*)") or ""
+    local details = {}
+    for _, field in ipairs({ "label", "group", "description" }) do
+      details[field] = args:match("%f[%w_]" .. field .. "%s*=%s*\"([^\"]*)\"") or args:match("%f[%w_]" .. field .. "%s*=%s*'([^']*)'")
+    end
+    local key = args:match("^%(%s*[\"']([^\"']+)[\"']") or args:match("%f[%w_]key%s*=%s*[\"']([^\"']+)[\"']")
+    if key and below then
+      add(key, source(owner:find("^%u") and "component_attr" or "function_attr", "-- @permission", at, owner), details)
+    end
+  end
+end
+
+-- Lua files of the app's own, besides its .lynl files
+local function lua_files(project)
+  local out = {}
+  if project.bootstrap_file then out[#out + 1] = project.bootstrap_file end
+  local app = fs.join(project.root, "app")
+  for _, path in ipairs(fs.is_dir(app) and fs.walk(app, function(p) return p:sub(-4) == ".lua" end) or {}) do
+    if path ~= project.bootstrap_file then out[#out + 1] = path end
+  end
+  return out
+end
+
+-- The permissions an app has: what its code asks for (and where), what Permissions.define() names, and what
+-- administrators added. { key, label, category, description, isCustom, sources = { { kind, tag, component, file, line } } }
+function M.catalog(project)
+  local by_key, list = {}, {}
+  local function add(raw, source, details, custom)
+    details = details or {}
+    for part in raw:gmatch("[^|,]+") do
+      local key = str.trim(part)
+      if key ~= "" then
+        local entry = by_key[key]
+        if not entry then
+          entry = { key = key, isCustom = false, sources = {} }
+          by_key[key] = entry
+          list[#list + 1] = entry
         end
+        for to, from in pairs({ label = "label", category = "group", description = "description" }) do
+          if (entry[to] or "") == "" and (details[from] or "") ~= "" then entry[to] = details[from] end
+        end
+        entry.isCustom = entry.isCustom or custom == true
+        entry.sources[#entry.sources + 1] = source
       end
     end
   end
 
-  if project and project.root then
-    local files = fs.walk(project.root, function(p)
-      return p:sub(-5) == ".lynl" or p:sub(-4) == ".lua"
-    end)
-    for _, file in ipairs(files) do
-      if not file:find("/.lyn/", 1, true) and not file:find("/node_modules/", 1, true) then
-        local src = fs.read_file(file) or ""
-        for k in src:gmatch("@permission%s*%(?%s*['\"]([^'\"]+)['\"]") do record(k, "attribute") end
-        for k in src:gmatch("permission%s*=%s*['\"]([^'\"]+)['\"]") do record(k, "jsx") end
-        for k in src:gmatch("is_allowed%s*%(%s*['\"]([^'\"]+)['\"]") do record(k, "code") end
-        for k in src:gmatch("isAllowed%s*%(%s*['\"]([^'\"]+)['\"]") do record(k, "code") end
+  if project then
+    for _, files in ipairs({ project:files(), lua_files(project) }) do
+      for _, path in ipairs(files) do
+        scan((fs.read_file(path) or ""):gsub("\r\n", "\n"), project:display(path), add)
       end
+    end
+  end
+  local names = str.keys(defined)
+  table.sort(names)
+  for _, key in ipairs(names) do
+    -- (what list_objects() and older versions put here without anybody naming it isn't the app's)
+    if defined[key].source == "code" then add(key, { kind = "defined", tag = "Permissions.define()" }, defined[key]) end
+  end
+  if Db.has(connection) and require("lyn.db.schema").has_table("lyn_permission_objects", connection) then
+    for _, row in ipairs(Db.select("SELECT * FROM lyn_permission_objects WHERE source = 'custom' ORDER BY key", nil, connection)) do
+      add(row.key, { kind = "custom", tag = "Admin Custom" },
+        { label = row.label, group = row.group_name, description = row.description }, true)
+    end
+  end
+  for _, entry in ipairs(list) do
+    entry.label = entry.label or label_of(entry.key)
+    entry.category = entry.category or category_of(entry.key)
+    entry.description = entry.description or ""
+  end
+  table.sort(list, function(a, b)
+    local x, y = a.category:lower(), b.category:lower()
+    if x ~= y then return x < y end
+    return a.key < b.key
+  end)
+  return list
+end
+
+-- A permission an administrator adds in the Admin Console, to put in roles. nil and the reason when the key isn't one.
+function M.save_custom(key, details)
+  M.ensure_tables(connection)
+  local clean = str.trim(key):lower()
+  if #clean > 189 or not clean:find("^[a-z0-9][a-z0-9._:*-]*$") then
+    return nil, "Invalid permission key '" .. str.log_safe(key, 100) .. "'. Use lowercase letters, numbers, dots, colons, "
+      .. "underscores, or hyphens (e.g. 'tasks.delete')."
+  end
+  local function given(v, default) return str.trim(v) ~= "" and str.trim(v) or default end
+  local label, category = given(details.label, label_of(clean)), given(details.category, category_of(clean))
+  local description = str.trim(details.description)
+  Db.execute("INSERT OR REPLACE INTO lyn_permission_objects (key, label, group_name, description, source) VALUES (?, ?, ?, ?, 'custom')",
+    { clean, label, category, description }, connection)
+  return { key = clean, label = label, category = category, description = description, isCustom = true }
+end
+
+-- Takes such a permission away, also from the roles that have it. Whether there was one.
+function M.delete_custom(key)
+  M.ensure_tables(connection)
+  key = str.trim(key)
+  local gone = in_transaction(function()
+    Db.execute("DELETE FROM lyn_role_permissions WHERE permission_key = ?", { key }, connection)
+    return Db.execute("DELETE FROM lyn_permission_objects WHERE key = ? AND source = 'custom'", { key }, connection)
+  end)
+  M.clear_cache()
+  return (tonumber(gone) or 0) > 0
+end
+
+-- The keys an app's code and administrators name, each once: { key, label, group, description, source }
+function M.discover_in_project(project)
+  for _, entry in ipairs(M.catalog(project)) do
+    if not defined[entry.key] then
+      defined[entry.key] = { key = entry.key, label = entry.label, group = entry.category, description = entry.description,
+        source = entry.isCustom and "custom" or "discovered" }
     end
   end
   return M.list_objects()
@@ -328,7 +497,7 @@ end
 
 -- Roles CRUD
 function M.list_roles()
-  if not (Db.has(connection) and M.ensure_tables(connection)) then return {} end
+  if not has_roles() then return {} end
   local roles = Db.select("SELECT id, slug, name, description, created_at FROM lyn_roles ORDER BY name, id", nil, connection)
   for _, r in ipairs(roles) do
     local perms = Db.select("SELECT permission_key FROM lyn_role_permissions WHERE role_id = ? ORDER BY permission_key", { r.id }, connection)
@@ -341,42 +510,66 @@ function M.list_roles()
   return roles
 end
 
+-- The short name of a role or group: as it was given, or made from its name ("Sprint Lead" is sprint_lead)
+function M.slug(text)
+  local slug = str.trim(text):lower():gsub("[^%w_-]+", "_"):gsub("^[_-]+", ""):gsub("[_-]+$", "")
+  return slug ~= "" and slug or "custom"
+end
+
+-- The slug to save under. Without one of its own: the one an older version made of the name, when that is there.
+local function slug_for(opts, table_name, default)
+  if type(opts.slug) == "string" and str.trim(opts.slug) ~= "" then return M.slug(opts.slug) end
+  local name = opts.name or default
+  if opts.id then
+    local row = Db.select_one("SELECT slug FROM " .. table_name .. " WHERE id = ?", { opts.id }, connection)
+    if row then return row.slug end
+  end
+  local older = str.slugify(name)
+  if Db.select_one("SELECT id FROM " .. table_name .. " WHERE slug = ?", { older }, connection) then return older end
+  return M.slug(name)
+end
+
 function M.save_role(opts)
   M.ensure_tables(connection)
-  local slug = opts.slug and str.slugify(opts.slug) or str.slugify(opts.name or "role")
-  local name = opts.name or slug
-  local desc = opts.description or ""
-  local role_id = opts.id
-  if role_id then
-    Db.execute("UPDATE lyn_roles SET slug = ?, name = ?, description = ? WHERE id = ?", { slug, name, desc, role_id }, connection)
-  else
-    local existing = Db.select_one("SELECT id FROM lyn_roles WHERE slug = ?", { slug }, connection)
-    if existing then
-      role_id = existing.id
-      Db.execute("UPDATE lyn_roles SET name = ?, description = ? WHERE id = ?", { name, desc, role_id }, connection)
+  local id = in_transaction(function()
+    local slug = slug_for(opts, "lyn_roles", "role")
+    local name = opts.name or slug
+    local desc = opts.description or ""
+    local role_id = opts.id
+    if role_id then
+      Db.execute("UPDATE lyn_roles SET slug = ?, name = ?, description = ? WHERE id = ?", { slug, name, desc, role_id }, connection)
     else
-      Db.execute("INSERT INTO lyn_roles (slug, name, description) VALUES (?, ?, ?)", { slug, name, desc }, connection)
-      role_id = Db.last_insert_id(connection)
-    end
-  end
-  if type(opts.permissions) == "table" then
-    Db.execute("DELETE FROM lyn_role_permissions WHERE role_id = ?", { role_id }, connection)
-    for _, k in ipairs(opts.permissions) do
-      if type(k) == "string" and k ~= "" then
-        Db.execute("INSERT OR IGNORE INTO lyn_role_permissions (role_id, permission_key) VALUES (?, ?)", { role_id, k }, connection)
+      local existing = Db.select_one("SELECT id FROM lyn_roles WHERE slug = ?", { slug }, connection)
+      if existing then
+        role_id = existing.id
+        Db.execute("UPDATE lyn_roles SET name = ?, description = ? WHERE id = ?", { name, desc, role_id }, connection)
+      else
+        Db.execute("INSERT INTO lyn_roles (slug, name, description) VALUES (?, ?, ?)", { slug, name, desc }, connection)
+        role_id = Db.last_insert_id(connection)
       end
     end
-  end
+    if type(opts.permissions) == "table" then
+      Db.execute("DELETE FROM lyn_role_permissions WHERE role_id = ?", { role_id }, connection)
+      for _, k in ipairs(opts.permissions) do
+        if type(k) == "string" and k ~= "" then
+          Db.execute("INSERT OR IGNORE INTO lyn_role_permissions (role_id, permission_key) VALUES (?, ?)", { role_id, k }, connection)
+        end
+      end
+    end
+    return role_id
+  end)
   M.clear_cache()
-  return role_id
+  return id
 end
 
 function M.delete_role(role_id)
   M.ensure_tables(connection)
-  Db.execute("DELETE FROM lyn_role_permissions WHERE role_id = ?", { role_id }, connection)
-  Db.execute("DELETE FROM lyn_group_roles WHERE role_id = ?", { role_id }, connection)
-  Db.execute("DELETE FROM lyn_user_roles WHERE role_id = ?", { role_id }, connection)
-  Db.execute("DELETE FROM lyn_roles WHERE id = ?", { role_id }, connection)
+  in_transaction(function()
+    Db.execute("DELETE FROM lyn_role_permissions WHERE role_id = ?", { role_id }, connection)
+    Db.execute("DELETE FROM lyn_group_roles WHERE role_id = ?", { role_id }, connection)
+    Db.execute("DELETE FROM lyn_user_roles WHERE role_id = ?", { role_id }, connection)
+    Db.execute("DELETE FROM lyn_roles WHERE id = ?", { role_id }, connection)
+  end)
   M.clear_cache()
 end
 
@@ -388,19 +581,29 @@ function M.assign_role_to_user(user_id, role_id_or_slug)
     if not r then error("Unknown role slug: " .. rid) end
     rid = r.id
   end
-  Db.execute("INSERT OR IGNORE INTO lyn_user_roles (user_id, role_id) VALUES (?, ?)", { tostring(user_id), rid }, connection)
+  Db.execute("INSERT OR IGNORE INTO lyn_user_roles (user_id, role_id) VALUES (?, ?)", { id_text(user_id), rid }, connection)
   M.clear_cache()
 end
 
 function M.revoke_role_from_user(user_id, role_id)
   M.ensure_tables(connection)
-  Db.execute("DELETE FROM lyn_user_roles WHERE user_id = ? AND role_id = ?", { tostring(user_id), role_id }, connection)
+  Db.execute("DELETE FROM lyn_user_roles WHERE user_id = ? AND role_id = ?", { id_text(user_id), role_id }, connection)
   M.clear_cache()
+end
+
+-- The ids of the roles a user has been given themselves, not by way of a group
+function M.direct_role_ids(user_id)
+  if not has_roles() then return {} end
+  local out = {}
+  for _, row in ipairs(Db.select("SELECT role_id FROM lyn_user_roles WHERE user_id = ? ORDER BY role_id", { id_text(user_id) }, connection)) do
+    out[#out + 1] = row.role_id
+  end
+  return out
 end
 
 -- User Groups CRUD
 function M.list_groups()
-  if not (Db.has(connection) and M.ensure_tables(connection)) then return {} end
+  if not has_roles() then return {} end
   local groups = Db.select("SELECT id, slug, name, description, created_at FROM lyn_user_groups ORDER BY name, id", nil, connection)
   for _, g in ipairs(groups) do
     local roles = Db.select("SELECT role_id FROM lyn_group_roles WHERE group_id = ? ORDER BY role_id", { g.id }, connection)
@@ -415,43 +618,48 @@ end
 
 function M.save_group(opts)
   M.ensure_tables(connection)
-  local slug = opts.slug and str.slugify(opts.slug) or str.slugify(opts.name or "group")
-  local name = opts.name or slug
-  local desc = opts.description or ""
-  local gid = opts.id
-  if gid then
-    Db.execute("UPDATE lyn_user_groups SET slug = ?, name = ?, description = ? WHERE id = ?", { slug, name, desc, gid }, connection)
-  else
-    local existing = Db.select_one("SELECT id FROM lyn_user_groups WHERE slug = ?", { slug }, connection)
-    if existing then
-      gid = existing.id
-      Db.execute("UPDATE lyn_user_groups SET name = ?, description = ? WHERE id = ?", { name, desc, gid }, connection)
+  local id = in_transaction(function()
+    local slug = slug_for(opts, "lyn_user_groups", "group")
+    local name = opts.name or slug
+    local desc = opts.description or ""
+    local gid = opts.id
+    if gid then
+      Db.execute("UPDATE lyn_user_groups SET slug = ?, name = ?, description = ? WHERE id = ?", { slug, name, desc, gid }, connection)
     else
-      Db.execute("INSERT INTO lyn_user_groups (slug, name, description) VALUES (?, ?, ?)", { slug, name, desc }, connection)
-      gid = Db.last_insert_id(connection)
+      local existing = Db.select_one("SELECT id FROM lyn_user_groups WHERE slug = ?", { slug }, connection)
+      if existing then
+        gid = existing.id
+        Db.execute("UPDATE lyn_user_groups SET name = ?, description = ? WHERE id = ?", { name, desc, gid }, connection)
+      else
+        Db.execute("INSERT INTO lyn_user_groups (slug, name, description) VALUES (?, ?, ?)", { slug, name, desc }, connection)
+        gid = Db.last_insert_id(connection)
+      end
     end
-  end
-  if type(opts.role_ids) == "table" then
-    Db.execute("DELETE FROM lyn_group_roles WHERE group_id = ?", { gid }, connection)
-    for _, rid in ipairs(opts.role_ids) do
-      Db.execute("INSERT OR IGNORE INTO lyn_group_roles (group_id, role_id) VALUES (?, ?)", { gid, rid }, connection)
+    if type(opts.role_ids) == "table" then
+      Db.execute("DELETE FROM lyn_group_roles WHERE group_id = ?", { gid }, connection)
+      for _, rid in ipairs(opts.role_ids) do
+        Db.execute("INSERT OR IGNORE INTO lyn_group_roles (group_id, role_id) VALUES (?, ?)", { gid, rid }, connection)
+      end
     end
-  end
-  if type(opts.member_ids) == "table" then
-    Db.execute("DELETE FROM lyn_user_group_members WHERE group_id = ?", { gid }, connection)
-    for _, uid in ipairs(opts.member_ids) do
-      Db.execute("INSERT OR IGNORE INTO lyn_user_group_members (group_id, user_id) VALUES (?, ?)", { gid, tostring(uid) }, connection)
+    if type(opts.member_ids) == "table" then
+      Db.execute("DELETE FROM lyn_user_group_members WHERE group_id = ?", { gid }, connection)
+      for _, uid in ipairs(opts.member_ids) do
+        Db.execute("INSERT OR IGNORE INTO lyn_user_group_members (group_id, user_id) VALUES (?, ?)", { gid, id_text(uid) }, connection)
+      end
     end
-  end
+    return gid
+  end)
   M.clear_cache()
-  return gid
+  return id
 end
 
 function M.delete_group(group_id)
   M.ensure_tables(connection)
-  Db.execute("DELETE FROM lyn_group_roles WHERE group_id = ?", { group_id }, connection)
-  Db.execute("DELETE FROM lyn_user_group_members WHERE group_id = ?", { group_id }, connection)
-  Db.execute("DELETE FROM lyn_user_groups WHERE id = ?", { group_id }, connection)
+  in_transaction(function()
+    Db.execute("DELETE FROM lyn_group_roles WHERE group_id = ?", { group_id }, connection)
+    Db.execute("DELETE FROM lyn_user_group_members WHERE group_id = ?", { group_id }, connection)
+    Db.execute("DELETE FROM lyn_user_groups WHERE id = ?", { group_id }, connection)
+  end)
   M.clear_cache()
 end
 
@@ -463,22 +671,22 @@ function M.add_user_to_group(user_id, group_id_or_slug)
     if not g then error("Unknown group slug: " .. gid) end
     gid = g.id
   end
-  Db.execute("INSERT OR IGNORE INTO lyn_user_group_members (group_id, user_id) VALUES (?, ?)", { gid, tostring(user_id) }, connection)
+  Db.execute("INSERT OR IGNORE INTO lyn_user_group_members (group_id, user_id) VALUES (?, ?)", { gid, id_text(user_id) }, connection)
   M.clear_cache()
 end
 
 function M.remove_user_from_group(user_id, group_id)
   M.ensure_tables(connection)
-  Db.execute("DELETE FROM lyn_user_group_members WHERE group_id = ? AND user_id = ?", { group_id, tostring(user_id) }, connection)
+  Db.execute("DELETE FROM lyn_user_group_members WHERE group_id = ? AND user_id = ?", { group_id, id_text(user_id) }, connection)
   M.clear_cache()
 end
 
 function M.inspect_user(user_or_id)
   local uid = user_id_of(user_or_id)
-  local uid_s = tostring(uid or "")
+  local uid_s = uid ~= nil and id_text(uid) or ""
   local direct_roles = {}
   local groups = {}
-  if Db.has(connection) and M.ensure_tables(connection) then
+  if has_roles() then
     direct_roles = Db.select([[
       SELECT r.id, r.slug, r.name FROM lyn_user_roles ur
       JOIN lyn_roles r ON r.id = ur.role_id WHERE ur.user_id = ? ORDER BY r.name

@@ -22,10 +22,10 @@ local Response = require("lyn.http.response")
 local RpcError = require("lyn.runtime.rpc_error")
 local Scaffold = require("lyn.ui.scaffold")
 local Schema = require("lyn.db.schema")
-local Security = require("lyn.http.security")
 local ServiceAuth = require("lyn.service.service_auth")
 local SharedUi = require("lyn.dev.shared_ui")
 local SqlGuard = require("lyn.dev.sql_guard")
+local ToolHost = require("lyn.http.tool_host")
 local UiKit = require("lyn.ui.ui_kit")
 local Version = require("lyn.version")
 local fs = require("lyn.util.fs")
@@ -72,52 +72,19 @@ end
 -- Who may ask
 -- ---------------------------------------------------------------------------------------------------------------
 
-function M:_allowed_host_names()
-  local names = {}
-  local function add(host)
-    local name = LocalVisitor.host_name(host)
-    if name then names[name] = true end
-  end
-  for _, h in ipairs(self.allowed_hosts) do add(h) end
-  for h in tostring(Env.get(M.HOSTS_ENV) or ""):gmatch("[^,]+") do add(h) end
-  return names
-end
-
-local DEFAULT_PORT = { http = "80", https = "443" }
-
--- "example.com:443" of an Origin, or nil when it isn't one
-local function origin_host(origin)
-  local scheme, authority = origin:match("^(%a[%w+.-]*)://([^/?#@]+)$")
-  if not scheme then return nil end
-  authority = authority:lower()
-  if authority:find(":%d+$") and (authority:find("^%[") or not authority:find(":.*:")) then return authority, scheme end
-  return authority .. ":" .. (DEFAULT_PORT[scheme:lower()] or ""), scheme
-end
-
--- An Origin that isn't this server's own. ("null" is a page without one, such as a sandboxed frame: _studio_call
+-- An Origin that isn't this server's own. ("null" is a page without one, such as a sandboxed frame: studio_call
 -- refuses it.)
 local function origin_problem(req)
-  local origin = req:header("origin")
-  if not origin or origin == "null" then return nil end
-  local from, scheme = origin_host(origin)
-  local host = str.trim(req:header("host")):lower()
-  if from and not host:find(":%d+$") then host = host .. ":" .. (DEFAULT_PORT[scheme:lower()] or "") end
-  if from and from == host then return nil end
+  if req:header("origin") == "null" or ToolHost.same_origin(req) then return nil end
   return failed("Cross-origin requests to Lyn Studio are not allowed", 403)
 end
 
 function M:_host_problem(req)
-  local allowed = self:_allowed_host_names()
+  local allowed = ToolHost.allowed(self.allowed_hosts, M.HOSTS_ENV)
   if self.guard ~= nil and next(allowed) == nil then return nil end
-  local raw = str.trim(req:header("host"))
-  if raw == "" then return nil end
-  local name = LocalVisitor.host_name(raw)
-  if name and allowed[name] then return nil end
-  if name and self.guard == nil
-    and (name == "localhost" or str.ends_with(name, ".localhost") or Security.parse_ip(name) ~= nil) then
-    return nil
-  end
-  return failed("Lyn Studio doesn't answer to the host name '" .. str.log_safe(name or raw, 200)
+  local unknown = ToolHost.unknown(req, allowed, self.guard == nil)
+  if not unknown then return nil end
+  return failed("Lyn Studio doesn't answer to the host name '" .. unknown
     .. "': only to localhost, *.localhost, IP addresses, and the names in " .. M.HOSTS_ENV .. ".", 403)
 end
 
@@ -146,8 +113,7 @@ end
 -- A call by Studio's own page: the header can't be sent from another website
 local function studio_call(req)
   if req:header(M.HEADER) ~= "1" then return failed("Missing " .. M.HEADER .. " header", 403) end
-  local site = str.trim(req:header("sec-fetch-site")):lower()
-  if site ~= "" and site ~= "same-origin" and site ~= "none" then
+  if not ToolHost.same_site(req) then
     return failed("Cross-site requests to Lyn Studio are not allowed", 403)
   end
   if req:header("origin") == "null" then return failed("Null Origin is not allowed", 403) end
@@ -514,7 +480,7 @@ actions["queue"] = { read, function()
   local errors = {}
   for i, p in ipairs(Queue.recent_progress(25)) do
     progress[i] = { jobId = p.job_id, queue = p.queue, name = p.name, status = p.status, progress = tonumber(p.progress) or 0,
-      message = or_null(p.message), error = or_null(p.error), updatedAt = tonumber(p.updated_at) or 0 }
+      message = p.message or "", result = or_null(p.result), error = or_null(p.error), updatedAt = tonumber(p.updated_at) or 0 }
   end
   local waiting = Queue.list(50)
   for _, j in ipairs(waiting) do
@@ -531,9 +497,9 @@ actions["queue"] = { read, function()
       createdAt = tonumber(j.created_at) or 0 }
   end
   for i, f in ipairs(Queue.failed(50)) do
-    failures[i] = { id = f.id, queue = f.queue, name = f.name, payload = payload_of(f), attempts = tonumber(f.attempts) or 0,
-      maxAttempts = tonumber(f.max_attempts) or 0, exception_class = f.error_type or "error", error_message = f.error or "",
-      failedAt = tonumber(f.failed_at) or 0 }
+    failures[i] = { id = f.id, queue = f.queue, name = f.name, payload = f.payload or "{}", attempts = tonumber(f.attempts) or 0,
+      exception_class = f.error_type or "error", error_message = f.error or "", trace = json.null,
+      failed_at = tonumber(f.failed_at) or 0 }
   end
   return { connected = true, initialized = true, stats = queue_stats(), jobs = jobs, failed = failures, progress = progress }
 end }

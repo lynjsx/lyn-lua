@@ -122,7 +122,7 @@ function M:hot(public_dir)
   self:studio()
   if not self._admin then
     self._admin = AdminPanel.new(self.project, {
-      allow_loopback_dev = not AdminPanel.has_env_credentials(),
+      allow_loopback_dev = true,
       rpc_path = self.rpc_path,
       studio_url = function() return self._studio and "/_lyn/studio" or nil end,
     })
@@ -164,6 +164,7 @@ function M:admin(opts)
     auto_discover = opts.auto_discover ~= false,
     include_all = opts.include_all == true,
     allow_loopback_dev = not has_auth,
+    development = function() return self._hmr ~= nil end,
     allowed_hosts = opts.allowed_hosts or {},
     prefix = opts.prefix or AdminPanel.PREFIX,
     rpc_path = self.rpc_path,

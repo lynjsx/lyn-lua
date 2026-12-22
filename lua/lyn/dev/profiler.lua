@@ -429,11 +429,11 @@ function M:record(req, res, route_info, queries, duration_ms, error_msg)
     params = {
       route = route.params,
       query = json.object(redact_table(req.query or {})),
-      body = body,
-      rpc = rpc,
+      body = body == nil and json.null or body,
+      rpc = rpc or json.null,
     },
     context = {
-      user = type(u) == "table" and { id = u.id, name = u.name, email = u.email, role = u.role } or nil,
+      user = type(u) == "table" and { id = u.id, name = u.name, email = u.email, role = u.role } or json.null,
       isImpersonating = Auth.is_impersonating(),
       values = json.object(redact_table(Context.all_values())),
     },
@@ -442,7 +442,7 @@ function M:record(req, res, route_info, queries, duration_ms, error_msg)
       status = res.status,
       size = #(res.body or ""),
       headers = secrets:headers(res.headers),
-      preview = response_preview(res, secrets),
+      preview = response_preview(res, secrets) or json.null,
     },
   }
 

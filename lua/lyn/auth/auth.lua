@@ -121,6 +121,8 @@ local function fingerprint(row)
   return Signing.mac("auth-session", tostring(row[config.id_column]) .. "\n" .. stored)
 end
 
+M.fingerprint = fingerprint
+
 local function put_fingerprint(key, row)
   local fp = fingerprint(row)
   if fp then Session.put(key, fp) else Session.forget(key) end
@@ -147,6 +149,28 @@ function M.public_row(user)
   return out
 end
 
+-- Whether `password` is this account's. Without an account, or for one without a password (social login), it takes the
+-- same time: how long a refusal takes says nothing about who has an account.
+function M.check_password(row, password)
+  password = tostring(password or "")
+  local stored = row and row[config.password_column]
+  if type(stored) ~= "string" or stored == "" then
+    M.verify(password, get_dummy_hash())
+    return false
+  end
+  if not M.verify(password, stored) then return false end
+  if M.needs_rehash(stored) then
+    local fresh = M.hash(password)
+    pcall(function()
+      require("lyn.db.db").table(config.table, config.connection)
+        :where(config.id_column, row[config.id_column])
+        :update({ [config.password_column] = fresh })
+    end)
+    row[config.password_column] = fresh
+  end
+  return true
+end
+
 function M.attempt(identity, password)
   local Db = require("lyn.db.db")
   if not Db.has(config.connection) then return nil end
@@ -155,28 +179,7 @@ function M.attempt(identity, password)
   local row = Db.table(config.table, config.connection)
     :where(config.identity_column, identity)
     :first()
-  if not row then
-    -- Constant-time dummy verify prevents user-enumeration timing attacks
-    M.verify(tostring(password or ""), get_dummy_hash())
-    return nil
-  end
-  local stored = row[config.password_column]
-  if type(stored) ~= "string" or stored == "" then -- an account without a password (social login): same time, no login
-    M.verify(tostring(password or ""), get_dummy_hash())
-    return nil
-  end
-  if not M.verify(tostring(password or ""), stored) then
-    return nil
-  end
-  if M.needs_rehash(stored) then
-    local fresh = M.hash(tostring(password))
-    pcall(function()
-      Db.table(config.table, config.connection)
-        :where(config.id_column, row[config.id_column])
-        :update({ [config.password_column] = fresh })
-    end)
-    row[config.password_column] = fresh
-  end
+  if not M.check_password(row, password) then return nil end
   M.login(row)
   return row
 end
@@ -366,8 +369,8 @@ function M.gates()
   return gates
 end
 
-function M.can(ability, ...)
-  local user = M.user()
+-- What Auth.can() says of the user who is signed in, for any user
+function M.user_can(user, ability, ...)
   if not user then return false end
   if gates[ability] then
     return gates[ability](user, ...) == true
@@ -375,6 +378,10 @@ function M.can(ability, ...)
   -- Fallback to granular RBAC Permissions
   local Permissions = require("lyn.permissions")
   return Permissions.allowed(ability, user)
+end
+
+function M.can(ability, ...)
+  return M.user_can(M.user(), ability, ...)
 end
 
 function M.authorize(ability, ...)

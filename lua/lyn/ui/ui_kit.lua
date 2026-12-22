@@ -151,10 +151,10 @@ function M.export_bundle(project, file_path, opts)
     local name = field("name", fs.basename(path, EXT))
     name = M.component_name(name) or error("Invalid component name: '" .. str.log_safe(name, 100) .. "'", 0)
     return { bundle = {
-      schema = M.SCHEMA, language = "lua", name = name, version = field("version", "1.0.0"),
+      schema = M.SCHEMA, name = name, version = field("version", "1.0.0"),
       description = field("description", "Shareable Lyn UI component (" .. name .. ")"), author = field("author", ""),
       license = field("license", "MIT"), tags = json.array(type(opts.tags) == "table" and opts.tags or { "lyn-ui" }),
-      file = fs.basename(path), components = names, source = source, requires = #requires > 0 and requires or nil,
+      components = names, source = source, requires = #requires > 0 and requires or nil,
     } }
   end)
 end

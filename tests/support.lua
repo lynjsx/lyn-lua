@@ -3,6 +3,7 @@ local AppTester = require("lyn.testing.app_tester")
 local Env = require("lyn.config.env")
 local Lyn = require("lyn")
 local ProjectConfig = require("lyn.config.project_config")
+local Shapes = require("shapes")
 local Signing = require("lyn.auth.signing")
 local fs = require("lyn.util.fs")
 local json = require("lyn.util.json")
@@ -61,8 +62,9 @@ local function merged(a, b)
   return out
 end
 
--- (a null of the answer is json.null, not a missing field)
-local function call(t, uri, body, headers)
+-- (A null of the answer is json.null, not a missing field.) What answers with 200 is compared with the contract
+local function call(t, api, action, body, headers)
+  local uri = "/_lyn/" .. api .. "/api/" .. action
   local response
   if body == nil then
     response = t:get(uri, headers)
@@ -71,19 +73,23 @@ local function call(t, uri, body, headers)
     response = t:post(uri, body, headers)
   end
   response.json = function(self) return (json.decode(self.body, { null_value = json.null })) end
+  if response.status == 200 then
+    local problem = Shapes.problem(api, action:match("^[^?]*"), response:json())
+    if problem then error("the answer isn't the documented one: " .. problem, 3) end
+  end
   return response
 end
 
 -- A call of Studio's page: GET without a body, POST with one
 function M.studio(t, action, body, headers)
-  return call(t, "/_lyn/studio/api/" .. action, body, merged(STUDIO, headers))
+  return call(t, "studio", action, body, merged(STUDIO, headers))
 end
 
 local ADMIN = { ["X-Lyn-Admin"] = "1", ["Sec-Fetch-Site"] = "same-origin", Origin = "http://localhost:8000" }
 
 -- A call of the Admin Console's page
 function M.admin(t, action, body, headers)
-  return call(t, "/_lyn/admin/api/" .. action, body, merged(ADMIN, headers))
+  return call(t, "admin", action, body, merged(ADMIN, headers))
 end
 
 -- The names of a table's fields, sorted: what a JSON object has in it
