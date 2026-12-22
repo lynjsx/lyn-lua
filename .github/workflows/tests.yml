@@ -102,22 +102,25 @@ jobs:
       - run: git diff --exit-code -- runtime/dist
 
   coverage:
-    # Informational: line coverage is about 84% today, below the 98% target tests/coverage.lua defaults to, so this
-    # job reports it (--min=0) and only fails if a test fails. The pass/fail gate is the `test` job above.
-    name: Line coverage (report only)
+    # The same suites with every line of lua/lyn counted: fails when a test fails, or when coverage drops below MINIMUM
+    # in tests/coverage.lua (just under what it was measured at here).
+    name: Line coverage
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
       - name: System packages
         run: |
           sudo apt-get update
           sudo apt-get install -y luajit libsqlite3-dev libssl-dev curl
-      - name: Coverage report
+      - name: Tests with coverage
         shell: bash
-        run: luajit tests/coverage.lua --min=0 | tee coverage.txt
+        run: luajit tests/coverage.lua | tee coverage.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

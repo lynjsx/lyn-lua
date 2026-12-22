@@ -210,7 +210,7 @@ Also install OpenSSL's `libcrypto` on the server if it isn't there (it almost al
 | Change | Since | What you do |
 | --- | --- | --- |
 | **`Lyn.reset_all()` resets every module** (database, session, auth, signing keys, permissions, queue, live, schedule, storage, mail, mesh, OAuth, outbound, security settings, limits, config, env). | v0.1.0 | Call it between tests that set Lyn up differently. ([Resetting Lyn between tests](testing.md#resetting-lyn-between-tests)) |
-| **`luajit tests/run.lua` is the test command**; line coverage (`tests/coverage.lua`) is reported, not gated (about 84% against its 98% default). | v0.1.0 | Use `tests/run.lua` in your CI. ([Testing](testing.md)) |
+| **`luajit tests/run.lua` is the test command**; `tests/coverage.lua` runs the same tests and measures the lines they reach. | v0.1.0 | Use `tests/run.lua` in your CI. ([Testing](testing.md)) |
 | **`libsqlite3` is loaded at the first query**, not when Lyn is required, so `LYN_SQLITE_LIB` can come from `.env`, and an app that never touches the database runs without it. | v0.3.0 | Nothing. |
 | **`load` / `loadfile` accept text only**: bytecode files are refused. | v0.3.0 | Ship `.lua` sources. |
 | **The default component repository is `lynjsx/lua-component`**; `make:crud` leaves out password and token columns. | v0.3.0 | Nothing. ([UI Kit](ui-components.md)) |
@@ -277,6 +277,11 @@ Studio, the Admin Console, the project layout and `lyn.json` are now the same in
 | Role and group slugs the console makes have `_` (`tech_lead`); those you have keep theirs | v0.8.0 | Nothing |
 | `RemoteRegistry` and `UiKit.install_bundle` raise when something is wrong, and components larger than 200,000 bytes are refused | v0.8.0 | Wrap calls of your own in `pcall` |
 | Component bundles have no `file` and `language` any more; older bundles install as before | v0.8.0 | Nothing |
+| Markup in a plain function (`local function badge(t) return <b>{t}</b> end`) escapes text once. It was escaped twice: `&` showed as `&amp;` | v0.8.0 | Remove workarounds such as `RawHtml.new` around such text |
+| A model's attribute set to `nil` is saved as `NULL`. It was left as it was | v0.8.0 | Check code that sets attributes to `nil` and saves |
+| `-x ^ 2` in the browser is `-(x ^ 2)`, as on the server | v0.8.0 | Nothing |
+| `Message:component()` sends mail; it raised an error | v0.8.0 | Nothing |
+| A `-- comment` after the code in `{...}` compiles, and a tag left open at the end of a file is a compile error that names it | v0.8.0 | Nothing |
 
 ### Reactive `if`s
 

@@ -4,7 +4,7 @@ Good tests let junior developers refactor confidently without breaking login flo
 
 1. **`AppTester` & `TestResponse`** (`lyn.testing.app_tester`, `lyn.testing.test_response`): Stateful in-process HTTP + RPC + cookie-jar + `acting_as()` testing that runs hundreds of requests per second without opening TCP sockets.
 2. **`BrowserSession`** (`lyn.testing.browser_session`): Headless Node.js Fake-DOM E2E runner (`tests/js/fake-browser.js` + `tests/js/fake-dom.js`) that hydrates real compiled `.lynl` HTML + JS islands and clicks buttons, fills inputs, and verifies live DOM updates.
-3. **Exact LuaJIT Bytecode Line Coverage** (`tests/coverage.lua`): Measures every executable line across `lua/lyn/**/*.lua` (about 84% today; the gate defaults to 98%, so CI reports it with `--min=0`).
+3. **Exact LuaJIT Bytecode Line Coverage** (`tests/coverage.lua`): Measures every executable line across `lua/lyn/**/*.lua` (97.6% today; CI fails below the minimum in that file).
 4. **Browser Runtime JS Test Suite** (`tests/test_browser_js_runtime.mjs`): Verifies the JavaScript browser runtime (`lyn.js`, `nav.js`, `hmr.js`, `live.js`, `call.js`, `context.js`, `lua.js`).
 
 ## What You Will Learn
@@ -23,8 +23,8 @@ From the `lyn-lua` repository root:
 # Run all Lua test suites (what CI gates on)
 luajit tests/run.lua
 
-# The same with line coverage, as a report
-luajit tests/coverage.lua --min=0
+# The same with line coverage (CI fails when it drops)
+luajit tests/coverage.lua
 
 # Run a single test suite by name
 luajit tests/run.lua test_db_and_orm
@@ -47,6 +47,10 @@ The built-in Lua suites (`tests/suites.lua`) are:
 - `test_common_hardening`, `test_hardening_round2`, `test_hardening_round3` (security regressions)
 - `test_doc_challenge`, `test_reactive_if`, `test_align_bugs`
 - `test_cache`, `test_tokens`, `test_schedule_work`, `test_middleware`, `test_smtp_tls`, `test_split`, `test_app_testing`, `test_build_out`
+- `test_project_format` (the project folder and lyn.json), `test_studio_contract`, `test_studio_graph`, `test_studio_remote`, `test_profiler`, `test_local_visitor`, `test_at_once` (Studio)
+- `test_admin_contract`, `test_admin_access`, `test_admin_rbac` (the Admin Console)
+- `test_language`, `test_calls`, `test_models`, `test_generators`, `test_commands`, `test_dev_server`, `test_app_http`, `test_db_retry`, `test_edges`, `test_lsp_host_checks`
+- `test_docs` (the guides' code compiles and their links lead somewhere)
 
 ---
 
@@ -225,7 +229,7 @@ The test suites copy `examples/` to a temporary folder before running the demo a
 
 ## How `tests/coverage.lua` Measures Exact Line Coverage
 
-Coverage is a report, not a gate: line coverage is about 84%, below the script's default `--min` of 98%, so CI runs `luajit tests/coverage.lua --min=0` and uploads the report, and passes or fails on `luajit tests/run.lua`.
+CI runs `luajit tests/coverage.lua`, uploads the report and fails when a test fails or when coverage is below `MINIMUM`, at the top of the file. `--min=PCT` asks for another minimum (`--min=0` only reports). Programs that the tests start (`lynlua serve`, workers, a component's demo) are counted too. Suites can run side by side: give each `luajit tests/coverage.lua <suite> --hits=<folder>` the same folder, then `luajit tests/coverage.lua --report --hits=<folder>`.
 
 Unlike rough regex tools, `tests/coverage.lua` disables JIT (`jit.off()`), attaches `debug.sethook(line_hook, "l")` **before** loading any `lyn.*` module, and walks LuaJIT's compiled bytecode prototypes via `jit.util.funcinfo()` to enumerate every executable line in `lua/lyn/**/*.lua`. That means comments, blank lines, and dead syntax are excluded automatically, giving you an exact, honest line-coverage percentage!
 
@@ -234,7 +238,7 @@ Unlike rough regex tools, `tests/coverage.lua` disables JIT (`jit.off()`), attac
 - **State leaks between two test cases**: Because Lua modules (`Auth`, `Session`, `Db`, `Permissions`, `Live`, `Queue`, `Context`, `Admin`) hold module-level state, call `Lyn.reset_all()` (or each module's `.reset()`) in your test teardown or setup block.
 - **Forgetting `Auth.clear_cache()` after changing a user row in SQLite during a test**: `App:handle` calls `Auth.clear_cache()` automatically on every HTTP request, but if you call `Auth.user()` directly in a unit test after mutating the DB, call `Auth.clear_cache()` first.
 - **`BrowserSession` fails with `node: command not found`**: `BrowserSession` and `tests/test_browser_js_runtime.mjs` are the only parts of Lyn Lua that require Node.js (pure Lua tests via `AppTester` and `luajit tests/run.lua` require only LuaJIT).
-- **`luajit tests/coverage.lua` exits with an error although every test passed**: it compares line coverage with `--min` (98% by default) and coverage is about 84%. Pass `--min=0` for a report only; `tests/run.lua` is the pass/fail check.
+- **`luajit tests/coverage.lua` exits with an error although every test passed**: line coverage is below the minimum in that file. The report lists the lines of each file that no test runs. Pass `--min=0` for a report only.
 
 ## Try It Yourself
 

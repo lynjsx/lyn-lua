@@ -32,7 +32,7 @@ Production needs an `APP_KEY` of at least 32 bytes (`openssl rand -hex 32`). End
 luajit tests/run.lua
 node tests/test_browser_js_runtime.mjs
 
-# Line-coverage report (slow; gate defaults to 98%, pass --min=0 for a report only)
+# The same with line coverage, which may not drop below the minimum that CI asks for (slow)
 luajit tests/coverage.lua
 ```
 

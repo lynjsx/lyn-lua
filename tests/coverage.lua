@@ -7,7 +7,7 @@
 --   --min=PCT   fail below this many percent (default: MINIMUM, what CI asks for)
 --   --hits=DIR  keep the lines that ran in this folder, so that suites can run side by side and add to it
 --   --report    run nothing: only report what is in --hits=DIR
-local MINIMUM = 0
+local MINIMUM = 97.3
 
 jit.off()
 
