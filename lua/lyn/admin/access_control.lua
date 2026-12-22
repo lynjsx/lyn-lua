@@ -202,24 +202,28 @@ local function roles(ctx)
   if req.method == "POST" then
     local body = JsonBody.of(req, { required = true })
     local id, keys = body:row_id(), clean_keys(body:texts("permissions"))
-    local state = snapshot()
-    local existing = id and state.role[id_text(id)]
-    if id and not existing then invalid("Role #" .. id_text(id) .. " not found.") end
-    require_grantable(ctx, keys)
-    require_grantable(ctx, existing and existing.permissions or {})
-    local name = required_name(body, "Role")
-    local slug = slug_of(body, state.roles, existing, name, "Role")
-    id = Permissions.save_role({ id = existing and existing.id, name = name, slug = slug, description = text_of(body, "description"),
-      permissions = keys })
-    return { ok = true, role = snapshot().role[id_text(id)] }
+    return Permissions.change(function()
+      local state = snapshot()
+      local existing = id and state.role[id_text(id)]
+      if id and not existing then invalid("Role #" .. id_text(id) .. " not found.") end
+      require_grantable(ctx, keys)
+      require_grantable(ctx, existing and existing.permissions or {})
+      local name = required_name(body, "Role")
+      local slug = slug_of(body, state.roles, existing, name, "Role")
+      local saved = Permissions.save_role({ id = existing and existing.id, name = name, slug = slug,
+        description = text_of(body, "description"), permissions = keys })
+      return { ok = true, role = snapshot().role[id_text(saved)] }
+    end)
   end
   local id = deleted_body(req, "id"):row_id()
   if id == nil then RpcError.raise("Role id is required", 400) end
-  local role = snapshot().role[id_text(id)]
-  if not role then return { ok = true, deleted = false } end
-  require_grantable(ctx, role.permissions)
-  Permissions.delete_role(role.id)
-  return { ok = true, deleted = true }
+  return Permissions.change(function()
+    local role = snapshot().role[id_text(id)]
+    if not role then return { ok = true, deleted = false } end
+    require_grantable(ctx, role.permissions)
+    Permissions.delete_role(role.id)
+    return { ok = true, deleted = true }
+  end)
 end
 
 local function groups(ctx)
@@ -233,29 +237,33 @@ local function groups(ctx)
       if member:find("%z") then invalid('"memberIds" must hold ids') end
       if member ~= "" then members[#members + 1] = member end
     end
-    local state = snapshot()
-    local existing = id and state.group[id_text(id)]
-    if id and not existing then invalid("User group #" .. id_text(id) .. " not found.") end
-    local role_ids = {}
-    for i, role_id in ipairs(wanted) do
-      local role = state.role[id_text(role_id)] or invalid("Role #" .. id_text(role_id) .. " not found.")
-      require_grantable(ctx, role.permissions)
-      role_ids[i] = role.id
-    end
-    require_grantable(ctx, existing and existing.effectivePermissions or {})
-    local name = required_name(body, "User group")
-    local slug = slug_of(body, state.groups, existing, name, "User group")
-    id = Permissions.save_group({ id = existing and existing.id, name = name, slug = slug,
-      description = text_of(body, "description"), role_ids = role_ids, member_ids = members })
-    return { ok = true, group = snapshot().group[id_text(id)] }
+    return Permissions.change(function()
+      local state = snapshot()
+      local existing = id and state.group[id_text(id)]
+      if id and not existing then invalid("User group #" .. id_text(id) .. " not found.") end
+      local role_ids = {}
+      for i, role_id in ipairs(wanted) do
+        local role = state.role[id_text(role_id)] or invalid("Role #" .. id_text(role_id) .. " not found.")
+        require_grantable(ctx, role.permissions)
+        role_ids[i] = role.id
+      end
+      require_grantable(ctx, existing and existing.effectivePermissions or {})
+      local name = required_name(body, "User group")
+      local slug = slug_of(body, state.groups, existing, name, "User group")
+      local saved = Permissions.save_group({ id = existing and existing.id, name = name, slug = slug,
+        description = text_of(body, "description"), role_ids = role_ids, member_ids = members })
+      return { ok = true, group = snapshot().group[id_text(saved)] }
+    end)
   end
   local id = deleted_body(req, "id"):row_id()
   if id == nil then RpcError.raise("User group id is required", 400) end
-  local group = snapshot().group[id_text(id)]
-  if not group then return { ok = true, deleted = false } end
-  require_grantable(ctx, group.effectivePermissions)
-  Permissions.delete_group(group.id)
-  return { ok = true, deleted = true }
+  return Permissions.change(function()
+    local group = snapshot().group[id_text(id)]
+    if not group then return { ok = true, deleted = false } end
+    require_grantable(ctx, group.effectivePermissions)
+    Permissions.delete_group(group.id)
+    return { ok = true, deleted = true }
+  end)
 end
 
 -- ---------------------------------------------------------------------------------------------------------------

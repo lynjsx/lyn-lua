@@ -114,7 +114,9 @@ function M.child(project, file)
     local f = io.open(file, "r+b") -- (not made again when Studio has stopped waiting and deleted it)
     if not f then return end
     local text = json.encode(result)
-    f:write(text, (" "):rep(f:seek("end") - #text)) -- over the request, which may have been longer
+    text = text .. (" "):rep(f:seek("end") - #text) -- over the request, which may have been longer
+    f:seek("set")
+    f:write(text)
     f:close()
   end
   local index = M.find(id)

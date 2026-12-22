@@ -140,8 +140,10 @@ local function item_of(target)
     end
   end
 
-  local auto_load = admin.auto_load
-  if auto_load == nil then auto_load = Admin.default_auto_load(admin.type) and not waits end
+  -- (the page's Refresh repeats what loads by itself: never what changes something, whatever the app asked for)
+  local reads = Admin.default_auto_load(admin.type)
+  local auto_load = reads and not waits
+  if reads and admin.auto_load ~= nil then auto_load = admin.auto_load end
   local title = type(admin.title) == "string" and str.trim(admin.title) or ""
   local submit = type(admin.submit_label) == "string" and str.trim(admin.submit_label) or ""
   local confirm = type(admin.confirm) == "string" and admin.confirm or nil
@@ -349,10 +351,11 @@ function M.of(project, opts)
     if meta.admin ~= nil then
       admin, discovery = Admin.normalize_meta(meta.admin), "attribute"
       if admin.hidden then return end
-    elseif opts.all or (opts.auto and is_admins(sym.fqn, meta, endpoint)) then
-      admin = infer(sym.fqn, sym.params or {}, endpoint)
     else
-      return
+      local by_name = opts.auto and is_admins(sym.fqn, meta, endpoint)
+      if not by_name and not opts.all then return end
+      if not by_name then discovery = "all" end
+      admin = infer(sym.fqn, sym.params or {}, endpoint)
     end
     add({
       id = endpoint and ("endpoint:" .. endpoint.method .. ":" .. endpoint.path) or (kind .. ":" .. sym.fqn),

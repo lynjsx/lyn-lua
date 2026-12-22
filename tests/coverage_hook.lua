@@ -45,3 +45,16 @@ debug.sethook(function(_, line)
   -- (a program may close every file it was started with, this one too)
   if file and not out:write(file, ":", line, "\n") and start() then out:write(file, ":", line, "\n") end
 end, "l")
+
+-- The process of a component's demo may write to no file, which would end it at the next new line: it keeps its other
+-- limits here. (That it has this one is what tests/test_demo_sandbox.lua asks without the hook.)
+local load_module = require
+function require(name)
+  local module = load_module(name)
+  if name == "lyn.dev.demo_sandbox" and not module.measured then
+    local limit = module.limit
+    module.measured = true
+    module.limit = function(what, value) if what ~= "file_size" then limit(what, value) end end
+  end
+  return module
+end

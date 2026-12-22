@@ -11,9 +11,11 @@ local Discovery = require("lyn.admin.discovery")
 local Env = require("lyn.config.env")
 local JsonBody = require("lyn.http.json_body")
 local LocalVisitor = require("lyn.http.local_visitor")
+local Mask = require("lyn.dev.mask")
 local PortInfo = require("lyn.dev.port_info")
 local Response = require("lyn.http.response")
 local RpcError = require("lyn.runtime.rpc_error")
+local Security = require("lyn.http.security")
 local ServerRegistry = require("lyn.runtime.server_registry")
 local SharedUi = require("lyn.dev.shared_ui")
 local SignIn = require("lyn.admin.sign_in")
@@ -49,6 +51,9 @@ local HEADERS = {
 function M.new(project, opts)
   opts = opts or {}
   local prefix = "/" .. tostring(opts.prefix or M.PREFIX):gsub("^/+", ""):gsub("/+$", "")
+  if not Security.is_local_redirect(prefix) then
+    error("app:admin(): the prefix must be a path such as /_lyn/admin, without control characters or backslashes", 0)
+  end
   local self = setmetatable({
     project = project,
     own_title = opts.title,
@@ -82,8 +87,9 @@ function M:title()
 end
 
 function M:_studio_url()
-  if type(self.studio_url) == "function" then return self.studio_url() end
-  return self.studio_url
+  local url = self.studio_url
+  if type(url) == "function" then url = url() end
+  return Security.is_page_address(url) and url or nil
 end
 
 -- A guard, an ability or an authenticator: the app says who may come in, from wherever they are
@@ -224,7 +230,7 @@ function M:_schema(req, raw_peer)
 end
 
 function M:_error_text(err)
-  return (self.allow_loopback_dev or ServerRegistry.is_debug()) and str.utf8_sanitize(tostring(err)) or "Internal Server Error"
+  return (self.allow_loopback_dev or ServerRegistry.is_debug()) and Mask.message(err) or "Internal Server Error"
 end
 
 -- What a handler answered: { status, body }
@@ -241,7 +247,7 @@ end
 -- What it failed with
 function M:_failed(err, id)
   if ValidationError.is_validation_error(err) then
-    return 422, { ok = false, status = 422, error = err.message, errors = err.errors }
+    return 422, { ok = false, status = 422, error = Mask.message(err.message), errors = err.errors }
   end
   if not RpcError.is_error(err) then
     local mapped = ServerRegistry.map_exception(err)
@@ -251,7 +257,7 @@ function M:_failed(err, id)
     end
     err = mapped
   end
-  return err.status, { ok = false, status = err.status, error = err.message, data = err.data }
+  return err.status, { ok = false, status = err.status, error = Mask.message(err.message), data = err.data }
 end
 
 function M:_invoke(req)
@@ -305,8 +311,8 @@ local SIGN_IN = {
 function M:_answer(fn, req, raw_peer, action)
   local ok, res = pcall(fn, self, req, raw_peer)
   if ok then return res end
-  if RpcError.is_error(res) then return refuse(res.status, res.message) end
-  if ValidationError.is_validation_error(res) then return refuse(422, res.message) end
+  if RpcError.is_error(res) then return refuse(res.status, Mask.message(res.message)) end
+  if ValidationError.is_validation_error(res) then return refuse(422, Mask.message(res.message)) end
   ServerRegistry.report(res, "admin api " .. action)
   return refuse(500, self:_error_text(res))
 end

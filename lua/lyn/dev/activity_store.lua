@@ -1,5 +1,5 @@
 -- What Lyn Studio keeps itself so that its Activity pages have something to show: the last mails, and the last run of
--- each scheduled task. In files in the cache folder (.lyn/cache/studio), because mail is often sent by `lynlua
+-- each scheduled task. In files in the cache folder (.lyn-cache/studio), because mail is often sent by `lynlua
 -- queue:work` and tasks run in `lynlua schedule:work`, which are other processes than the dev server.
 --
 -- Mails hold sign-in and reset links and people's addresses, so nothing is kept unless all of this is so:

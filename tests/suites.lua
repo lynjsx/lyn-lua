@@ -12,6 +12,7 @@ return {
   "test_project_format",
   "test_studio_contract",
   "test_studio_remote",
+  "test_demo_sandbox",
   "test_profiler",
   "test_generators",
   "test_dev_server",

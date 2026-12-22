@@ -5,23 +5,16 @@ local script, dir, seconds = arg[0], arg[1], tonumber(arg[2]) or 10
 local lua_root = script:match("^(.*)/lyn/dev/[^/]+$")
 package.path, package.cpath = lua_root .. "/?.lua;" .. lua_root .. "/?/init.lua", ""
 
-local ffi = require("ffi")
-local osx = ffi.os == "OSX"
-ffi.cdef([[
-  struct lyn_rlimit { uint64_t cur; uint64_t max; };
-  int setrlimit(int resource, const struct lyn_rlimit *limit);
-  int close(int fd);
-  int sandbox_init(const char *profile, uint64_t flags, char **error);
-]])
+local fs = require("lyn.util.fs") -- (it declares open() and close())
+local Sandbox = require("lyn.dev.demo_sandbox")
 -- What is still open from the dev server: the sockets it listens on, the app's database
-for fd = 3, 1023 do ffi.C.close(fd) end
+for fd = 3, 1023 do require("ffi").C.close(fd) end
 
-local function limit(resource, value) ffi.C.setrlimit(resource, ffi.new("struct lyn_rlimit", value, value)) end
-limit(0, math.ceil(seconds) + 1) -- CPU time
-limit(1, 20000000) -- the largest file it may write
-limit(4, 0) -- no core dump
-limit(osx and 7 or 6, 0) -- no more processes
-if not osx then limit(9, 1073741824) end -- memory; macOS doesn't enforce it
+Sandbox.limit("cpu", math.ceil(seconds) + 1)
+Sandbox.limit("file_size", 0) -- it writes to two pipes only
+Sandbox.limit("core", 0)
+Sandbox.limit("processes", 0)
+Sandbox.limit("memory", 1073741824)
 
 -- All of Lyn's own code is loaded now: the demo's environment has no way to load any
 local FileCompiler = require("lyn.compiler.file_compiler")
@@ -32,7 +25,6 @@ local ComponentRegistry = require("lyn.runtime.component_registry")
 local Helpers = require("lyn.runtime.helpers")
 local Pages = require("lyn.routing.pages")
 local RpcError = require("lyn.runtime.rpc_error")
-local fs = require("lyn.util.fs")
 local json = require("lyn.util.json")
 require("lyn.auth.auth")
 require("lyn.db.schema")
@@ -99,15 +91,13 @@ env.require = function(name)
   return modules[name]
 end
 
--- From here on the operating system refuses it too: no file or connection can be opened (no more descriptors), and on
--- macOS its sandbox lets nothing through, programs included. What the page needs is read before.
+-- From here on the operating system refuses it too. What the page needs is read before.
 local function shut()
   BrowserRuntime.version()
   for _, part in ipairs({ "lyn", "blocks", "components", "context", "live", "call", "server" }) do BrowserRuntime.part(part) end
   BrowserFunctions.load_bundle()
   os.date() -- (the time zone)
-  if osx then pcall(function() ffi.C.sandbox_init("(version 1)(deny default)", 0, ffi.new("char *[1]")) end) end
-  limit(osx and 8 or 7, 0)
+  Sandbox.shut_in()
 end
 
 -- ---------------------------------------------------------------------------------------------------------------

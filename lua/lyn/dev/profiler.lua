@@ -9,6 +9,8 @@ local fs = require("lyn.util.fs")
 local json = require("lyn.util.json")
 local str = require("lyn.util.str")
 local crypto = require("lyn.util.crypto")
+local Mask = require("lyn.dev.mask")
+local SqlPlaceholders = require("lyn.dev.sql_placeholders")
 
 local M = {}
 M.__index = M
@@ -103,7 +105,10 @@ function Secrets:forget(text)
 end
 
 -- (strings: what is remembered goes from them too, "wrong password hunter2")
-function Secrets:string(value) return cut(next(self.values) and self:forget(value) or value, MAX_TEXT) end
+-- (and the password of an address, "redis://app:hunter2@cache")
+function Secrets:string(value)
+  return Mask.addresses(cut(next(self.values) and self:forget(value) or value, MAX_TEXT))
+end
 
 function Secrets:table(tbl, depth)
   depth = depth or 0
@@ -204,7 +209,7 @@ end
 -- Redacts the values of sensitive names in text that isn't parsed: JSON that is cut off or broken, a form or a URL's
 -- query, the parts of a multipart body, the fields of a page; and tokens and password hashes anywhere
 function Secrets:text(text)
-  text = mask_json(self:forget(tostring(text)))
+  text = Mask.addresses(mask_json(self:forget(tostring(text))), true)
   text = text:gsub("([^=&?;%s\"<>]+)=([^&;%s\"<>]+)", function(key, value)
     if is_sensitive_key(str.url_decode(key)) then return key .. "=" .. MASK end
   end)
@@ -252,92 +257,25 @@ function Secrets:rpc(payload)
   return payload
 end
 
--- A statement without the texts and comments in it, and with none of ? ( ) , in its quoted names: each of those that is
--- left means what it says
-local function plain_sql(sql)
-  local out, from = {}, 1
-  while true do
-    local at, _, open = sql:find("(['\"`%[%-/])", from)
-    if not at then break end
-    local close, instead
-    if open == "-" or open == "/" then
-      if sql:sub(at, at + 1) == "--" then
-        close = (sql:find("\n", at, true) or #sql + 1) - 1
-      elseif sql:sub(at, at + 1) == "/*" then
-        close = select(2, sql:find("*/", at + 2, true)) or #sql
-      end
-      instead = close and " " or open
-    else
-      close = sql:find(open == "[" and "]" or open, at + 1, true) or #sql -- (a doubled quote is two quoted parts)
-      instead = open == "'" and "''" or sql:sub(at, close):gsub("[?(),]", "_")
-    end
-    out[#out + 1] = sql:sub(from, at - 1) .. instead
-    from = (close or at) + 1
-  end
-  return table.concat(out) .. sql:sub(from)
-end
-
--- INSERT INTO t (a, b) VALUES (1, ?), (?, lower(?)): the column of each ? in the rows by where it is in `plain`, and
--- where the rows end
-local function inserted_columns(plain)
-  local verb, list, at = plain:match("^%s*(%a+)%s[^(]-%(([^)]*)%)%s*[vV][aA][lL][uU][eE][sS]()")
-  if not verb or (verb:upper() ~= "INSERT" and verb:upper() ~= "REPLACE") then return {}, 0 end
-  local names, out, depth, column = {}, {}, 0, 1
-  for name in list:gmatch("[^,]+") do names[#names + 1] = str.trim(name):gsub('^["`%[]', ""):gsub('["`%]]$', "") end
-  while true do
-    local found, _, c = plain:find("([^%s])", at)
-    if not found or (depth == 0 and c ~= "(" and c ~= ",") then return out, found or #plain + 1 end
-    if c == "(" then
-      depth = depth + 1
-      if depth == 1 then column = 1 end
-    elseif c == ")" then
-      depth = depth - 1
-    elseif c == "," and depth == 1 then
-      column = column + 1
-    elseif c == "?" then
-      out[found] = names[column]
-    end
-    at = found + 1
-  end
-end
-
--- The column each ? of a statement is compared with or inserted into; nil when unknown
-local function placeholder_columns(sql)
-  local plain = plain_sql(sql)
-  local inserted, rows_end = inserted_columns(plain)
-  local out, at, n = {}, 0, 0
-  while true do
-    at = plain:find("?", at + 1, true)
-    if not at then break end
-    n = n + 1
-    if at < rows_end then
-      out[n] = inserted[at]
-    else
-      local before = plain:sub(1, at - 1)
-      local tail = before:sub(-120):gsub("%(%s*[%?%s,]*$", ""):gsub("%s+[iI][nN]%s*$", " ="):gsub("%s+[lL][iI][kK][eE]%s*$", " =")
-      out[n] = tail:match("([%a_][%w_]*)[\"`%]]?%s*[=<>!]+%s*$")
-    end
-  end
-  return out
-end
+local function is_hash(text) return text:find("^%$2[abxy]%$") or text:find("^%$argon2") or text:find("^%$lyn%$") end
 
 function Secrets:query(q)
   local sql = tostring(q.sql or "")
-  local columns = placeholder_columns(sql)
+  local given = q.bindings or {}
+  local columns = SqlPlaceholders.columns(sql, #given)
   local bindings = json.array({})
-  for i, value in ipairs(q.bindings or {}) do
+  for i, value in ipairs(given) do
     local text = as_text(value)
-    local secret = (columns[i] and is_sensitive_key(columns[i]))
-      or (text and (self.values[text] or text:find("^%$2[abxy]%$") or text:find("^%$argon2") or text:find("^%$lyn%$")))
-    if secret then
-      bindings[i] = MASK
-    else
-      bindings[i] = type(value) == "string" and cut(value, MAX_TEXT) or value
+    local secret = text and (self.values[text] or is_hash(text))
+    for _, name in ipairs(columns[i]) do
+      -- (the column isn't known: keep nothing that could be a secret)
+      secret = secret or is_sensitive_key(name) or (name == SqlPlaceholders.UNKNOWN and type(value) == "string")
     end
+    bindings[i] = secret and MASK or (type(value) == "string" and self:string(value) or value)
   end
   return {
     connection = q.connection or "default",
-    sql = self:forget(sql),
+    sql = Mask.addresses(self:forget(sql), true),
     bindings = bindings,
     durationMs = q.durationMs or 0,
     rows = q.rows or 0,

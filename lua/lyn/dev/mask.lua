@@ -64,10 +64,11 @@ local function fields(text)
   return text
 end
 
--- A text without the user and password of an address (also one that can't be parsed, or without a scheme)
-function M.addresses(text)
+-- A text without the user and password of an address (also one that can't be parsed, or without a scheme). With
+-- in_markup, for JSON and pages, an address ends where its quotes or its tag do.
+function M.addresses(text, in_markup)
   if not text:find("@", 1, true) then return text end
-  return (text:gsub("%S+", address))
+  return (text:gsub(in_markup and "[^%s\"'<>]+" or "%S+", address))
 end
 
 -- A message without the user and password of an address, the values of `password=` and the like, and the values of

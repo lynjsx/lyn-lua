@@ -198,7 +198,7 @@ T.test("profiler: secrets among the values of SQL statements, by their column", 
     { "-- (why?)\nINSERT /* a, ? */ INTO \"us(e?r)s\" (\"a?b\", [n,m], token) VALUES (1, -- 2, ?\n ?, ?)", { "x", "t1" }, { "x", MASK } },
     { "INSERT INTO users (id, token) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET n = ?, token = ? RETURNING id", { "t1", 2, "t2" }, { MASK, 2, MASK } },
     { "INSERT INTO users (id, token) VALUES (1 - 1, 4 / ?)", { "t1" }, { MASK } },
-    { "INSERT INTO users (id, token) VALUES (1, ?, ?", { "t1", "more" }, { MASK, "more" } },
+    { "INSERT INTO users (id, token) VALUES (1, ?, ?", { "t1", "more" }, { MASK, MASK } },
     { "INSERT INTO users (id, token) SELECT id, 1 FROM t WHERE token = ? AND name = 'open", { "t1" }, { MASK } },
     { "INSERT INTO t (a) VALUES (?) RETURNING id", { "x" }, { "x" } },
     { "SELECT * FROM users WHERE note = 'a ? b' AND token IN (?, ?) AND n > ?", { "t1", "t2", 3 }, { MASK, MASK, 3 } },
@@ -241,4 +241,125 @@ T.test("profiler: large and odd values are cut, the oldest requests go, and a br
     T.eq(#Profiler.new(dir):entries(), 0, text)
   end
   fs.rm_rf(dir)
+end)
+
+-- lyn-php has the same cases, for its SqlPlaceholders
+T.test("profiler: which column each ? of a statement belongs to", function()
+  local Placeholders = require("lyn.dev.sql_placeholders")
+  local function columns(sql, count)
+    local out = {}
+    for i, names in ipairs(Placeholders.columns(sql, count)) do out[i] = table.concat(names, "+") end
+    return table.concat(out, " ")
+  end
+  for _, case in ipairs({
+    { "INSERT INTO t (a, secret) VALUES (1, ?), (?, lower(?))", "secret a secret" },
+    { [=[INSERT INTO "my db"."my (t)" ("a, b", "secret"" (x)") VALUES (1, ?)]=], [=[secret" (x)]=], 1 },
+    { [=[INSERT INTO `s`.`t` (`a`, `VALUES`, `secret`) VALUES (1, 2, ?)]=], [=[secret]=] },
+    { [=[INSERT INTO [dbo].[my t] ([a], [secret (x)]) OUTPUT inserted.id VALUES (1, ?)]=], [=[secret (x)]=], 1 },
+    { "insert\n into\tt(a,secret)values(1,?)", [=[secret]=] },
+    { [=[INSERT INTO t ("ключ", пароль) VALUES (1, ?)]=], [=[пароль]=] },
+    { [=[INSERT OR REPLACE INTO t (a, secret) VALUES (1, ?)]=], [=[secret]=] },
+    { [=[INSERT IGNORE INTO t (a, secret) VALUE (1, ?)]=], [=[secret]=] },
+    { [=[REPLACE INTO t (a, secret) VALUES (1, ?)]=], [=[secret]=] },
+    { [=[INSERT INTO t AS x (a, secret) OVERRIDING SYSTEM VALUE VALUES (1, ?)]=], [=[secret]=] },
+    { [=[INSERT INTO t (a, secret) VALUES (1, ?) ON CONFLICT (a) DO UPDATE SET b = ?, secret = excluded.secret, c = ? RETURNING id]=], [=[secret b c]=] },
+    { [=[INSERT INTO t (a, secret) VALUES (1, ?) ON DUPLICATE KEY UPDATE a = VALUES(a), secret = ?, b = ?]=], [=[secret secret b]=] },
+    { [=[INSERT INTO t SET a = ?, secret = ?]=], [=[a secret]=] },
+    { [=[INSERT INTO t (a, secret, b) SELECT 1, ?, ? FROM u WHERE id = ? UNION ALL SELECT ?, ?, 3]=], [=[secret b id a secret]=] },
+    { [=[INSERT INTO t (a, secret) (SELECT 1, ? FROM u WHERE id = ?)]=], [=[secret id]=] },
+    { [=[WITH u AS (SELECT id FROM v WHERE n = ?) INSERT INTO t (a, secret) SELECT id, ? FROM u]=], [=[n secret]=] },
+    { [=[INSERT INTO t (a, secret) WITH u AS (SELECT 1 WHERE n = ?) SELECT 1, ? FROM u]=], [=[n secret]=] },
+    { [=[INSERT INTO a (x, y) VALUES (?, ?); UPDATE b SET z = ?]=], [=[x y z]=] },
+    { [=[INSERT INTO t DEFAULT VALUES]=], "" },
+    { [=[INSERT INTO t VALUES (1, ?, ?)]=], [=[? ?]=] },
+    { [=[INSERT INTO t SELECT ?, ? FROM u WHERE id = ?]=], [=[? ? id]=] },
+    { [=[INSERT INTO t (a) VALUES (?, ?)]=], [=[a ?]=] },
+    { [=[INSERT INTO t]=], "" },
+    { [=[INSERT]=], "" },
+    { [=[MERGE INTO t USING (SELECT ? AS [a], ? AS [secret]) AS [s] ON (t.a = s.a) WHEN NOT MATCHED THEN INSERT ([a], [secret]) VALUES ([s].[a], ?);]=], [=[a secret secret]=] },
+    { [=[MERGE INTO t USING (VALUES (1, ?, ?), (?, ?, ?)) AS s (a, secret, b) ON t.a = s.a]=], [=[secret b a secret b]=] },
+    { [=[SELECT * FROM (VALUES (?, ?)) v]=], [=[? ?]=] },
+    { [=[SELECT * FROM (VALUES ROW(?, 1), ROW(2, ?)) AS v (a, secret)]=], [=[a secret]=] },
+    { [=[SELECT * FROM t WHERE a = 1 AND "t"."secret" = ? OR b <> ? LIMIT ? OFFSET ?]=], [=[secret b  ]=] },
+    { [=[SELECT * FROM t WHERE secret IN (?, ?) AND b NOT IN (?) AND c NOT LIKE ? AND ? < d]=], [=[secret secret b c d]=] },
+    { [=[SELECT * FROM t WHERE secret BETWEEN ? AND ? AND ? = b]=], [=[secret secret b]=] },
+    { [=[UPDATE t SET a = a + ?, secret = COALESCE(?, secret), b = CASE WHEN c = ? THEN ? ELSE b END WHERE LOWER(d) = ?]=], [=[a secret b+c b d]=] },
+    { [=[UPDATE t SET a = REPLACE(a, ?, ?), b = INSERT(b, 1, 2, ?), secret = ?]=], [=[a a b secret]=] },
+    { [=[SELECT * FROM t WHERE LOWER(?) = secret]=], [=[secret]=] },
+    { [=[SELECT * FROM t WHERE CAST(? AS TEXT) = secret]=], [=[TEXT+secret]=] },
+    { [=[SELECT ?, secret FROM t WHERE x->>'a' = ? AND data ?? 'k' AND e = ?]=], [=[ x e]=] },
+    { [=[SELECT '?', "a?", `b?` FROM t WHERE a = $$ ? $$ AND b = $x$ ? $$ $x$ AND c = ? /* ? */ -- ?]=], [=[c]=] },
+    { ")) ] END , ? (", "" },
+  }) do
+    local sql, expected = case[1], case[2]
+    -- (an unread one says "?" for each: the count is that of the names expected)
+    local count = case[3] or expected == "" and (sql:find("?", 1, true) and 1 or 0) or #str.split(expected, " ")
+    T.eq(columns(sql, count), expected, sql)
+  end
+
+  -- In SQLite \' ends a text, elsewhere it may not: the number of values tells which it is
+  T.eq(columns([[INSERT INTO t (a, b) VALUES ('x\', ?)]], 1), "b")
+  T.eq(columns([[INSERT INTO t (a, b, secret) VALUES ('x\'?', 2, ?)]], 1), "secret")
+  -- Another number of values than placeholders, or a statement too long to be read: nothing is said
+  T.eq(columns("SELECT 1 WHERE a = ?", 3), "? ? ?")
+  T.eq(columns("UPDATE t SET a = '" .. ("x"):rep(200000) .. "', secret = ?", 1), "?")
+  T.eq(columns("INSERT INTO t (a, secret) VALUES (? END], ?)", 2), "a secret")
+  T.eq(columns("-- nobody ends this", 0), "")
+  T.eq(columns("SELECT 1 /* nor this ?", 0), "")
+  T.eq(columns("SELECT 'nor this ?", 1), "")
+
+  local many = Placeholders.columns("INSERT INTO t (a, secret) VALUES " .. ("(?, ?),"):rep(5000) .. "(1, 2) -- '" .. ("x"):rep(50000), 10000)
+  T.same({ #many, many[9999][1], many[10000][1] }, { 10000, "a", "secret" })
+  for _, part in ipairs({ "it''s ", "\\'" }) do
+    T.eq(columns("UPDATE t SET a = '" .. part:rep(30000) .. "', secret = ?", 1), "secret")
+  end
+  -- Brackets that nobody closes: nothing is known, and it takes no time
+  for start, part in pairs({ ["("] = "(", ["VALUES ("] = "(", ["CASE "] = "CASE ", x = "[x" }) do
+    local since = os.clock()
+    T.eq(columns(start .. part:rep(math.floor(190000 / #part)) .. " ?", 1), "?", part)
+    T.ok(os.clock() - since < 5, part)
+  end
+end)
+
+T.test("profiler: a long statement takes little memory, and a value of an unknown column doesn't stay", function()
+  profiled(function(_, _, profiler)
+    local function bindings(sql, given)
+      local entry = profiler:record(Request.new({ uri = "/" }), Response.text("ok"), {},
+        { { sql = sql, bindings = given, durationMs = 1, rows = 0 } }, 1)
+      return entry.queries[1].bindings, entry.queries[1].sql
+    end
+    T.same(bindings("INSERT INTO users VALUES (?, ?, ?)", { 7, "Ann", SECRET }), { 7, MASK, MASK })
+    T.same(bindings("UPDATE users SET name = ? WHERE ? = token", { "Ann", SECRET }), { "Ann", MASK })
+    T.eq(bindings("SELECT * FROM users WHERE (name, token) IN ((?, ?))", { "Ann", SECRET })[2], MASK)
+    T.same(bindings("INSERT INTO users (name, password) SELECT ?, ?", { "Ann", SECRET }), { "Ann", MASK })
+    T.same(bindings("UPDATE jobs SET target = ?", { "app:S3cr/et@1@cache.example" }), { MASK .. "@cache.example" })
+    local _, shown = bindings("UPDATE jobs SET target = 'redis://app:S3cr/et@1@cache' WHERE mail = 'ann@x.example'", {})
+    T.eq(shown, "UPDATE jobs SET target = 'redis://" .. MASK .. "@cache' WHERE mail = 'ann@x.example'")
+
+    local long = "INSERT INTO notes (body) VALUES (('" .. ("x"):rep(5 * 1024 * 1024) .. "', ?"
+    collectgarbage()
+    local before = collectgarbage("count")
+    collectgarbage("stop")
+    local got = bindings(long, { SECRET })
+    local used = collectgarbage("count") - before
+    collectgarbage("restart")
+    T.same(got, { MASK })
+    T.ok(used < 40 * 1024, math.floor(used) .. " KB for a statement of 5 MB")
+  end)
+end)
+
+T.test("profiler: the password of an address in a body, a header, an answer and an error", function()
+  profiled(function(_, _, profiler)
+    local address = "redis://app:S3cr/et@1@cache.example"
+    local entry = profiler:record(
+      Request.new({ method = "POST", uri = "/", headers = { ["content-type"] = "application/json", ["x-upstream"] = address },
+        body = json.encode({ dsn = address, to = "ann@x.example" }) }),
+      Response.new(200, { ["Content-Type"] = "application/json" }, '{"to":"ann@x.example","dsn":"' .. address .. '","cc":"bob@x.example'),
+      {}, {}, 1, "can't reach " .. address)
+    T.ok(not json.encode(entry):find("S3cr", 1, true), json.encode(entry))
+    T.eq(entry.params.body.to, "ann@x.example")
+    T.contains(entry.response.preview, '{"to":"ann@x.example","dsn":"redis://')
+    T.contains(entry.response.preview, '@cache.example","cc":"bob@x.example')
+    T.contains(entry.error, "@cache.example")
+  end)
 end)

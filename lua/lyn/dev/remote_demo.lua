@@ -6,15 +6,18 @@
 --   * a folder of its own, removed afterwards;
 --   * only the environment variables in ENVIRONMENT: nothing from .env, no keys, no tokens;
 --   * a Lua environment without files, programs, sockets, the FFI, the debug library or bytecode;
---   * no way to open a file or a connection once its code runs, by the operating system's word too (and on macOS its
---     sandbox, which also refuses programs);
---   * a limit on its time, output, files and processes; its whole process group is killed when it goes over;
+--   * and, because such a list is no wall, the operating system's word on top (lyn.dev.demo_sandbox): once its code runs,
+--     it can't open a file or a connection, start a program or a process, or change anything. Where the system can't
+--     see to that, demos aren't run;
+--   * a limit on its time, output and memory; its whole process group is killed when it goes over. What it says comes
+--     through pipes: in the place of a file there could be a link, or a pipe that never ends;
 --   * one run at a time per demo.
 --
--- This is not a container: the process runs as the same user, and a Lua environment is one layer, not a wall. So Studio
--- asks before it runs code from a repository other than the default one, and the browser gets the result in a sandboxed
--- frame (HEADERS, and the page's <iframe sandbox="allow-scripts">) with no access to Studio or the app.
+-- It isn't a virtual machine: a hole in the system's kernel would be a way out. So Studio asks before it runs code from a
+-- repository other than the default one, and the browser gets the result in a sandboxed frame (HEADERS, and the page's
+-- <iframe sandbox="allow-scripts">) with no access to Studio or the app.
 local Process = require("lyn.util.process")
+local Sandbox = require("lyn.dev.demo_sandbox")
 local crypto = require("lyn.util.crypto")
 local fs = require("lyn.util.fs")
 local json = require("lyn.util.json")
@@ -33,10 +36,11 @@ M.HEADERS = {
 
 M.SECONDS = 10
 M.MAX_BYTES = 5000000
+M.MAX_MEMORY = 1073741824
 
 -- The variables the process gets from this one's environment, besides its own TMPDIR and HOME. (LUA_PATH and LUA_INIT
--- would let LuaJIT load and run other code before the limits are there.)
-local ENVIRONMENT = { "LANG", "LC_ALL", "TZ", "PATH", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH" }
+-- would let LuaJIT load and run other code before the limits are there; the library paths are where LuaJIT itself may be.)
+local ENVIRONMENT = { "LANG", "LC_ALL", "TZ", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH" }
 
 local function environment(dir)
   local env = { HOME = dir, TMPDIR = dir }
@@ -54,34 +58,23 @@ function M.source(component, demo)
   return text(component) .. "\n\n" .. text(demo) .. "\n"
 end
 
-local function run(dir, seconds, max_bytes)
-  local out, errors = fs.join(dir, "out.html"), fs.join(dir, "err.txt")
-  local pid = Process.spawn_apart({ Process.luajit(), child_script(), dir, tostring(seconds) },
-    { env = environment(dir), stdout = out, stderr = errors })
-  local function printed()
-    return (fs.stat(out) or { size = 0 }).size + (fs.stat(errors) or { size = 0 }).size
+local STOPPED = {
+  time = function(limits) return "took longer than " .. limits.seconds .. " seconds" end,
+  output = function(limits) return "printed more than " .. limits.bytes .. " bytes" end,
+  memory = function(limits) return "used more than " .. math.floor(limits.memory / 1048576) .. " MB of memory" end,
+}
+
+local function run(dir, limits)
+  local pid, pipes = Process.spawn_apart({ Process.luajit(), child_script(), dir, tostring(limits.seconds) },
+    { env = environment(dir), pipes = true })
+  local said, over = Process.listen(pid, pipes, limits)
+  if over then error("The demo was stopped: it " .. STOPPED[over](limits), 0) end
+  if said.code ~= 0 then
+    local why = str.trim(str.replace_all(said.errors:sub(1, 4000), dir, ""))
+    if why:find("^Demos aren't run here") then error(why, 0) end
+    error("The demo doesn't work: " .. (why ~= "" and why or "its process ended with code " .. said.code), 0)
   end
-  local till, code, over = fs.hrtime_ms() + seconds * 1000, nil, nil
-  repeat
-    fs.sleep_ms(5)
-    code = Process.exited(pid)
-    if printed() > max_bytes then
-      over = "printed more than " .. max_bytes .. " bytes"
-    elseif not code and fs.hrtime_ms() >= till then
-      over = "took longer than " .. seconds .. " seconds"
-    end
-  until code or over
-  if not code then Process.kill_group(pid) end
-  while not code do
-    fs.sleep_ms(1)
-    code = Process.exited(pid)
-  end
-  if over then error("The demo was stopped: it " .. over, 0) end
-  if code ~= 0 then
-    local why = str.trim((fs.read_file(errors) or ""):sub(1, 4000):gsub(str.lua_pattern(dir), ""))
-    error("The demo doesn't work: " .. (why ~= "" and why or "its process ended with code " .. code), 0)
-  end
-  return fs.read_file(out) or ""
+  return said.output
 end
 
 local function lock(path, seconds)
@@ -95,9 +88,14 @@ local function lock(path, seconds)
 end
 
 -- The HTML page of a demo, which declares a component named Demo. Raises when it can't be compiled or rendered, or goes
--- over a limit; the message is for Studio. opts: seconds, max_bytes, wait (seconds to wait for a run of the same demo).
+-- over a limit, and where the system can't keep it in; the message is for Studio. opts: seconds, max_bytes, max_memory,
+-- wait (seconds to wait for a run of the same demo).
 function M.render(component, demo, title, opts)
   opts = opts or {}
+  if not Sandbox.kept_in_by() then
+    error("Demos aren't run on this system: only on macOS, and on Linux with an x86-64 or ARM64 processor, can Lyn keep "
+      .. "somebody else's code away from your files and network. Its source is in the Code tab.", 0)
+  end
   local seconds = opts.seconds or M.SECONDS
   local dir = fs.mkdtemp("lyn-demo")
   dir = fs.realpath(dir) or dir
@@ -106,7 +104,7 @@ function M.render(component, demo, title, opts)
     fd = lock(M.lock_file(component, demo), opts.wait or seconds)
     fs.write_file(fs.join(dir, "demo.json"), json.encode({ title = title }))
     fs.write_file(fs.join(dir, "demo.lynl"), M.source(component, demo))
-    return run(dir, seconds, opts.max_bytes or M.MAX_BYTES)
+    return run(dir, { seconds = seconds, bytes = opts.max_bytes or M.MAX_BYTES, memory = opts.max_memory or M.MAX_MEMORY })
   end)
   fs.flock_unlock(fd)
   fs.rm_rf(dir)

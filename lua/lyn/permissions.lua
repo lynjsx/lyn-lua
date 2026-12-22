@@ -13,17 +13,32 @@ local grants = {}         -- key -> fn(user) -> bool
 local user_cache = {}     -- tostring(uid) -> effective set
 local request_rules = nil -- { grants, resolvers } added while a request is handled: they end with it
 local connection = "default"
-local tables_ready = {}
+local tables_ready = {}    -- the connections whose tables were found or made: they are looked for no more
+local TABLES = { "lyn_permission_objects", "lyn_roles", "lyn_role_permissions", "lyn_user_groups", "lyn_user_group_members",
+  "lyn_group_roles", "lyn_user_roles" }
 -- Forget "tables ready" when the connection changes (B4): a fresh database must get its tables again.
 Db.on_change(function(name)
   if name then tables_ready[name] = nil else tables_ready = {} end
   user_cache = {}
 end)
 
+-- Whether there are roles to read. Reading never makes the tables: the first change does.
+local function has_roles()
+  if not Db.has(connection) then return false end
+  if not tables_ready[connection] then
+    local row = Db.select_one("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN ('"
+      .. table.concat(TABLES, "', '") .. "')", nil, connection)
+    if row.n < #TABLES then return false end
+    tables_ready[connection] = true
+  end
+  return true
+end
+
 function M.is_active()
   if request_rules and (#request_rules.resolvers > 0 or next(request_rules.grants) ~= nil) then return true end
   if next(defined) ~= nil or #resolvers > 0 or next(grants) ~= nil then return true end
-  return tables_ready[connection] == true
+  -- (a page for a visitor who isn't signed in doesn't open the database for this)
+  return (Db.is_connected(connection) or require("lyn.auth.auth").check()) and has_roles()
 end
 
 function M.use_connection(conn)
@@ -84,19 +99,24 @@ function M.ensure_tables(conn)
   for _, sql in ipairs(stmts) do
     Db.execute(sql, nil, conn)
   end
-  tables_ready[conn] = true
+  -- (inside a transaction they may still be taken back)
+  tables_ready[conn] = Db.transaction_level(conn) == 0 or nil
   return true
 end
 
 -- All of a change or nothing of it
 local function in_transaction(fn) return Db.transaction(fn, connection) end
 
--- Whether there are roles to read. A database that can only be read, and has no such tables, has none.
-local function has_roles()
-  if not Db.has(connection) then return false end
-  local ok, err = pcall(M.ensure_tables, connection)
-  if not ok and not tostring(err):lower():find("readonly", 1, true) then error(err, 0) end
-  return ok
+-- Runs a change to roles, groups or permissions, with what is looked up for it: nothing is changed in between, all of it
+-- happens or nothing, and nobody keeps what they could do before.
+function M.change(fn)
+  local ok, res = pcall(in_transaction, function()
+    M.ensure_tables(connection)
+    return fn()
+  end)
+  M.clear_cache()
+  if not ok then error(res, 0) end
+  return res
 end
 
 function M.define(key, opts)
@@ -208,13 +228,14 @@ function M.effective_permissions(user)
     end
   end
 
-  -- 2. SQL RBAC (direct user roles + group roles)
+  -- 2. SQL RBAC (direct user roles + group roles). Rows left over from a role or group that is gone give nothing.
   if uid ~= nil and has_roles() then
     local uid_s = id_text(uid)
     local direct = Db.select([[
       SELECT DISTINCT rp.permission_key
       FROM lyn_user_roles ur
-      JOIN lyn_role_permissions rp ON rp.role_id = ur.role_id
+      JOIN lyn_roles r ON r.id = ur.role_id
+      JOIN lyn_role_permissions rp ON rp.role_id = r.id
       WHERE ur.user_id = ?
     ]], { uid_s }, connection)
     for _, r in ipairs(direct) do add(r.permission_key) end
@@ -222,8 +243,10 @@ function M.effective_permissions(user)
     local via_groups = Db.select([[
       SELECT DISTINCT rp.permission_key
       FROM lyn_user_group_members gm
-      JOIN lyn_group_roles gr ON gr.group_id = gm.group_id
-      JOIN lyn_role_permissions rp ON rp.role_id = gr.role_id
+      JOIN lyn_user_groups g ON g.id = gm.group_id
+      JOIN lyn_group_roles gr ON gr.group_id = g.id
+      JOIN lyn_roles r ON r.id = gr.role_id
+      JOIN lyn_role_permissions rp ON rp.role_id = r.id
       WHERE gm.user_id = ?
     ]], { uid_s }, connection)
     for _, r in ipairs(via_groups) do add(r.permission_key) end
@@ -604,7 +627,7 @@ end
 function M.direct_role_ids(user_id)
   if not has_roles() then return {} end
   local out = {}
-  for _, row in ipairs(Db.select("SELECT role_id FROM lyn_user_roles WHERE user_id = ? ORDER BY role_id", { id_text(user_id) }, connection)) do
+  for _, row in ipairs(Db.select("SELECT role_id FROM lyn_user_roles WHERE user_id = ? AND role_id IN (SELECT id FROM lyn_roles) ORDER BY role_id", { id_text(user_id) }, connection)) do
     out[#out + 1] = row.role_id
   end
   return out
@@ -615,7 +638,7 @@ function M.list_groups()
   if not has_roles() then return {} end
   local groups = Db.select("SELECT id, slug, name, description, created_at FROM lyn_user_groups ORDER BY name, id", nil, connection)
   for _, g in ipairs(groups) do
-    local roles = Db.select("SELECT role_id FROM lyn_group_roles WHERE group_id = ? ORDER BY role_id", { g.id }, connection)
+    local roles = Db.select("SELECT role_id FROM lyn_group_roles WHERE group_id = ? AND role_id IN (SELECT id FROM lyn_roles) ORDER BY role_id", { g.id }, connection)
     g.role_ids = {}
     for _, r in ipairs(roles) do g.role_ids[#g.role_ids + 1] = r.role_id end
     local members = Db.select("SELECT user_id FROM lyn_user_group_members WHERE group_id = ? ORDER BY user_id", { g.id }, connection)

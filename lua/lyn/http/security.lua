@@ -109,6 +109,12 @@ function M.is_local_redirect(location)
   return true
 end
 
+-- What a page may make a link, an image or a place to go: a path of this site, or an http(s) address
+function M.is_page_address(address)
+  return M.is_local_redirect(address) or (type(address) == "string" and address:lower():find("^https?://[^/?#]") ~= nil
+    and not address:find("[%z\1-\31\127\\]"))
+end
+
 local redirect_hosts = {}
 
 -- Extra hosts that redirect() may send users to without redirect_external() (e.g. a payment provider).
