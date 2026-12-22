@@ -116,7 +116,7 @@ function M.run_task(index)
   if noted and done then pcall(done, ok and "ran" or "failed", took, not ok and res or nil) end
   if fd then fs.flock_unlock(fd) end
   return { name = task.name, status = ok and "ok" or "error", result = ok and res or nil,
-    error = not ok and tostring(res) or nil, duration_ms = took }
+    error = not ok and (res == nil and "The task failed" or tostring(res)) or nil, duration_ms = took }
 end
 
 -- Runs the tasks due in the minute of `ts` (default: now). With `since`, also those that were due in an earlier
