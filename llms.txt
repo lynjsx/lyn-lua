@@ -9,11 +9,15 @@
 ./bin/lynlua new my-app --saas           # presets: default, --minimal, --api, --saas
 ./bin/lynlua check my-app                # static-check all .lynl files
 ./bin/lynlua list my-app                 # inspect pages, endpoints, RPCs
-./bin/lynlua serve my-app --port=8000    # DevServer + instant SSE HMR + Studio + Admin
-./bin/lynlua serve examples/kanban --port=8000
+./bin/lynlua serve my-app                # DevServer (lyn.json's port, 8080) + instant SSE HMR + Studio + Admin
+./bin/lynlua serve examples/kanban
 ```
 
 Complete showcase apps: `examples/kanban` (SprintFlow), `examples/roster` (ShiftGrid), `examples/coop` (BayaniCoop), `examples/forum` (Agora FTS5), `examples/board` (Sprint Board), `examples/site` (Tea & Craft Storefront), and `examples/app.lynl`.
+
+## Project Layout
+
+Every Lyn port has the same one: `lyn.json`, `.env`, `ui/pages/`, `ui/components/`, `ui/api/`, `public/`, `database/app.sqlite`, `database/migrations/`, `app/boot.lua` (runs once at start), `tests/`. Keys of `lyn.json`, all optional: `name`, `sources` (`["ui"]`), `pages`, `components`, `public`, `cache` (`.lyn-cache`), `navigation` (`"spa"`/`"mpa"`), `bootstrap` (`app/boot.lua`), `database`, `migrations`, `port` (8080), `env`. Older names (`sourceDir`, `publicDir`, `cacheDir`, `bootstrap.lua`) still work. In Lua: `project.database_file`, `project.migrations_dir`.
 
 ## Example `.lynl` Page
 
@@ -61,7 +65,7 @@ end
 - **Routing**: `{name}` = one segment, `{name*}` = rest of the path; typed page `@param`: bad path value -> `404`, bad query value -> default. `tags[]=a&tags[]=b` -> `tags = { "a", "b" }` in query, urlencoded and multipart.
 - **Built-ins**: `context(name, init)`, `live(expr)` / `live(ch, init)`, `call(target, opts)`, `navigate(url, opts)`, `is_allowed(key)` / `isAllowed(key)`, `db(table)`, `validate(data, rules)`, `dispatch(job, payload)`, `z_index(layer)`, `Page.title/head/status/redirect/redirect_external/not_found`, `table_map`, `table_filter`, `table_merge`, `trim`.
 - **Application Admin Console (`/_lyn/admin`) & Granular RBAC Permission Objects**:
-  - Auto-discovers `-- @admin(...)` panels grouped into tabs with 9 typed renderers (`stats`, `table`, `chart`, `log`, `detail`, `form`, `import` CSV, `action`, `custom`), built-in Login + Localhost Dev Quick Admin Sign-In, CSV Import/Export, SVG-only icons, Tab Docs, and fixed 9-guide Documentation dock.
+  - Lists `-- @admin(...)` functions grouped into tabs with 9 typed renderers (`stats`, `table`, `chart`, `log`, `detail`, `form`, `import` CSV, `action`, `custom`), built-in sign-in (without a password only on your own computer, while no access rule or password is set), CSV import/export, Tab Docs and 9 guides. A chart returns `{ { label = "Done", value = 12 } }`, a table a list of rows or `{ items = rows }`.
   - Define **Permission Objects** via `<button permission="tasks.delete">`, `<Panel permission="billing.view" />`, `-- @permission('tasks.delete')`, or `is_allowed('tasks.delete')` / `isAllowed('tasks.delete')` (enforced in SSR + `<meta name="lyn-permissions">` browser hydration; persisted to 7 `lyn_*` SQL RBAC tables).
 - **Full-Stack Zero-Dependency Batteries (LuaJIT `ffi` + `bit`)**:
   - SQLite FFI `Db` + `Query` + `Schema` + `Migrator` + ActiveRecord `Model`
@@ -69,7 +73,7 @@ end
   - `LocalDisk` + pure-Lua AWS SigV4 `S3Disk` Storage + RFC 5322 `Mailer` (SMTP over TLS: `use_smtp({ host, encryption = "tls"|"ssl", username, password })`/Resend/Postmark/Mailgun/Log/Array)
   - SQL `Queue` + live progress, 5-field Cron `Schedule`, Realtime `Live` (SQLite/SSE/Redis/Mercure)
   - `Cache.remember(key, seconds, fn)`, `get/put/has/forget/flush`; stores `use_memory`, `use_file(dir)`, `use_redis{}`, `use_shared(dict)`
-  - Middleware: `project:use(fn)` in `bootstrap.lua` for every request, `-- @middleware('name')` on a page, endpoint, server function or a folder's layout (its pages only)
+  - Middleware: `project:use(fn)` in `app/boot.lua` for every request, `-- @middleware('name')` on a page, endpoint, server function or a folder's layout (its pages only)
   - Tokens: `Auth.issue_token(user, { ttl, type, audience })`, `Auth.verify_token(token, { type, audience, leeway })`
   - `lynlua schedule:work` (loop), `lynlua serve --split --replicas=N`, `lynlua build --out=dist` (deployable folder)
   - `--split` Microservices `Mesh` + `ServiceAuth`, OpenResty / Nginx-Lua adapter (`handle_ngx`, `island`)
@@ -85,7 +89,7 @@ end
 
 ## Docs
 
-- **Getting Started**: [Documentation Index](docs/README.md) · [Getting Started](docs/getting-started.md) · [Snippets & Cookbook](docs/snippets.md) · [CLI Reference](docs/cli.md)
+- **Getting Started**: [Documentation Index](docs/README.md) · [Getting Started](docs/getting-started.md) · [Project Structure & lyn.json](docs/project-structure.md) · [Snippets & Cookbook](docs/snippets.md) · [CLI Reference](docs/cli.md)
 - **Frontend & UI**: [Components & State](docs/components.md) · [Pages & SPA Nav](docs/pages.md) · [Shared Context](docs/context.md) · [Lua in the Browser](docs/browser-stdlib.md) · [UI Kit & Scaffolding](docs/ui-components.md)
 - **Backend & Data**: [Endpoints & Validation](docs/endpoints.md) · [Database & ORM](docs/database.md) · [Caching Patterns](docs/cache.md) · [Uploads & Cloud Storage](docs/uploads-and-storage.md) · [Mail & Notifications](docs/mail.md) · [Auth & Middleware](docs/auth-and-middleware.md)
 - **Realtime & Scale**: [Realtime `live()`](docs/live.md) · [Background Job Queue](docs/queue.md) · [Scheduled Tasks](docs/schedule.md) · [Microservices & `--split`](docs/microservices.md) · [OpenResty & Nginx-Lua](docs/openresty.md)

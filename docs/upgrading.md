@@ -27,6 +27,7 @@ The **Since** column says when a change arrived:
 - **v0.5.0**: reactive `if`s, and conditions the server decides.
 - **v0.5.1**: the server relates conditions on state to each other.
 - **v0.6.0**: adds the cache, `lynlua test`, `serve --split` and `build --out` (below).
+- **v0.8.0**: the Studio, Admin Console and project layout every Lyn port shares (below).
 
 ---
 
@@ -115,7 +116,7 @@ Also install OpenSSL's `libcrypto` on the server if it isn't there (it almost al
 | **An unregistered `-- @middleware('name')` is a `500`** (it was skipped, so the route ran unprotected). | v0.1.0 | Register it with `Attributes.register_middleware` in `bootstrap.lua`. |
 | **Guarded components can't be used in reactive markup** (`{open and <Salaries /> or nil}`): their content would be part of the page's JavaScript. | v0.3.0 | Render them outside that expression, or load the data from a guarded server function. |
 | **`@auth` and `@rate_limit` on a layout, and guards on the 404 page, are compile errors** (`@middleware` on a layout works again since v0.6.0: it runs for the pages in the folder), and so are guards on a function nobody outside can call. | v0.3.0 | Put them on the pages. ([Where the guard annotations work](auth-and-middleware.md#where-the-guard-annotations-work)) |
-| **`Permissions.grant` and `resolve_using` called while handling a request last only for that request** (they gave the permission to every later visitor). | v0.3.0 | Call them in `bootstrap.lua`. ([Admin & RBAC](admin.md#programmatic-rbac-api-bootstraplua-seeding)) |
+| **`Permissions.grant` and `resolve_using` called while handling a request last only for that request** (they gave the permission to every later visitor). | v0.3.0 | Call them in `bootstrap.lua`. ([Admin & RBAC](admin.md#programmatic-rbac-api-appbootlua-seeding)) |
 | **Annotation arguments are plain values** (strings, numbers, booleans), finite numbers only. | v0.3.0 | Replace expressions with literal values. |
 
 ### Sign-In, Sessions, Passwords and OAuth
@@ -256,6 +257,26 @@ Run `./bin/lynlua check` first: the first three rows can stop pages that worked 
 | **`LYN_SERVICE_NAME` and `LYN_SERVICE_MAP` count without `Mesh.boot_from_env()`.** | v0.6.0 | Unset them where they shouldn't apply. The call may stay. |
 | **`Mailer.use_smtp` without a `stream_factory` sends** through `curl`, encrypted to every host but this one (it raised an error). | v0.6.0 | Nothing. ([Mail](mail.md#encrypting-smtp-tls-and-starttls)) |
 | **Live streams go through the app's middleware** (`app:use`, `project:use`). | v0.6.0 | Let `/_lyn/live` pass where it should. |
+
+### Release v0.8.0
+
+Studio, the Admin Console, the project layout and `lyn.json` are now the same in every Lyn port. Existing projects run unchanged.
+
+| Change | Since | What you do |
+| --- | --- | --- |
+| `lynlua new` writes the shared layout: `app/boot.lua`, `database/app.sqlite`, `database/migrations/`, `ui/components/`, `.env`, `tests/` | v0.8.0 | Nothing: a `bootstrap.lua` next to lyn.json still runs, and so do `sourceDir`, `publicDir` and `cacheDir`. Each prints one line that names the new one. [Moving a project](project-structure.md#upgrading-an-existing-project) takes a minute |
+| `lynlua serve` listens on lyn.json's `port`, else **8080** (it was 8000) | v0.8.0 | Pass `--port=8000`, or set `"port": 8000`. OAuth callback addresses registered for port 8000 need the same |
+| `lyn.json` with a wrong value: the key is named in the terminal and its default used; `check` and `build` fail. A file that isn't a JSON object, or a wrong `sources` or `bootstrap`, stops every command | v0.8.0 | Fix the key it names |
+| Studio, `/_lyn/hmr` and the Admin Console's sign-in without a password refuse visitors behind a tunnel or proxy, whatever their `Host` | v0.8.0 | Open them at `http://localhost:8080`, or give Studio a `guard`. See [Tunnels, Proxies and Remote Machines](studio.md#tunnels-proxies-and-remote-machines) |
+| A `guard` of `app:studio()` or `app:admin()` must return exactly `true` | v0.8.0 | Return a comparison, not a user or a number |
+| The one-click admin sign-in is gone as soon as a `guard`, `ability`, `authenticate` or `LYN_ADMIN_PASSWORD` is set, and at any host name but `localhost` and loopback addresses | v0.8.0 | Sign in with the password, or open the console at `localhost` |
+| In development, a `LYN_ADMIN_PASSWORD` no longer turns the console's host check off | v0.8.0 | Add the name to `LYN_ADMIN_HOSTS` |
+| 20 sign-ins per account in 5 minutes from unknown devices (it was 30) | v0.8.0 | Nothing |
+| `-- @admin` without `order` has `order` 100, and an unknown `type` is `custom` | v0.8.0 | Set `order` where it matters; correct the type |
+| `make:crud` writes server functions, no `/api/<table>` endpoint, and works on the table that is there: it makes no migration | v0.8.0 | Pages made before keep their code. Write an endpoint where a program needs one |
+| Role and group slugs the console makes have `_` (`tech_lead`); those you have keep theirs | v0.8.0 | Nothing |
+| `RemoteRegistry` and `UiKit.install_bundle` raise when something is wrong, and components larger than 200,000 bytes are refused | v0.8.0 | Wrap calls of your own in `pcall` |
+| Component bundles have no `file` and `language` any more; older bundles install as before | v0.8.0 | Nothing |
 
 ### Reactive `if`s
 

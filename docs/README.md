@@ -30,7 +30,8 @@ If you are new to Lyn Lua, follow these four stages in order:
 
 | Guide | What You Will Build & Learn |
 | --- | --- |
-| [Getting Started](getting-started.md) | Install LuaJIT, scaffold an app with `./bin/lynlua new`, understand `lyn.json`, `bootstrap.lua`, and `.env`, and build your first static, interactive, and RPC pages in 15 minutes. |
+| [Getting Started](getting-started.md) | Install LuaJIT, scaffold an app with `./bin/lynlua new`, understand `lyn.json`, `app/boot.lua`, and `.env`, and build your first static, interactive, and RPC pages in 15 minutes. |
+| [Project Structure & lyn.json](project-structure.md) | The folders and `lyn.json` keys every Lyn port shares, their defaults, what `lynlua new` writes, and how older projects move to it. |
 | [Common Snippets & Cookbook](snippets.md) | Copy-paste library of 16 complete real-world `.lynl` and `.lua` recipes: counters, forms, drag-and-drop, modals, uploads, SQL transactions, ORM eager loading, RBAC, and JSON APIs. |
 | [CLI Reference (`lynlua`)](cli.md) | Every command in `./bin/lynlua` with flags, expected terminal output, and workflows for scaffolding, checking, building, migrating, working queues, and launching the LSP server. |
 
@@ -50,7 +51,7 @@ If you are new to Lyn Lua, follow these four stages in order:
 | --- | --- |
 | [JSON Endpoints & Validation](endpoints.md) | Building REST APIs with `-- @route`, typed `-- @param` coercion, cross-site (CSRF) protection with `@csrf(false)` and `allowed_origins`, local-only redirects and `redirect_external`, body limits (`413`), `RpcError`, and all 27 `validate()` rules including wildcards, custom closures, DB `unique`/`exists`, and HTTP 422 error formatting. |
 | [Database, Migrations & ORM](database.md) | Zero-dependency LuaJIT FFI `libsqlite3`, WAL mode, fluent immutable `db(table)` Query Builder, joins, `BEGIN IMMEDIATE` transactions, `Schema`, `Migrator`, and ActiveRecord `Model` with N+1-free eager loading. |
-| [Caching Patterns](cache.md) | How Lyn Lua caches compiled `.lynl` chunks (`.lyn/cache`), HTTP `ETag`/`304`, and the application cache: `Cache.remember` in memory, files, Redis or OpenResty's `ngx.shared`. |
+| [Caching Patterns](cache.md) | How Lyn Lua caches compiled `.lynl` chunks (`.lyn-cache`), HTTP `ETag`/`304`, and the application cache: `Cache.remember` in memory, files, Redis or OpenResty's `ngx.shared`. |
 | [File Uploads & Cloud Storage](uploads-and-storage.md) | Parsing `multipart/form-data` with `UploadedFile`, validating magic bytes, tracking `call()` progress (0-100%), path-safe `LocalDisk` signed URLs, and pure-Lua AWS SigV4 `S3Disk` (S3, Cloudflare R2, MinIO). |
 | [Mail & Notifications](mail.md) | RFC 5322 `Message` builder, UTF-8 header safety, rendering `.lynl` components as HTML emails, SMTP over TLS/Resend/Postmark/Mailgun/Log/Array transports, deferred `Mailer.queue()`, and `Mailer.fake()`. |
 | [Auth, Sessions, OAuth & Middleware](auth-and-middleware.md) | PBKDF2 password hashing (600k iterations, fast with OpenSSL's `libcrypto`), HMAC-signed `Session` cookies, per-purpose signing keys, Bearer tokens with `TokenRevocations`, OAuth 2.0 PKCE (`S256`), `trusted_proxies`, `RateLimiter`, `Cors`, `SecurityHeaders`, and SSRF-safe `Outbound`. |
@@ -93,14 +94,14 @@ Every feature in this documentation is demonstrated in working applications unde
 Run any demo immediately with:
 
 ```bash
-./bin/lynlua serve examples/kanban --port=8000
+./bin/lynlua serve examples/kanban
 ```
 
-Then open `http://127.0.0.1:8000/`, `http://127.0.0.1:8000/_lyn/studio`, and `http://127.0.0.1:8000/_lyn/admin`.
+Then open `http://127.0.0.1:8080/`, `http://127.0.0.1:8080/_lyn/studio`, and `http://127.0.0.1:8080/_lyn/admin`.
 
 ## Common Mistakes When Starting Out
 
-- **Using `.lynlua` instead of `.lynl`**: Lyn Lua discovers component and API files ending in `.lynl` (configured in `lyn.project`). Pure backend modules (models, engines, migrations, `bootstrap.lua`) use standard `.lua`.
+- **Using `.lynlua` instead of `.lynl`**: Lyn Lua discovers component and API files ending in `.lynl` (configured in `lyn.project`). Pure backend modules (models, engines, migrations, `app/boot.lua`) use standard `.lua`.
 - **Running `lua` instead of `luajit`**: Standard PUC-Rio Lua does not include LuaJIT's `ffi` and `bit` libraries, which Lyn Lua uses for zero-dependency SQLite (`libsqlite3`), POSIX sockets, and `flock`. Always use `luajit` (which `./bin/lynlua` invokes via `#!/usr/bin/env luajit`).
 - **Deploying without `APP_KEY`**: in production (`LYN_ENV=production`) the app refuses to start without an `APP_KEY` of at least 32 bytes, in the project's `.env` or its environment (the environment wins). Generate one with `openssl rand -hex 32`; see [Environment Variables Lyn Reads](getting-started.md#environment-variables-lyn-reads).
 - **Writing `!=` or `!flag` like JavaScript**: Inside `.lynl` files you are writing real Lua. Inequality is `~=` and boolean negation is `not`.

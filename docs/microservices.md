@@ -55,7 +55,7 @@ Microservice split plan (1 service(s)):
 ./bin/lynlua serve my-app --split --replicas=2
 # Lyn Lua services:
 #   billing      http://127.0.0.1:53411, http://127.0.0.1:53412 (2 functions)
-#   gateway      http://127.0.0.1:8000
+#   gateway      http://127.0.0.1:8080
 ```
 
 `--split` starts one process per service (or several, up to 8, with `--replicas`) and the gateway in front of them, with a secret made for this run unless `LYN_SERVICE_SECRET` is set. Your pages don't change: when a browser calls `charge_subscription("pro")`, the gateway signs the call with the current user and sends it to a `billing` process.
@@ -76,10 +76,10 @@ export LYN_SERVICE_SECRET=8c3f9a12d4b0...
 
 # the gateway: the pages, and who answers for which service
 LYN_SERVICE_MAP="billing=http://10.0.0.11:8081,http://10.0.0.12:8081;reports=http://10.0.0.13:8081" \
-  ./bin/lynlua serve my-app --port=8000 --no-hot
+  ./bin/lynlua serve my-app --no-hot
 ```
 
-`LYN_SERVICE_NAME` (the same as `--service`), `LYN_SERVICE_MAP` and the secret can also live in `.env`, and OpenResty reads them too; `Mesh.register("billing", { "http://10.0.0.11:8081" })` in `bootstrap.lua` does it in code. The calls are plain HTTP unless you use `https://` addresses, so keep the machines on a private network.
+`LYN_SERVICE_NAME` (the same as `--service`), `LYN_SERVICE_MAP` and the secret can also live in `.env`, and OpenResty reads them too; `Mesh.register("billing", { "http://10.0.0.11:8081" })` in `app/boot.lua` does it in code. The calls are plain HTTP unless you use `https://` addresses, so keep the machines on a private network.
 
 **A service node answers its own server functions and nothing else**: pages, endpoints, files, live updates, Studio and the admin console are `404` there, and a call without a valid service token is `401`. `GET /_lyn/health` answers `200` for load balancers. Middleware from `project:use` runs on the nodes too, where a request comes from the gateway, without the visitor's cookies.
 

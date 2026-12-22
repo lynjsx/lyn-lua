@@ -18,7 +18,7 @@ The built-in `./bin/lynlua serve` server is awesome for local development, proto
 ```bash
 ./bin/lynlua build my-app --out=dist
 rsync -a dist/ server:/srv/my-app/          # without --delete: the server's own files stay
-ssh server 'cd /srv/my-app && ./lynlua migrate && ./start --host=127.0.0.1 --port=8000'
+ssh server 'cd /srv/my-app && ./lynlua migrate && ./start --host=127.0.0.1'
 ```
 
 `dist` holds the app, the framework and two scripts: `./start` serves the app in production mode, with every page compiled once at the start, and `./lynlua` runs the other commands (`migrate`, `queue:work`, `schedule:work`). The server needs LuaJIT 2.1, `libsqlite3`, `libcrypto` and `curl`, but no lyn-lua checkout.
@@ -51,7 +51,7 @@ local app = Lyn.App.new(project, {
   -- trusted_proxies = { "10.0.0.0/8" },     -- only if a load balancer sits in front of nginx
 })
 
--- Middleware only this server needs (the app's own belongs in bootstrap.lua: project:use)
+-- Middleware only this server needs (the app's own belongs in app/boot.lua: project:use)
 app:use(Cors.new({ allowed_origins = { "https://app.example.com" }, credentials = true }))
 
 -- Enable production Admin Console (requires ability, guard, authenticate, or LYN_ADMIN_PASSWORD)
@@ -150,7 +150,7 @@ Then output `widget_html` unescaped inside your host template (`<%- widget_html 
 
 1. **Set `APP_ENV=production` and a 32+ byte `APP_KEY`** in the project's `.env` (the worker must be able to read it, and nobody else), or in the environment (`env APP_ENV; env APP_KEY;` in `nginx.conf` main context so OpenResty passes them to LuaJIT). `App.new` loads `.env` first, and a variable nginx passes wins over it; without the key it refuses to start in production. See [Upgrading](upgrading.md) for the other production defaults.
 2. **Never call `app:hot()` or `app:studio()` in production** — Lyn Lua explicitly refuses both when `APP_ENV=production` or `LYN_ENV=production`.
-3. **Configure persistent sessions**: Set `Session.configure({ directory = ... })` in `bootstrap.lua` (otherwise in-memory sessions will not be shared across multiple Nginx worker processes!).
+3. **Configure persistent sessions**: Set `Session.configure({ directory = ... })` in `app/boot.lua` (otherwise in-memory sessions will not be shared across multiple Nginx worker processes!).
 4. **Enable SQLite WAL mode**: `Db.connect("sqlite:...", { wal = true })` allows multiple Nginx workers to read concurrently while writes serialize cleanly via `BEGIN IMMEDIATE` + `busy_timeout = 5000`.
 5. **Connect to SQLite after the fork**: use `Db.register(...)` (it connects at the first query), not `Db.connect(...)`, in anything `init_by_lua_block` runs. A SQLite connection must not be shared by several processes.
 6. **Large upload bodies** are read from nginx's temp file; keep `client_max_body_size` near your `max_body_bytes`.

@@ -21,7 +21,7 @@ Caching avoids doing the same expensive work twice — whether that is recompili
 
 ## 1. Built-In Compiler Cache (`.lyn/cache` & `project:freeze()`)
 
-Every time Lyn Lua compiles a `.lynl` file, `lyn.project` writes the generated Lua file to `<cacheDir>/compiled/<module>.<sha256>.lua` (default `.lyn-cache` or `.lyn/cache` as set in `lyn.json`). On subsequent requests, Lyn Lua hashes `mtime:size:sha256` and skips recompilation whenever the source file has not changed.
+Every time Lyn Lua compiles a `.lynl` file, `lyn.project` writes the generated Lua file to `<cache>/compiled/<module>.<sha256>.lua` (default `.lyn-cache` or `.lyn/cache` as set in `lyn.json`). On subsequent requests, Lyn Lua hashes `mtime:size:sha256` and skips recompilation whenever the source file has not changed.
 
 Pre-warm or clean the compiler cache from the CLI:
 
@@ -35,7 +35,7 @@ Pre-warm or clean the compiler cache from the CLI:
 ./bin/lynlua clear my-app
 ```
 
-In production Lua entrypoints (such as OpenResty), call `project:freeze()` once on startup. That runs a full syntax check, writes `<cacheDir>/manifest.json`, and tells `project:refresh()` to skip filesystem scanning on every HTTP request!
+In production Lua entrypoints (such as OpenResty), call `project:freeze()` once on startup. That runs a full syntax check, writes `<cache>/manifest.json`, and tells `project:refresh()` to skip filesystem scanning on every HTTP request!
 
 ```lua
 local Lyn = require("lyn")
@@ -107,7 +107,7 @@ function complete_task(id)
 end
 ```
 
-`Cache.remember(key, seconds, fn)` gives the kept value, or runs `fn` and keeps what it returns. `Cache` is there in every `.lynl` file and in `bootstrap.lua`; other Lua files use `require("lyn.cache")`.
+`Cache.remember(key, seconds, fn)` gives the kept value, or runs `fn` and keeps what it returns. `Cache` is there in every `.lynl` file and in `app/boot.lua`; other Lua files use `require("lyn.cache")`.
 
 | Call | What it does |
 | --- | --- |
@@ -122,7 +122,7 @@ Values are kept as JSON in every store: strings (UTF-8), numbers, booleans and t
 
 ### Choosing a Store
 
-Memory is the default and needs no setup. Choose another one in `bootstrap.lua`:
+Memory is the default and needs no setup. Choose another one in `app/boot.lua`:
 
 ```lua
 return function(project)

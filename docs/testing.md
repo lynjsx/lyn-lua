@@ -72,11 +72,11 @@ Every `test` gets a fresh app and `t`, an [`AppTester`](#testing-pages-json-endp
 
 A test can't touch your data or the outside world:
 
-- Each SQLite file `bootstrap.lua` connects to is an empty database in memory, with your `database/migrations` run on it.
+- Each SQLite file `app/boot.lua` connects to is an empty database in memory, with your `database/migrations` run on it.
 - Mail, storage disks, the cache and rate limits are fakes of that test; `APP_ENV` and `LYN_ENV` are `testing`.
 - `Outbound` calls fail until the test answers them with `Outbound.use_sender(fn)`.
 
-Test files know the names `bootstrap.lua` knows (`db`, `Auth`, `Mailer`, `Storage`, `Queue`, ...), plus `assert_eq(got, want)`, which compares tables by content, and `assert_error(fn, "text in the message")`.
+Test files know the names `app/boot.lua` knows (`db`, `Auth`, `Mailer`, `Storage`, `Queue`, ...), plus `assert_eq(got, want)`, which compares tables by content, and `assert_error(fn, "text in the message")`.
 
 ---
 
@@ -215,11 +215,11 @@ local Lyn = require("lyn")
 local function fresh_app()
   Lyn.reset_all()                -- forget everything the previous test set up
   local project = Lyn.Project.from_config("my-app/lyn.json")
-  return Lyn.App.new(project)    -- boots bootstrap.lua again
+  return Lyn.App.new(project)    -- boots app/boot.lua again
 end
 ```
 
-After `reset_all()`, whatever `bootstrap.lua` registered is gone too, so build the app again (as above) rather than reusing the old one. Long-running workers that switch databases or tenants can use it the same way. `Db.connect`, `Db.reset` and friends also clear the "tables ready" flags of Queue, Live and Permissions, so a fresh database gets its framework tables again.
+After `reset_all()`, whatever `app/boot.lua` registered is gone too, so build the app again (as above) rather than reusing the old one. Long-running workers that switch databases or tenants can use it the same way. `Db.connect`, `Db.reset` and friends also clear the "tables ready" flags of Queue, Live and Permissions, so a fresh database gets its framework tables again.
 
 The test suites copy `examples/` to a temporary folder before running the demo apps, so running them never changes your checkout.
 

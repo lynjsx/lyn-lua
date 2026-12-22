@@ -376,9 +376,9 @@ Numbers follow one rule everywhere: `numeric`, `int`, `min`/`max` on numbers and
 ## Testing Endpoints with `curl`
 
 ```bash
-curl -s http://127.0.0.1:8000/api/tasks?status=todo | python3 -m json.tool
+curl -s http://127.0.0.1:8080/api/tasks?status=todo | python3 -m json.tool
 
-curl -s -X POST http://127.0.0.1:8000/api/tasks \
+curl -s -X POST http://127.0.0.1:8080/api/tasks \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer <token>" \
   -d '{"title":"Write unit tests","priority":"high","points":5}'

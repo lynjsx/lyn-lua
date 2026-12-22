@@ -514,38 +514,55 @@ different value (a page cached before a change) is brought up to date.
 Lyn Lua compiles `onDragStart`, `onDragOver`, `onDrop`, and `onDragEnd` directly to browser DOM listeners with full access to `e.preventDefault()` and `e.dataTransfer`:
 
 ```lua
--- From examples/kanban/ui/pages/index.lynl:
--- On draggable card:
-<article
-  key={t.id}
-  draggable="true"
-  onDragStart={function(e)
-    dragId = t.id
-    if e.dataTransfer then
-      e.dataTransfer.effectAllowed = "move"
-      e.dataTransfer.setData("text/plain", tostring(t.id))
-    end
-  end}
-  onDragEnd={function() dragId = nil; dropCol = nil end}
->
-  {t.title}
-</article>
+-- As in examples/kanban/ui/pages/index.lynl
+function Board(columns, tasks)
+  local cards = tasks
+  local dragId = nil
+  local dropCol = nil
 
--- On drop column:
-<div
-  onDragOver={function(e)
-    e.preventDefault()
-    if e.dataTransfer then e.dataTransfer.dropEffect = "move" end
-    if dropCol ~= col.key then dropCol = col.key end
-  end}
-  onDrop={function(e)
-    e.preventDefault()
-    local rawId = dragId or (e.dataTransfer and tonumber(e.dataTransfer.getData("text/plain")))
-    dragId = nil
-    dropCol = nil
-    if rawId then moveTo(rawId, col.key) end
-  end}
->
+  return <section>
+    {table_map(columns, function(col)
+      return <div
+        key={col.key}
+        class={dropCol == col.key and "column over" or "column"}
+        onDragOver={function(e)
+          e.preventDefault()
+          if dropCol ~= col.key then dropCol = col.key end
+        end}
+        onDrop={function(e)
+          e.preventDefault()
+          local id = dragId or tonumber(e.dataTransfer.getData("text/plain"))
+          dragId = nil
+          dropCol = nil
+          cards = table_map(cards, function(t)
+            if t.id ~= id then return t end
+            return table_merge(t, { status = col.key })
+          end)
+          move_task_card(id, col.key)
+        end}
+      >
+        {table_map(table_filter(cards, function(t) return t.status == col.key end), function(t)
+          return <article
+            key={t.id}
+            draggable="true"
+            onDragStart={function(e)
+              dragId = t.id
+              e.dataTransfer.effectAllowed = "move"
+              e.dataTransfer.setData("text/plain", tostring(t.id))
+            end}
+            onDragEnd={function() dragId = nil; dropCol = nil end}
+          >{t.title}</article>
+        end)}
+      </div>
+    end)}
+  </section>
+end
+
+-- @auth
+function move_task_card(id, status)
+  db("tasks"):where("id", id):update({ status = status })
+  return { ok = true }
+end
 ```
 
 ## Controlling Document Head & Responses (`Page.*`)
@@ -584,7 +601,7 @@ Available helpers in `.lynl` (both SSR and compiled browser JS):
 - `z_index_next("modal")` -> allocates the next stacking value (`501`, `502`, ...) for nested dialogs.
 - `z_index_current("modal")` -> returns the current top value in that layer's stack.
 - `z_index_release("modal", val)` -> pops a closed dialog from the stack.
-- Server config in `bootstrap.lua`: `ZIndex.define("banner", 250)` or `ZIndex.css_vars(":root")` to emit `--z-modal:500;` CSS custom properties.
+- Server config in `app/boot.lua`: `ZIndex.define("banner", 250)` or `ZIndex.css_vars(":root")` to emit `--z-modal:500;` CSS custom properties.
 
 ## Where Does Each Line Run? & What Reaches the Browser?
 

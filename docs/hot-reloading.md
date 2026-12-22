@@ -12,7 +12,7 @@ Waiting seconds for a bundler or manually hitting Refresh and losing all your op
 
 ## Mental Model: Push-First SSE with Zero External Binaries
 
-When you run `./bin/lynlua serve my-app --port=8000`, `App:hot()` initializes `Hmr.new(project, public_dir)` and `DevServer` runs a single non-blocking `poll()` event loop over LuaJIT FFI POSIX sockets:
+When you run `./bin/lynlua serve my-app`, `App:hot()` initializes `Hmr.new(project, public_dir)` and `DevServer` runs a single non-blocking `poll()` event loop over LuaJIT FFI POSIX sockets:
 
 ```text
 Your Editor saves ui/pages/index.lynl
@@ -62,7 +62,7 @@ local app = Lyn.App.new(project)
 
 -- Activates HMR (/_lyn/hmr), Lyn Studio (/_lyn/studio), and dev Admin Console (/_lyn/admin)
 app:hot()
-app:serve({ host = "127.0.0.1", port = 8000 })
+app:serve({ host = "127.0.0.1", port = 8080 })
 ```
 
 Inspect the current HMR source and CSS fingerprint JSON directly from the CLI:
@@ -88,18 +88,18 @@ Inspect the current HMR source and CSS fingerprint JSON directly from the CLI:
 - **Refused in production**: Calling `app:hot()` when `APP_ENV=production` or `LYN_ENV=production` immediately throws `"Hot reloading (app:hot()) cannot be enabled when APP_ENV/LYN_ENV is production"`.
 - **Disabled with `--no-hot`**: Run `./bin/lynlua serve my-app --no-hot` to serve without HMR, Studio, or the dev error overlay (`GET /_lyn/hmr` returns `404`).
 - **DNS-rebinding & cross-site protection**: `/_lyn/hmr` enforces the Studio host allow-list (`localhost`, `*.localhost`, literal IP addresses, or `LYN_STUDIO_HOSTS`) and rejects `Sec-Fetch-Site: cross-site` or cross-origin requests with HTTP `403`.
-- **This machine only**: like Studio, `/_lyn/hmr` answers only connections from loopback with nothing forwarded behind them, so `serve --host=0.0.0.0` doesn't expose your file fingerprints to the network. To use HMR on a remote dev box, tunnel the port (`ssh -L 8000:127.0.0.1:8000 devbox`) and open `http://localhost:8000`.
+- **This machine only**: like Studio, `/_lyn/hmr` answers only this computer ([the same rule as Studio's](studio.md#security-architecture-strictly-development-only)), so `serve --host=0.0.0.0` doesn't expose your file fingerprints to the network. To use HMR on a remote dev box, tunnel the port (`ssh -L 8080:127.0.0.1:8080 devbox`) and open `http://localhost:8080`.
 
 ## Common Mistakes & Troubleshooting
 
 - **Editing a `.lynl` file does not hot-reload**: Confirm you did not pass `--no-hot` to `./bin/lynlua serve`, and check in browser DevTools Network tab that `GET /_lyn/hmr` is open (`200 text/event-stream`).
 - **State resets after a refactor**: Remember HMR only restores state variables whose name and shape still match. Renaming `local count = 0` to `local total = 0` starts `total` from its new default value.
-- **Stylesheet edits do not reload**: Confirm your CSS file lives inside `publicDir` (configured in `lyn.json`, default `public/`) and is loaded via a same-origin `<link rel="stylesheet" href="/style.css">`.
-- **Changes to `bootstrap.lua` do not re-run automatically**: `bootstrap.lua` executes once on process boot (`project:boot()`). After editing `bootstrap.lua` (for example adding a new `Queue.register` or `Admin.group`), restart `./bin/lynlua serve` with `Ctrl+C` and re-run.
+- **Stylesheet edits do not reload**: Confirm your CSS file lives in the `public` folder (configured in `lyn.json`, default `public/`) and is loaded via a same-origin `<link rel="stylesheet" href="/style.css">`.
+- **Changes to `app/boot.lua` do not re-run automatically**: `app/boot.lua` executes once on process boot (`project:boot()`). After editing `app/boot.lua` (for example adding a new `Queue.register` or `Admin.group`), restart `./bin/lynlua serve` with `Ctrl+C` and re-run.
 
 ## Try It Yourself
 
-1. Start `./bin/lynlua serve examples/kanban --port=8000` and open `http://127.0.0.1:8000/`.
+1. Start `./bin/lynlua serve examples/kanban` and open `http://127.0.0.1:8080/`.
 2. Type half a task title into the quick-add input without clicking Add.
 3. Edit the page heading in `examples/kanban/ui/pages/index.lynl` and save — watch the heading update live while your typed input stays untouched.
 4. Intentionally delete a closing `</section>` tag and save to see the Ignition error overlay, then put it back and save to watch the overlay clear automatically!

@@ -1,6 +1,6 @@
 # Scheduled Tasks & Cron Runner (`lyn.schedule`)
 
-Instead of scattering dozens of brittle commands across a server's `crontab`, Lyn Lua lets you define every recurring task in one readable Lua file (`bootstrap.lua`) using a pure-Lua **5-field Vixie Cron evaluator** (`lyn.schedule.cron_expression`), fluent schedule helpers (`every_minute`, `daily`, `weekly`, `monthly`), and POSIX `flock` overlap locks (`without_overlapping()`). Then you only ever need **one** system cron entry calling `./bin/lynlua schedule:run` every minute.
+Instead of scattering dozens of brittle commands across a server's `crontab`, Lyn Lua lets you define every recurring task in one readable Lua file (`app/boot.lua`) using a pure-Lua **5-field Vixie Cron evaluator** (`lyn.schedule.cron_expression`), fluent schedule helpers (`every_minute`, `daily`, `weekly`, `monthly`), and POSIX `flock` overlap locks (`without_overlapping()`). Then you only ever need **one** system cron entry calling `./bin/lynlua schedule:run` every minute.
 
 ## What You Will Learn
 
@@ -9,10 +9,10 @@ Instead of scattering dozens of brittle commands across a server's `crontab`, Ly
 - How `without_overlapping()` uses non-blocking POSIX `flock` to prevent two slow runs from colliding.
 - How to list and execute due tasks with `schedule:list`, `schedule:run` and `schedule:work`.
 
-## Step 1: Register Tasks in `bootstrap.lua`
+## Step 1: Register Tasks in `app/boot.lua`
 
 ```lua
--- bootstrap.lua
+-- app/boot.lua
 local Schedule = require("lyn.schedule.schedule")
 local Live = require("lyn.live.live")
 local Queue = require("lyn.queue.queue")
@@ -23,7 +23,7 @@ return function(project)
   Schedule.timezone("Europe/Berlin")
 
   -- Optional: where without_overlapping() keeps its lock files. The CLI already uses
-  -- <cacheDir>/schedule-locks; never a shared, predictable /tmp path
+  -- <cache>/schedule-locks; never a shared, predictable /tmp path
   Schedule.use_lock_directory(fs.join(project.root, ".lyn-cache", "locks"))
 
   -- 1. Run a Lua function directly every hour, skipping if previous run is still active
@@ -57,7 +57,7 @@ return function(project)
 end
 ```
 
-`bootstrap.lua` sees the names `.lynl` files have: `db`, `dispatch`, `validate`, `env`, `Db`, `Queue`, `Schedule` and so on. Other Lua files `require` what they use.
+`app/boot.lua` sees the names `.lynl` files have: `db`, `dispatch`, `validate`, `env`, `Db`, `Queue`, `Schedule` and so on. Other Lua files `require` what they use.
 
 ## Fluent Frequency Methods & Cron Syntax
 
@@ -186,11 +186,11 @@ When you chain `:without_overlapping()`, `Schedule.run_due()` hashes the task na
 - **Invalid cron expression error at startup**: `Task:cron(expr)` validates the 5 fields immediately during boot. Double-check field counts (5 fields, not 6 — seconds are not part of standard Vixie cron).
 - **A task runs an hour early or late**: the server's zone isn't the one your times are written in (cloud servers usually run in UTC). Set `Schedule.timezone(...)` or `LYN_SCHEDULE_TZ`.
 - **A task with both day fields runs more often than expected**: day-of-month and day-of-week are ORed (see [the day rule](#time-zone-daylight-saving-and-the-day-rule)).
-- **Tasks appear in `schedule:list` but never run**: Verify your system cron is invoking `./bin/lynlua schedule:run --dir=/abs/path/to/app` every minute and that `bootstrap.lua` is referenced in `lyn.json`.
+- **Tasks appear in `schedule:list` but never run**: Verify your system cron is invoking `./bin/lynlua schedule:run --dir=/abs/path/to/app` every minute and that `app/boot.lua` is referenced in `lyn.json`.
 
 ## Try It Yourself
 
-Add an `:every_minute()` task in `bootstrap.lua` that logs the current row count of a SQLite table, verify it with `./bin/lynlua schedule:list`, and run `./bin/lynlua schedule:run` to watch it execute cleanly.
+Add an `:every_minute()` task in `app/boot.lua` that logs the current row count of a SQLite table, verify it with `./bin/lynlua schedule:list`, and run `./bin/lynlua schedule:run` to watch it execute cleanly.
 
 ## Next Steps
 

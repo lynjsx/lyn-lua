@@ -7,7 +7,7 @@ Lyn Lua includes a durable, zero-dependency **SQLite-backed Job Queue** (`lyn.qu
 ## What You Will Learn
 
 - The 4 automatic SQLite tables behind `lyn.queue.queue`.
-- How to register job handlers in `bootstrap.lua` and dispatch jobs with `dispatch()` or `Queue.dispatch_after()`.
+- How to register job handlers in `app/boot.lua` and dispatch jobs with `dispatch()` or `Queue.dispatch_after()`.
 - How `ctx.progress(pct, msg)` and `ctx.extend(sec)` report live progress and extend leases on long jobs.
 - How retries, exponential backoff, dead-letter failed jobs, and `queue:work` / `queue:status` / `queue:failed` / `queue:retry` CLI commands work.
 - How `JobGuard` keeps job progress private to the user who started it.
@@ -27,12 +27,12 @@ Because everything lives in your SQLite WAL database, jobs survive server crashe
 
 ---
 
-## Step 1: Register Job Handlers in `bootstrap.lua`
+## Step 1: Register Job Handlers in `app/boot.lua`
 
-Register every job handler in `bootstrap.lua` so both your web server and `./bin/lynlua queue:work` know how to execute them:
+Register every job handler in `app/boot.lua` so both your web server and `./bin/lynlua queue:work` know how to execute them:
 
 ```lua
--- bootstrap.lua
+-- app/boot.lua
 local Queue = require("lyn.queue.queue")
 local Storage = require("lyn.storage.storage")
 local Db = require("lyn.db.db")
@@ -152,7 +152,7 @@ Programmatic dead-letter helpers: `Queue.failed(limit)`, `Queue.retry(failed_id)
 
 ## Security: `owner_id` & `Queue.job_guard`
 
-When `dispatch()` runs during an authenticated request, Lyn Lua automatically records `owner_id = tostring(Auth.id())` on `_lyn_job_progress`. By default, `Queue.can_view_job(progress_row, user)` allows viewing `"job:<id>"` live progress only if `user.id == progress_row.owner_id`. A job without an owner (dispatched by a guest or the scheduler) is visible to nobody: job ids are easy to guess. Customize that rule in `bootstrap.lua` so admins can monitor everyone's jobs:
+When `dispatch()` runs during an authenticated request, Lyn Lua automatically records `owner_id = tostring(Auth.id())` on `_lyn_job_progress`. By default, `Queue.can_view_job(progress_row, user)` allows viewing `"job:<id>"` live progress only if `user.id == progress_row.owner_id`. A job without an owner (dispatched by a guest or the scheduler) is visible to nobody: job ids are easy to guess. Customize that rule in `app/boot.lua` so admins can monitor everyone's jobs:
 
 ```lua
 Queue.job_guard(function(progress_row, user)
@@ -164,13 +164,13 @@ end)
 
 ## Common Mistakes & Troubleshooting
 
-- **`No job handler registered for '...'`**: Job handlers must be registered in `bootstrap.lua` (not only inside a `.lynl` page file), because standalone `./bin/lynlua queue:work` boots `bootstrap.lua` without rendering pages.
+- **`No job handler registered for '...'`**: Job handlers must be registered in `app/boot.lua` (not only inside a `.lynl` page file), because standalone `./bin/lynlua queue:work` boots `app/boot.lua` without rendering pages.
 - **Duplicate jobs created on double-click**: Pass a deterministic `unique_key` in `dispatch(..., { unique_key = "invoice:" .. id })`. If an active job with that key already exists, `dispatch()` returns the existing `job_id` instead of inserting a duplicate!
 - **A job stays stuck in `running` after a worker crashes**: Because every reservation uses a visibility lease (`lease_seconds`, default `60`), once `reserved_until <= now`, the next `queue:work` call automatically reclaims and retries the job!
 
 ## Try It Yourself
 
-Register a `send_digest` job in `bootstrap.lua` that reports progress at `25%`, `60%`, and `100%`, dispatch it with `dispatch("send_digest", { team_id = 1 })`, inspect it with `./bin/lynlua queue:status`, and process it with `./bin/lynlua queue:work`.
+Register a `send_digest` job in `app/boot.lua` that reports progress at `25%`, `60%`, and `100%`, dispatch it with `dispatch("send_digest", { team_id = 1 })`, inspect it with `./bin/lynlua queue:status`, and process it with `./bin/lynlua queue:work`.
 
 ## Next Steps
 

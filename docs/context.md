@@ -161,10 +161,10 @@ toasts = table_merge(toasts, { { id = os.time(), kind = "success", text = "Profi
 
 ## Server-Side Context & Access Policies (`lyn.runtime.context`)
 
-On the server, `lyn.runtime.context` lets you declare lazy per-request shared values (like the current tenant, feature flags, or database settings) and attach strict security policies in `bootstrap.lua`. Values are automatically cleared between HTTP requests (`Context.reset()` inside `App:handle`).
+On the server, `lyn.runtime.context` lets you declare lazy per-request shared values (like the current tenant, feature flags, or database settings) and attach strict security policies in `app/boot.lua`. Values are automatically cleared between HTTP requests (`Context.reset()` inside `App:handle`).
 
 ```lua
--- bootstrap.lua
+-- app/boot.lua
 local Context = require("lyn.runtime.context")
 local Auth = require("lyn.auth.auth")
 
@@ -206,7 +206,7 @@ end, {
 
 ### Strict Mode & Typo Suggestions
 
-Enable `Context.strict(true)` in `bootstrap.lua` if you want Lyn Lua to reject undeclared context keys with HTTP `400` — complete with Levenshtein "Did you mean ...?" typo suggestions!
+Enable `Context.strict(true)` in `app/boot.lua` if you want Lyn Lua to reject undeclared context keys with HTTP `400` — complete with Levenshtein "Did you mean ...?" typo suggestions!
 
 ```lua
 Context.strict(true)

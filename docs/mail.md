@@ -10,12 +10,12 @@ Every real application eventually needs to send emails — welcome messages, pas
 - How to offload email delivery to the background queue with `Mailer.queue(msg)` so web requests stay fast.
 - How to test email sending cleanly with `Mailer.fake()` and `Mailer.assert_sent()`.
 
-## Step 1: Configure a Transport in `bootstrap.lua`
+## Step 1: Configure a Transport in `app/boot.lua`
 
-By default, `Mailer` uses `LogTransport` so development never accidentally emails real users! In `bootstrap.lua`, choose the transport based on environment variables:
+By default, `Mailer` uses `LogTransport` so development never accidentally emails real users! In `app/boot.lua`, choose the transport based on environment variables:
 
 ```lua
--- bootstrap.lua
+-- app/boot.lua
 local Mailer = require("lyn.mail.mailer")
 local Env = require("lyn.config.env")
 local fs = require("lyn.util.fs")
@@ -140,7 +140,7 @@ function send_welcome_email(user)
     :component("ui.emails.WelcomeEmail", {
       name = user.name,
       workspaceName = "SprintFlow",
-      loginUrl = env("APP_URL", "http://127.0.0.1:8000") .. "/login",
+      loginUrl = env("APP_URL", "http://127.0.0.1:8080") .. "/login",
     })
   return Mailer.queue(msg)
 end
@@ -153,7 +153,7 @@ Sending email synchronously over HTTP/SMTP during a signup request adds 300-800m
 - `Mailer.queue(msg)` automatically registers the `"lyn.mail.send"` handler on `lyn.queue.queue`, serializes the message (including Base64 attachments) via `msg:to_table()`, and dispatches a durable SQLite job.
 - Your HTTP response returns in ~2ms, while `./bin/lynlua queue:work` delivers the email reliably with automatic exponential-backoff retries!
 
-Remember to call `Mailer.ensure_queue_handler()` in `bootstrap.lua` so standalone `queue:work` worker processes always have the `"lyn.mail.send"` handler registered before processing jobs.
+Remember to call `Mailer.ensure_queue_handler()` in `app/boot.lua` so standalone `queue:work` worker processes always have the `"lyn.mail.send"` handler registered before processing jobs.
 
 ## Security: Email Header Injection Protection
 
@@ -182,7 +182,7 @@ Mailer.reset()
 
 ## Common Mistakes & Troubleshooting
 
-- **`No job handler registered for 'lyn.mail.send'` in `queue:work`**: Call `Mailer.ensure_queue_handler()` inside `bootstrap.lua` so worker CLI processes register the mail job handler even if they did not call `Mailer.queue()` themselves.
+- **`No job handler registered for 'lyn.mail.send'` in `queue:work`**: Call `Mailer.ensure_queue_handler()` inside `app/boot.lua` so worker CLI processes register the mail job handler even if they did not call `Mailer.queue()` themselves.
 - **No emails showing up in local dev**: Remember the default transport is `LogTransport`! Configure `Mailer.use_log({ path = "storage/logs/mail.log" })` so you can inspect the full MIME output in your editor.
 - **`SMTP: refusing to send AUTH credentials over an unencrypted connection to ...`**: you chose `encryption = "none"`, or your own `stream_factory` gave a plain connection. Use `"tls"` or `"ssl"` ([Encrypting SMTP](#encrypting-smtp-tls-and-starttls)).
 - **`SMTP: the server doesn't offer STARTTLS`**: the port speaks TLS from the start (use `encryption = "ssl"`, port 465), or it has no encryption at all.

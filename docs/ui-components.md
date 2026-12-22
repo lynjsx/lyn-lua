@@ -6,7 +6,7 @@ Lyn Lua includes a built-in **UI Kit** (`lyn.ui.ui_kit`) of copy-into-your-proje
 
 - The 4 built-in UI Kit components (`DataTable`, `Pagination`, `VirtualList`, `CrudPanel`) and their exact props.
 - How to list, install, export, and share components with `ui:list`, `ui:add`, `ui:export`, and `ui:install`.
-- How to install community components from GitHub repositories via Lyn Studio's Online Component Explorer or `RemoteRegistry`.
+- How to look at, try and install components from GitHub repositories with Lyn Studio's Remote Library or `RemoteRegistry`.
 - How to generate an instant SQLite-backed CRUD page with `./bin/lynlua make:crud`.
 
 ## Built-In UI Kit Catalog
@@ -167,17 +167,18 @@ The exported JSON looks like:
 ```json
 {
   "schema": "lyn-ui/v1",
-  "language": "lua",
   "name": "AlertBanner",
   "version": "1.0.0",
-  "author": "Ada Lovelace",
   "description": "Dismissible alert banner with tone variants",
-  "file": "AlertBanner.lynl",
+  "author": "Ada Lovelace",
+  "license": "MIT",
+  "tags": ["lyn-ui"],
+  "components": ["AlertBanner"],
   "source": "function AlertBanner(text, tone)\n..."
 }
 ```
 
-Any other Lyn Lua project can install that file in one command:
+A component that uses others of your app names them under `requires`; the app it goes to must have those first. Any other Lyn Lua project can install that file in one command:
 
 ```bash
 ./bin/lynlua ui:install AlertBanner.lyn-ui.json --dir=other-app
@@ -185,27 +186,33 @@ Any other Lyn Lua project can install that file in one command:
 
 ## GitHub Remote Component Registry (`lyn.ui.remote_registry`)
 
-Lyn Studio's **UI & Generator** tab (`/_lyn/studio`) includes an **Online Component Explorer** powered by `lyn.ui.remote_registry` (default repository `lynjsx/lua-component`, branch `main`). It lets you:
-- Browse categorized components from any GitHub `owner/repo` hosting a `registry.json`.
-- Preview component source code, documentation markdown, and demo snippets before installing.
-- Pin installs to a specific commit SHA for reproducible builds. An installed component is code that runs on your server: read it first, and install only from repositories you trust.
-- Path-validate repository names, git refs, and file paths to block path traversal (`..`).
+Lyn Studio's **UI & Generator** tab (`/_lyn/studio`) has a **Remote Library** (`lyn.ui.remote_registry`; default repository `lynjsx/lua-component`, branch `main`):
+
+- It lists the components of any public GitHub repository `owner/repo`: those in its `registry.json`, or, without one, every `.lynl` and `.lyn-ui.json` file, with demos, documentation and pictures in the folders `components/<Category>/<Name>/{component,demo,docs,faq,preview}/`.
+- You can read a component's source and documentation, and run its demo, before you install it. A demo runs in a process of its own, without your files, environment or database, for at most 10 seconds, and its page has no access to Studio.
+- Every branch is resolved to a commit, and the file is taken from that commit, so what you looked at is what you get. `lyn-ui.lock.json` in the project's folder says which commit and which bytes (`sha256`) each installed component came from: commit it, and `RemoteRegistry.verify_lock(project)` tells you which files changed since.
+- A component that doesn't compile in your app, has the name of a file or component you have, or is larger than 200,000 bytes isn't written.
+- GitHub answers 60 questions an hour without a token. The list is kept for 5 minutes, and Studio says so when the limit is reached.
+
+An installed component is code that runs on your server: read it first, and install only from repositories you trust. From Lua: `RemoteRegistry.install(project, { repo = "owner/repo", file = "components/Badge.lynl", commit = "<40 hex digits>" })`; it raises when something is wrong.
 
 ## Generating Full CRUD Pages (`make:crud`)
 
-When you already have a SQLite table (or want to prototype one quickly), `make:crud` generates a complete page in `ui/pages/<Model>Page.lynl` with server RPCs (`list_<table>`, `create_<table>`, `delete_<table>`), typed form inputs, and a live table:
+`make:crud` writes a page for a SQLite table: `ui/pages/<Plural>.lynl` with the server functions `list_<plural>`, `save_<singular>` and `delete_<singular>` (each with validation and a rate limit), a searchable, sortable, paged table and a form for adding and changing rows. It is yours from then on.
 
 ```bash
-# 1. Introspect columns automatically from an existing SQLite table `tasks`:
-./bin/lynlua make:crud Task --dir=my-app
+# 1. For a table that exists, whatever its name (its columns are read from the database):
+./bin/lynlua make:crud tasks --dir=my-app
 
-# 2. Or specify explicit fields and require authentication (`-- @auth`):
-./bin/lynlua make:crud Book --dir=my-app --fields="title:string,author:string,pages:int" --auth
+# 2. Or with the fields you name, for people who are signed in (`-- @auth`):
+./bin/lynlua make:crud Book --dir=my-app --fields="title:string,author:string,pages:int:nullable" --auth
 ```
 
 ```text
-Created CRUD page /path/to/my-app/ui/pages/BookPage.lynl (/book)
+Created CRUD page /path/to/my-app/ui/pages/Books.lynl (/books)
 ```
+
+It creates no table: make a migration for a new one (`./bin/lynlua make:migration create_books_table`). Field types are `string`, `text`, `int`, `float`, `bool` and `email`; `:nullable` makes one optional. `--virtual` shows a long list in a scrolling window instead of pages. Without `--auth` everyone who can open the page can change the rows.
 
 You can also trigger this exact generator visually from **Lyn Studio -> UI & Generator**!
 

@@ -1,13 +1,13 @@
 # Lyn Lua (`lyn-lua`)
 
-Full-stack **LuaJIT + JSX** web framework with zero LuaRocks dependencies — a complete Lua port of [Lyn PHP](https://lynjsx.com/php) featuring exact visual and functional parity for **Lyn Studio**, the **Application Admin Console**, **instant SSE HMR**, full-stack backend batteries, LSP 3.17, CLI, and 7 complete demo applications.
+Full-stack **LuaJIT + JSX** web framework with zero LuaRocks dependencies — a complete Lua port of [Lyn PHP](https://lynjsx.com/php) featuring the same **Lyn Studio**, **Admin Console** and project layout as every other Lyn port, **instant SSE HMR**, full-stack backend batteries, LSP 3.17, CLI, and 7 complete demo applications.
 
 ## Highlights
 
 - **`.lynl` JSX-in-Lua Compiler**: Server-renders HTML on LuaJIT, compiles reactive event handlers & derived state to minimal tree-shaken JavaScript, emits **0 bytes of JS** for static pages, and generates SourceMap v3 VLQ maps.
 - **Zero External Dependencies**: Uses LuaJIT's built-in `ffi` + `bit` for native `libsqlite3`, POSIX filesystem & `flock`, non-blocking HTTP + SSE push dev server, and pure-Lua SHA-256/SHA-1/HMAC-SHA256/PBKDF2/JSON/Base64/RESP2/SigV4/HS256 (PBKDF2 uses the system's OpenSSL `libcrypto` through the FFI when it is installed, which keeps 600k-iteration password hashing fast).
-- **Lyn Studio (`/_lyn/studio`)**: Dark & light PHP.net-inspired developer dashboard with 8 top tabs, masked `.env`, Routes/Endpoints/RPC Playground, a component graph (props, what renders what, layouts, and who reads or writes each context), Account Impersonation & Middleware Matrix, Database browser/SQL Runner/Migrations/Queue Monitor, Shareable UI Kit + Online Explorer + CRUD Generator, Request/SQL Profiler, and Diagnostics.
-- **Application Admin Console (`/_lyn/admin`)**: Production-ready auto-discovered admin console with 9 typed renderers (`stats`, `table`, `chart`, `log`, `detail`, `form`, `import` CSV, `action`, `custom`), built-in Login + Localhost Dev Quick Admin Sign-In, Access Control RBAC tabs (Roles, User Groups, Permission Objects, User Inspector), Tab Docs, and fixed 9-guide Documentation dock.
+- **Lyn Studio (`/_lyn/studio`)**: The dashboard every Lyn port has, with 8 tabs in a dark and a light theme: masked `.env` and cache keys, a routes and RPC playground, a component graph (props, what renders what, layouts, and who reads or writes each context), Account Impersonation & Middleware Matrix, Database browser/SQL Runner/Migrations/Queue Monitor, UI kit, components from GitHub repositories and a CRUD generator, Request/SQL Profiler, and Diagnostics.
+- **Application Admin Console (`/_lyn/admin`)**: Production-ready auto-discovered admin console with 9 typed renderers (`stats`, `table`, `chart`, `log`, `detail`, `form`, `import` CSV, `action`, `custom`), built-in sign-in (one click on your own computer), Access Control (roles, user groups, permission objects, user inspector), and 9 guides with Lua samples.
 - **Instant HMR (`GET /_lyn/hmr`)**: Push-first SSE + JSON polling fallback with state-preserving component hot swaps, live CSS reload, and Ignition-style Dev ErrorPage.
 - **Full-Stack Batteries**: SQLite FFI `Db` + `Query` + `Schema` + `Migrator` + ActiveRecord `Model`, `Auth` + `Session` + `OAuth` PKCE + `RateLimiter` + `Permissions` (7 RBAC tables), 27-rule `Validator`, Local/S3 SigV4 `Storage`, RFC 5322 `Mailer` (SMTP over TLS/Resend/Postmark/Mailgun/Log/Array/Queue), SQL `Queue` + Progress, Cron `Schedule`, `Cache` (memory/files/Redis), Realtime `Live` (SQL/SSE/Redis/Mercure), `--split` Microservices `Mesh` + `ServiceAuth`, `ZIndex` Layer Manager, LSP 3.17, and OpenResty adapter.
 
@@ -19,9 +19,9 @@ Production needs an `APP_KEY` of at least 32 bytes (`openssl rand -hex 32`). End
 
 ```bash
 # Run any demo app with hot reload, Studio (/_lyn/studio), and Admin Console (/_lyn/admin)
-./bin/lynlua serve examples/kanban --port=8000
+./bin/lynlua serve examples/kanban
 
-# Create a new app
+# Create a new app in the layout every Lyn port has (docs/project-structure.md)
 ./bin/lynlua new my-app --saas
 
 # Check diagnostics or inspect routes

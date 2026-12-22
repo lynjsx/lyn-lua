@@ -13,7 +13,7 @@ Lyn Lua ships a complete, zero-dependency relational database stack powered dire
 
 ## Mental Model: Zero-Dependency LuaJIT FFI SQLite
 
-When you call `Db.connect("sqlite:storage/app.sqlite", { wal = true })`, `lyn.db.sqlite_ffi` loads `libsqlite3` directly through `ffi.load` and prepares real C `sqlite3_stmt` statements. Every connection automatically executes:
+When you call `Db.connect("sqlite:" .. project.database_file, { wal = true })`, `lyn.db.sqlite_ffi` loads `libsqlite3` directly through `ffi.load` and prepares real C `sqlite3_stmt` statements. Every connection automatically executes:
 
 ```sql
 PRAGMA foreign_keys = ON;
@@ -25,17 +25,17 @@ PRAGMA journal_mode = WAL; -- when { wal = true } and not :memory:
 
 ## Connecting & Registering Connections (`lyn.db.db`)
 
-Configure your database inside `bootstrap.lua`:
+Configure your database inside `app/boot.lua`:
 
 ```lua
 local Db = require("lyn.db.db")
 local fs = require("lyn.util.fs")
 
 -- Eager connection (creates parent directories automatically)
-Db.connect("sqlite:" .. fs.join(project.root, "storage", "app.sqlite"), { wal = true })
+Db.connect("sqlite:" .. project.database_file, { wal = true })
 
 -- Or lazy registration (only opens SQLite when the first query runs!)
-Db.register("sqlite:" .. fs.join(project.root, "storage", "app.sqlite"), { wal = true })
+Db.register("sqlite:" .. project.database_file, { wal = true })
 
 -- Multiple named connections (e.g., separate analytics DB)
 Db.register("analytics", { database = fs.join(project.root, "storage", "analytics.sqlite"), wal = true })
@@ -245,7 +245,7 @@ CREATE TABLE IF NOT EXISTS tags (
 DROP TABLE IF EXISTS tags;
 ```
 
-Run, check, or roll back migrations from the CLI (or programmatically via `Migrator.migrate(dir)` in `bootstrap.lua`):
+Run, check, or roll back migrations from the CLI (or programmatically via `Migrator.migrate(dir)` in `app/boot.lua`):
 
 ```bash
 ./bin/lynlua migrate --dir=my-app
@@ -356,7 +356,7 @@ local u = User.create({ name = "Eve", IS_ADMIN = 1 }) -- IS_ADMIN is dropped: is
 - **`Model 'User' is totally guarded — define fillable columns`**: By default, `Model` is fail-closed (`guarded = { "*" }`) so untrusted input cannot silently overwrite `role` or `is_admin`. Explicitly list allowed column names in `fillable = { ... }`.
 - **N+1 query slowdown in loops**: Reading `task.assignee` inside a loop over 100 tasks runs 101 queries. Switch to `Task.with("assignee"):get()` to load all tasks and all assignees in just **2** batched queries (`WHERE id IN (...)`).
 - **`Invalid SQL identifier`**: Passing SQL expressions like `"COUNT(*)"` or `"name DESC"` into `:select(...)` or `:order_by(...)` is intentionally blocked to prevent injection. Use `:order_by("name", "DESC")` or `Db.select(...)` for aggregate queries.
-- **Database file path disappears when changing working directory**: Always anchor your SQLite path to `project.root` inside `bootstrap.lua`: `fs.join(project.root, "storage", "app.sqlite")`.
+- **Database file path disappears when changing working directory**: Use `"sqlite:" .. project.database_file` in `app/boot.lua`: the file lyn.json names under `database`, as an absolute path.
 
 ## Try It Yourself
 

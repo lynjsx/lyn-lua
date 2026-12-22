@@ -10,12 +10,12 @@ Accepting file uploads safely is one of the easiest places for junior developers
 - How signed temporary download URLs work on both `LocalDisk` (HMAC-SHA256) and `S3Disk` (AWS SigV4 presigned URLs).
 - How to test upload endpoints cleanly using `Storage.fake()` and `UploadedFile.fake()`.
 
-## Step 1: Configure Storage Disks (`bootstrap.lua`)
+## Step 1: Configure Storage Disks (`app/boot.lua`)
 
-Configure one or more named disks in `bootstrap.lua`:
+Configure one or more named disks in `app/boot.lua`:
 
 ```lua
--- bootstrap.lua
+-- app/boot.lua
 local Storage = require("lyn.storage.storage")
 local Env = require("lyn.config.env")
 local fs = require("lyn.util.fs")
@@ -50,13 +50,17 @@ end
 `LocalDisk` creates files readable by your app's user only (`0600`) in folders only it can open (`0700`), because uploads often hold private documents. Existing folders keep their mode. If another program must read the files directly, for example nginx serving `storage/public` without going through Lyn, pass the modes you need (Lua has no octal literals, so use `tonumber("644", 8)`):
 
 ```lua
-["public"] = {
-  driver = "local",
-  root = fs.join(project.root, "storage", "public"),
-  url_prefix = "/files",
-  file_mode = tonumber("644", 8), -- rw-r--r--
-  dir_mode = tonumber("755", 8),  -- rwxr-xr-x
-},
+Storage.configure({
+  disks = {
+    ["public"] = {
+      driver = "local",
+      root = fs.join(project.root, "storage", "public"),
+      url_prefix = "/files",
+      file_mode = tonumber("644", 8), -- rw-r--r--
+      dir_mode = tonumber("755", 8),  -- rwxr-xr-x
+    },
+  },
+})
 ```
 
 Sessions, rate-limit buckets and token revocations follow the same `0600`/`0700` rule.
@@ -272,7 +276,7 @@ For `S3Disk`, pass a custom `sender = function(method, url, headers, body) retur
 
 ## Common Mistakes & Troubleshooting
 
-- **`Storage disk 'local' is not configured`**: Make sure `Storage.configure(...)` is called inside `bootstrap.lua`.
+- **`Storage disk 'local' is not configured`**: Make sure `Storage.configure(...)` is called inside `app/boot.lua`.
 - **Uploading files using `e.target.files[0]` instead of `e.target.files[1]`**: Remember Lua is 1-indexed! `e.target.files[1]` is the first file of the input's `FileList` in the browser.
 - **An uploaded file was stored as `.bin`**: its content isn't one of the recognised types (or a text file contains markup). That is the protection working: serve it as a download. If you accept a type Lyn doesn't sniff, validate it yourself and pass a `custom_name`.
 - **`Invalid storage key (empty, '.' or '..' segment)`** from `S3Disk`: keys can't contain `..`, `.` or empty segments (`a//b`), backslashes or control characters. Build keys from clean parts, for example `"avatars/" .. user.id .. ".png"`.
