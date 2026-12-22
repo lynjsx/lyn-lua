@@ -59,37 +59,6 @@ end
 M.PREVIEW_DEPTH = 8
 M.PREVIEW_ITEMS = 200
 
-local function redact_table(tbl, depth)
-  depth = depth or 0
-  if type(tbl) ~= "table" then return type(tbl) == "string" and cut(tbl, MAX_TEXT) or tbl end
-  if depth >= M.PREVIEW_DEPTH then return "…" end
-  local out = {}
-  if json.is_array(tbl) then json.array(out) end
-  local n = 0
-  for k, v in pairs(tbl) do
-    n = n + 1
-    if n > M.PREVIEW_ITEMS then
-      out["…"] = "…"
-      break
-    end
-    if type(k) ~= "string" and type(k) ~= "number" then
-      k = tostring(k)
-    end
-    if type(k) == "string" and is_sensitive_key(k) then
-      out[k] = MASK
-    elseif type(v) == "table" then
-      if json.is_null(v) then out[k] = v else out[k] = redact_table(v, depth + 1) end
-    elseif type(v) == "string" then
-      out[k] = cut(v, MAX_TEXT)
-    elseif type(v) == "number" or type(v) == "boolean" then
-      out[k] = v
-    else
-      out[k] = tostring(v)
-    end
-  end
-  return out
-end
-
 -- ---------------------------------------------------------------------------------------------------------------
 -- The secrets of one request
 -- ---------------------------------------------------------------------------------------------------------------
@@ -131,6 +100,40 @@ function Secrets:forget(text)
   table.sort(forms, function(a, b) return #a > #b end)
   for _, form in ipairs(forms) do text = text:gsub(str.lua_pattern(form), MASK) end
   return text
+end
+
+-- (strings: what is remembered goes from them too, "wrong password hunter2")
+function Secrets:string(value) return cut(next(self.values) and self:forget(value) or value, MAX_TEXT) end
+
+function Secrets:table(tbl, depth)
+  depth = depth or 0
+  if type(tbl) ~= "table" then return type(tbl) == "string" and self:string(tbl) or tbl end
+  if depth >= M.PREVIEW_DEPTH then return "…" end
+  local out = {}
+  if json.is_array(tbl) then json.array(out) end
+  local n = 0
+  for k, v in pairs(tbl) do
+    n = n + 1
+    if n > M.PREVIEW_ITEMS then
+      out["…"] = "…"
+      break
+    end
+    if type(k) ~= "string" and type(k) ~= "number" then
+      k = tostring(k)
+    end
+    if type(k) == "string" and is_sensitive_key(k) then
+      out[k] = MASK
+    elseif type(v) == "table" then
+      if json.is_null(v) then out[k] = v else out[k] = self:table(v, depth + 1) end
+    elseif type(v) == "string" then
+      out[k] = self:string(v)
+    elseif type(v) == "number" or type(v) == "boolean" then
+      out[k] = v
+    else
+      out[k] = tostring(v)
+    end
+  end
+  return out
 end
 
 -- The content of the quoted text that opens at `at`, and where it ends; nil when the closing quote is missing
@@ -307,9 +310,11 @@ end
 -- The profiler
 -- ---------------------------------------------------------------------------------------------------------------
 
-function M.new(cache_dir)
+-- opts.params_of: fn(path), the parameters of the page at that path, to find the secrets of /reset/{token} in a Referer
+function M.new(cache_dir, opts)
   local inst = setmetatable({
     file = cache_dir and fs.join(cache_dir, "profiler.json") or nil,
+    params_of = opts and opts.params_of,
     _entries = {},
   }, M)
   inst:load()
@@ -362,7 +367,7 @@ local function body_preview(req, secrets)
   if type(parsed) ~= "table" and next(req.form or {}) ~= nil then parsed = req.form end
   if type(parsed) == "table" then
     secrets:collect(parsed)
-    local shown = redact_table(parsed)
+    local shown = secrets:table(parsed)
     if parsed.fn ~= nil or parsed.batch ~= nil then
       shown = secrets:rpc(shown)
       return shown, shown
@@ -383,7 +388,7 @@ local function response_preview(res, secrets)
   local ctype = (res:header("content-type") or ""):lower()
   if ctype:find("json", 1, true) then
     local parsed = json.decode(body)
-    if type(parsed) == "table" then return redact_table(parsed) end
+    if type(parsed) == "table" then return secrets:table(parsed) end
   end
   for _, pattern in ipairs(TEXT_TYPES) do
     -- (the known secrets go before the cut, which could leave half of one)
@@ -392,12 +397,22 @@ local function response_preview(res, secrets)
   return nil
 end
 
+-- The page the visitor came from or is sent to: what its address has as a secret
+function M:_linked_params(url)
+  local path = type(url) == "string" and self.params_of and url:gsub("^%a[%w+.-]*://[^/?#]*", ""):match("^/[^?#]*")
+  if not path then return nil end
+  local ok, params = pcall(self.params_of, path)
+  return ok and type(params) == "table" and params or nil
+end
+
 function M:record(req, res, route_info, queries, duration_ms, error_msg)
   local Auth = require("lyn.auth.auth")
   local Context = require("lyn.runtime.context")
   local secrets = setmetatable({ values = {} }, Secrets)
   secrets:collect(req.query)
   secrets:collect(req.route_params)
+  secrets:collect(self:_linked_params(req:header("referer")))
+  secrets:collect(self:_linked_params(res:header("location")))
   local body, rpc = body_preview(req, secrets)
 
   local total_sql_ms, clean_queries = 0, json.array({})
@@ -407,8 +422,8 @@ function M:record(req, res, route_info, queries, duration_ms, error_msg)
   end
 
   local u = Auth.user()
-  local route = redact_table(route_info or {})
-  route.params = json.object(redact_table(req.route_params or {}))
+  local route = secrets:table(route_info or {})
+  route.params = json.object(secrets:table(req.route_params or {}))
 
   local entry = {
     id = crypto.random_hex(6),
@@ -428,14 +443,14 @@ function M:record(req, res, route_info, queries, duration_ms, error_msg)
     headers = secrets:headers(req.headers),
     params = {
       route = route.params,
-      query = json.object(redact_table(req.query or {})),
+      query = json.object(secrets:table(req.query or {})),
       body = body == nil and json.null or body,
       rpc = rpc or json.null,
     },
     context = {
       user = type(u) == "table" and { id = u.id, name = u.name, email = u.email, role = u.role } or json.null,
       isImpersonating = Auth.is_impersonating(),
-      values = json.object(redact_table(Context.all_values())),
+      values = json.object(secrets:table(Context.all_values())),
     },
     queries = clean_queries,
     response = {

@@ -12,6 +12,7 @@ return {
   "test_project_format",
   "test_studio_contract",
   "test_studio_remote",
+  "test_profiler",
   "test_at_once",
   "test_local_visitor",
   "test_admin_contract",

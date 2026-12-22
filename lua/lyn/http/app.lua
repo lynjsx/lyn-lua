@@ -136,7 +136,9 @@ function M:studio(opts)
   local Profiler = require("lyn.dev.profiler")
   local Studio = require("lyn.dev.studio")
   local Db = require("lyn.db.db")
-  self._profiler = self._profiler or Profiler.new(self.project:cache_path())
+  self._profiler = self._profiler or Profiler.new(self.project:cache_path(), {
+    params_of = function(path) return select(2, self.project:routes():match_page(path)) end,
+  })
   self._studio = Studio.new(self.project, self._profiler, {
     migrations_dir = opts.migrations_dir,
     guard = opts.guard,
