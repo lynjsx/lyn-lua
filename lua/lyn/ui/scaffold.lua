@@ -65,12 +65,34 @@ local function is_secret_column(name)
   return false
 end
 
-local SKIPPED = { id = true, created_at = true, updated_at = true, deleted_at = true }
+local SKIPPED = { created_at = true, updated_at = true, deleted_at = true }
 
-local function fields_of_columns(columns, hidden)
+-- What a page finds a row of this table by: its primary key, or the number SQLite gives each row. Returns { name,
+-- given = whether the database makes it, not the visitor }.
+local function key_of(tbl, columns)
+  local keys, taken = {}, {}
+  for _, c in ipairs(columns) do
+    taken[c.name:lower()] = true
+    if c.pk then keys[#keys + 1] = c end
+  end
+  -- (a table made WITHOUT ROWID has no such number)
+  local numbered = false
+  for _, name in ipairs({ "oid", "_rowid_", "rowid" }) do
+    numbered = numbered or (not taken[name] and pcall(Db.select, "SELECT " .. name .. " FROM " .. Db.quote_identifier(tbl) .. " LIMIT 0"))
+  end
+  if #keys == 1 and is_identifier(keys[1].name) then
+    return { name = keys[1].name, given = numbered and tostring(keys[1].type):upper() == "INTEGER" }
+  end
+  if numbered and not taken.rowid then return { name = "rowid", given = true } end
+  fail("The table '" .. tbl .. "' has no key of one column, which a CRUD page finds its rows by")
+end
+
+-- The columns a form has: not the key the database makes, not the times, and none that looks like a secret
+local function fields_of_columns(columns, hidden, key)
   local out = {}
   for _, c in ipairs(columns) do
-    if not c.pk and not SKIPPED[c.name] and is_identifier(c.name) and not is_secret_column(c.name) and not hidden[c.name] then
+    local made = SKIPPED[c.name] or (key.given and c.name == key.name)
+    if not made and is_identifier(c.name) and not is_secret_column(c.name) and not hidden[c.name] then
       local t = tostring(c.type or ""):upper()
       local kind = "string"
       if t:find("INT", 1, true) then kind = "int"
@@ -81,11 +103,6 @@ local function fields_of_columns(columns, hidden)
     end
   end
   return out
-end
-
-function M.introspect_fields(table_name)
-  if not Db.has_connection() or not Schema.has_table(table_name) then return {} end
-  return fields_of_columns(Schema.columns(table_name), {})
 end
 
 local function studly(name)
@@ -120,7 +137,7 @@ local function model_of(project, singular)
   return ok and type(model) == "table" and model._table and model or nil
 end
 
--- What one row and several are called, the table, and its fields. A table that is there is used as it is.
+-- What one row and several are called, the table, its fields and its key. A table that is there is used as it is.
 local function introspect(project, given, fields)
   local tables = {}
   if Db.has_connection() then
@@ -145,11 +162,7 @@ local function introspect(project, given, fields)
   end
 
   local columns = tables[tbl] and Schema.columns(tbl) or {}
-  if #columns > 0 then
-    local has_id = false
-    for _, c in ipairs(columns) do has_id = has_id or c.name == "id" end
-    if not has_id then fail("The table '" .. tbl .. "' has no id column, which a CRUD page finds its rows by") end
-  end
+  local key = #columns > 0 and key_of(tbl, columns) or { name = "id", given = true }
   if #fields == 0 and model then
     local hidden = {}
     for _, name in ipairs(model._hidden) do hidden[name] = true end
@@ -159,14 +172,21 @@ local function introspect(project, given, fields)
         fields[#fields + 1] = { name = name, type = FIELD_RULES[kind] and kind or "string", nullable = false }
       end
     end
-    if #fields == 0 then fields = fields_of_columns(columns, hidden) end
+    if #fields == 0 then fields = fields_of_columns(columns, hidden, key) end
   elseif #fields == 0 then
-    fields = fields_of_columns(columns, {})
+    fields = fields_of_columns(columns, {}, key)
   end
   if #fields == 0 then
     fields = { { name = "name", type = "string", nullable = false }, { name = "status", type = "string", nullable = true } }
   end
-  return singular, plural, tbl, fields
+  -- A key the database doesn't make is typed in, as the first field
+  local has_key = false
+  for _, f in ipairs(fields) do has_key = has_key or f.name == key.name end
+  if not has_key and not key.given and is_secret_column(key.name) then
+    fail("The key of '" .. tbl .. "', " .. key.name .. ", looks like a secret: name it in the fields if the page may show it")
+  end
+  if not has_key and not key.given then table.insert(fields, 1, { name = key.name, type = "string", nullable = false }) end
+  return singular, plural, tbl, fields, key
 end
 
 local function template(name) return assert(fs.read_file(fs.join(TEMPLATES, name))) end
@@ -179,21 +199,26 @@ local function lua_list(names)
   return table.concat(str.map(names, function(n) return '"' .. n .. '"' end), ", ")
 end
 
-local function page_source(singular, plural, tbl, fields, opts)
+-- row.name, or row["end"]: a column can have the name of a word of Lua
+local function index(name)
+  return loadstring("local " .. name) and "." .. name or '["' .. name .. '"]'
+end
+
+local function page_source(singular, plural, tbl, fields, key, opts)
   local names, rules, columns, converted = {}, {}, {}, {}
   for i, f in ipairs(fields) do
     names[i] = f.name
-    local rule = FIELD_RULES[f.type]
-    rules[i] = string.format('    %s = "%s|%s",', f.name, f.nullable and "nullable" or "required", rule)
+    local rule, clean = FIELD_RULES[f.type], "clean" .. index(f.name)
+    rules[i] = string.format('    ["%s"] = "%s|%s",', f.name, f.nullable and f.name ~= key.name and "nullable" or "required", rule)
     columns[i] = string.format('    { key = "%s", label = "%s", hint = "%s" },', f.name, str.humanize(f.name),
       rule == "boolean" and "true or false" or (rule == "integer" or rule == "numeric") and "a number" or "")
     if rule == "boolean" then
-      converted[#converted + 1] = string.format('  if clean.%s ~= nil then clean.%s = str_contains("1 true on yes", tostring(clean.%s):lower()) and 1 or 0 end',
-        f.name, f.name, f.name)
+      converted[#converted + 1] = ('  if @ ~= nil then @ = str_contains("1 true on yes", tostring(@):lower()) and 1 or 0 end'):gsub("@", clean)
     elseif f.nullable and rule ~= "string" then
-      converted[#converted + 1] = string.format('  if clean.%s == "" then clean.%s = json_decode("null") end', f.name, f.name)
+      converted[#converted + 1] = ('  if @ == "" then @ = json_decode("null") end'):gsub("@", clean)
     end
   end
+  local with_key = key.given and { key.name, unpack(names) } or names
   local values = {
     singular = str.snake_case(singular), plural = str.snake_case(plural), Singular = singular, Plural = plural,
     component = plural .. "Page", table = tbl, per_page = opts.virtual and "500" or "15",
@@ -201,11 +226,15 @@ local function page_source(singular, plural, tbl, fields, opts)
     warning = opts.auth and "-- Generated by make:crud. It is yours from here on.\n"
       or "-- Generated by make:crud. WARNING: without -- @auth above each function, everyone can read, change and delete\n"
         .. "-- these rows.\n",
-    sortable = lua_list({ "id", unpack(names) }), searched = lua_list(names), selected = lua_list({ "id", unpack(names) }),
+    key = key.name, sortable = lua_list(with_key), searched = lua_list(names), selected = lua_list(with_key),
+    row_key = "row" .. index(key.name), beside = key.given and "2" or "1",
     rules = table.concat(rules, "\n"), columns = table.concat(columns, "\n"), converted = table.concat(converted, "\n"),
     virtual_state = opts.virtual and "  local top = state(0)\n" or "",
   }
-  values.body = fill(template(opts.virtual and "crud-virtual.lynl" or "crud-table.lynl"), values):gsub("\n$", "")
+  -- (a key that is typed in is among the columns already)
+  local body = template(opts.virtual and "crud-virtual.lynl" or "crud-table.lynl")
+    :gsub("([^\n]*)@{made_key}([^\n]*\n)", key.given and "%1%2" or "")
+  values.body = fill(body, values):gsub("\n$", "")
   return fill(template("crud.lynl"), values)
 end
 
@@ -221,7 +250,7 @@ function M.generate_crud(project, opts)
     local given = str.trim(type(opts.model) == "string" and opts.model or "")
     if given == "" then fail("Specify a model or table name") end
     if #given > M.MAX_NAME then fail("A name is " .. #given .. " characters long: " .. M.MAX_NAME .. " is the most") end
-    local singular, plural, tbl, fields = introspect(project, given, M.parse_fields(opts.fields))
+    local singular, plural, tbl, fields, key = introspect(project, given, M.parse_fields(opts.fields))
     if #fields > M.MAX_FIELDS then fail("A page for " .. #fields .. " fields: " .. M.MAX_FIELDS .. " is the most") end
     local seen = {}
     for _, f in ipairs(fields) do
@@ -234,7 +263,7 @@ function M.generate_crud(project, opts)
     -- A file of one of these names is not a page of its own
     local file = (plural == "Layout" or plural == "NotFound" or plural == "Index") and plural .. "Page" or plural
     local path = fs.join(project.pages_dir, file .. EXT)
-    project:add_file(path, page_source(singular, plural, tbl, fields, opts), { overwrite = opts.force == true, what = "CRUD page" })
+    project:add_file(path, page_source(singular, plural, tbl, fields, key, opts), { overwrite = opts.force == true, what = "CRUD page" })
     local component = project:module_prefix_for(path) .. "." .. plural .. "Page"
     local route = project:routes():for_component(component)
     return {

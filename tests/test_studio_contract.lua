@@ -765,6 +765,90 @@ T.test("ui/crud: an existing table as it is; the page opens and the app still bu
   end)
 end)
 
+T.test("ui/crud: tables with other keys than a number called id", function()
+  with_database(function(t)
+    -- Its page adds, changes and deletes one row; `row` is a new one, `changed` what it becomes
+    local function works(ddl, tbl, route, page, key, row, changed)
+      Db.statement(ddl)
+      S.studio(t, "ui/crud", { model = tbl }):assert_ok()
+      local fn = "ui.pages." .. page .. "."
+      local save, delete, list
+      for name in pairs(require("lyn.runtime.server_registry").symbols()) do
+        if name:find(fn .. "save_", 1, true) then save = name elseif name:find(fn .. "delete_", 1, true) then delete = name
+        elseif name:find(fn .. "list_", 1, true) then list = name end
+      end
+      local function rows() return t:rpc(list, { "", key, "asc", 1, 15 }):assert_ok():json().result.items end
+      t:get(route):assert_ok()
+      T.same(t:rpc(save, { row, false }):assert_ok():json().result, true, tbl)
+      T.same(t:rpc(save, { changed, "no such row" }):json().result, false)
+      t:get(route):assert_ok()
+      local at = rows()[1][key]
+      T.same(t:rpc(save, { changed, at }):assert_ok():json().result, true)
+      T.same(#rows(), 1)
+      for name, value in pairs(changed) do T.same(rows()[1][name], value, tbl .. "." .. name) end
+      T.same(t:rpc(delete, { "no such row" }):json().result, false)
+      T.same(t:rpc(delete, { { "x" } }):json().result, false)
+      T.same(#rows(), 1)
+      T.same(t:rpc(delete, { rows()[1][key] }):json().result, true)
+      T.same(rows(), {})
+    end
+    works("CREATE TABLE papers (id TEXT PRIMARY KEY, title TEXT)", "papers", "/papers", "Papers", "id", { id = "a-1", title = "x" }, { id = "a-2", title = "é's" })
+    works("CREATE TABLE countries (code TEXT PRIMARY KEY, name TEXT) WITHOUT ROWID", "countries", "/countries", "Countries", "code",
+      { code = "PH", name = "Pilipinas" }, { code = "007", name = "Seven" })
+    works("CREATE TABLE plain (label TEXT, id INTEGER)", "plain", "/plain", "Plain", "rowid", { label = "x", id = 5 }, { label = "y", id = 5 })
+    works("CREATE TABLE seats (hall TEXT, seat INTEGER, PRIMARY KEY (hall, seat))", "seats", "/seats", "Seats", "rowid", { hall = "A", seat = 1 }, { hall = "A", seat = 2 })
+    works('CREATE TABLE shifts (id INTEGER PRIMARY KEY, "start" INTEGER, "end" INTEGER, "open" BOOLEAN)', "shifts", "/shifts", "Shifts", "id",
+      { start = 1, ["end"] = 2, open = true }, { start = 3, ["end"] = 4, open = 0 })
+    T.same(S.studio(t, "diagnostics"):json().problems, {})
+    for _, case in ipairs({
+      { "CREATE TABLE pairs (a TEXT, b TEXT, PRIMARY KEY (a, b)) WITHOUT ROWID", "has no key of one column" },
+      { "CREATE TABLE pairs (rowid TEXT, label TEXT)", "has no key of one column" },
+      { "CREATE TABLE pairs (api_token TEXT PRIMARY KEY, n INTEGER)", "looks like a secret" },
+    }) do
+      Db.statement("DROP TABLE IF EXISTS pairs")
+      Db.statement(case[1])
+      T.contains(S.studio(t, "ui/crud", { model = "pairs" }):json().error, case[2])
+    end
+    S.studio(t, "ui/crud", { model = "pairs", fields = "api_token,n:int" }):assert_ok() -- (named, so meant)
+    -- The page in a browser: a new row, a change, a change of its key, a mistake, and away with it
+    for _, virtual in ipairs({ false, true }) do
+      S.studio(t, "ui/crud", { model = "countries", virtual = virtual, force = true }):assert_ok()
+      local seen = t:browser("/countries", [[
+        const click = async (label) => { $$('button').filter((b) => b.textContent.trim() === label)[0].click(); await settle(); };
+        const fields = () => $$('input').filter((i) => i.getAttribute('type') !== 'search');
+        const type = async (values) => {
+          const inputs = fields();
+          for (const [i, value] of values.entries()) { inputs[i].value = value; inputs[i].dispatchEvent({ type: 'input' }); await settle(); }
+        };
+        const text = () => document.body.textContent;
+        await click('+ New Country');
+        await type(['PH', 'Pilipinas']);
+        await click('Save');
+        await until(() => text().includes('Pilipinas') && fields().length === 0, 'the new row');
+        await click('Edit');
+        assert.match(text(), /Edit Country #PH/);
+        await type(['', 'Philippines']);
+        await click('Save');
+        await until(() => /required/i.test(text()), 'what is wrong with it');
+        await type(['PHL', 'Philippines']);
+        await click('Save');
+        await until(() => text().includes('PHL') && fields().length === 0, 'the changed row');
+        await click('Delete');
+        await until(() => !text().includes('PHL'), 'the row gone');
+      ]])
+      T.eq(seen.status, 200)
+      T.eq(Db.table("countries"):count(), 0)
+    end
+    -- Limits: a name and the number of fields
+    T.contains(S.studio(t, "ui/crud", { model = ("x"):rep(129) }):json().error, "129 characters long: 128 is the most")
+    T.contains(S.studio(t, "ui/crud", { model = "Wide", fields = ("y"):rep(129) }):json().error, "129 characters long")
+    local many = {}
+    for i = 1, 201 do many[i] = "f" .. i end
+    T.contains(S.studio(t, "ui/crud", { model = "Wide", fields = table.concat(many, ",") }):json().error, "201 fields: 200 is the most")
+    T.contains(S.studio(t, "ui/crud", { model = "Wide", fields = "a,b,a" }):json().error, "'a' is there twice")
+  end)
+end)
+
 T.test("ui/export and ui/install: a component goes from one app to another", function()
   local bundle
   with_studio(function(t, _, dir)

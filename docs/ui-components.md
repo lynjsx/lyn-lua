@@ -198,7 +198,7 @@ An installed component is code that runs on your server: read it first, and inst
 
 ## Generating Full CRUD Pages (`make:crud`)
 
-`make:crud` writes a page for a SQLite table: `ui/pages/<Plural>.lynl` with the server functions `list_<plural>`, `save_<singular>` and `delete_<singular>` (each with validation and a rate limit), a searchable, sortable, paged table and a form for adding and changing rows. It is yours from then on.
+`make:crud` writes a page for a SQLite table: `ui/pages/<Plural>.lynl` with the server functions `list_<plural>`, `save_<singular>` (with `validate()`) and `delete_<singular>`, a searchable, sortable, paged table and a form for adding and changing rows. It is yours from then on.
 
 ```bash
 # 1. For a table that exists, whatever its name (its columns are read from the database):
@@ -213,6 +213,8 @@ Created CRUD page /path/to/my-app/ui/pages/Books.lynl (/books)
 ```
 
 It creates no table: make a migration for a new one (`./bin/lynlua make:migration create_books_table`). Field types are `string`, `text`, `int`, `float`, `bool` and `email`; `:nullable` makes one optional. `--virtual` shows a long list in a scrolling window instead of pages. Without `--auth` everyone who can open the page can change the rows.
+
+Rows are found by the table's primary key, whatever it is called; a key that the database doesn't make (`code TEXT PRIMARY KEY`) is typed in as the first field. A table without a primary key works too: its rows go by the number SQLite gives them. One that is `WITHOUT ROWID` needs a key of one column.
 
 You can also trigger this exact generator visually from **Lyn Studio -> UI & Generator**!
 

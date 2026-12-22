@@ -1,7 +1,7 @@
 @{warning}
 @{guard}function list_@{plural}(search, sort_by, sort_dir, page, per_page)
   local sortable = { @{sortable} }
-  local column = table_contains(sortable, sort_by) and sort_by or "id"
+  local column = table_contains(sortable, sort_by) and sort_by or "@{key}"
   local query = db("@{table}"):select(@{selected})
   local needle = trim(tostring(search or ""))
   if needle ~= "" then
@@ -16,24 +16,23 @@
 end
 
 @{guard}-- @rate_limit(60, 60)
-function save_@{singular}(input)
+function save_@{singular}(input, id)
   input = type(input) == "table" and input or {}
   local clean = validate(input, {
 @{rules}
   })
 @{converted}
-  local id = tonumber(input.id)
-  if id then
-    db("@{table}"):where("id", id):update(clean)
-  else
-    id = db("@{table}"):insert_get_id(clean)
+  if type(id) == "number" or type(id) == "string" then
+    return db("@{table}"):where("@{key}", id):update(clean) > 0
   end
-  return db("@{table}"):select(@{selected}):find(id)
+  db("@{table}"):insert(clean)
+  return true
 end
 
 @{guard}-- @rate_limit(30, 60)
 function delete_@{singular}(id)
-  return db("@{table}"):where("id", tonumber(id)):delete() > 0
+  if type(id) ~= "number" and type(id) ~= "string" then return false end
+  return db("@{table}"):where("@{key}", id):delete() > 0
 end
 
 @{guard}function @{component}()
@@ -41,16 +40,16 @@ end
   local columns = {
 @{columns}
   }
-  local first = list_@{plural}("", "id", "desc", 1, @{per_page})
+  local first = list_@{plural}("", "@{key}", "desc", 1, @{per_page})
   local items = state(first.items)
   local total = state(first.total)
   local page = state(first.page)
   local lastPage = state(first.lastPage)
   local search = state("")
-  local sortBy = state("id")
+  local sortBy = state("@{key}")
   local sortDir = state("desc")
   local showForm = state(false)
-  local editing = state(0)
+  local editing = state(false) -- the row being changed, or false for a new one
   local draft = state({})
   local problem = state("")
 @{virtual_state}
@@ -67,7 +66,7 @@ end
     reload(1)
   end
   local function edit(row)
-    editing = row.id or 0
+    editing = @{row_key} == nil and false or @{row_key}
     draft = row
     problem = ""
     showForm = true
@@ -76,9 +75,7 @@ end
     draft = table_merge(draft, { [key] = value })
   end
   local function save()
-    local input = draft
-    if editing ~= 0 then input = table_merge(draft, { id = editing }) end
-    local ok, err = pcall(save_@{singular}, input)
+    local ok, err = pcall(save_@{singular}, draft, editing)
     if not ok then
       problem = err.message
       return
@@ -106,7 +103,7 @@ end
         {showForm and (
           <div style="padding:14px 16px;border-bottom:1px solid #e2e8f0;background:#f0fdf4">
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
-              <strong>{editing ~= 0 and ("Edit @{Singular} #" .. editing) or "New @{Singular}"}</strong>
+              <strong>{editing ~= false and ("Edit @{Singular} #" .. editing) or "New @{Singular}"}</strong>
               <button type="button" onClick={function() showForm = false end} style="background:none;border:none;cursor:pointer;color:#64748b">✕</button>
             </div>
             {problem ~= "" and <p style="color:#dc2626;margin:0 0 8px;font-size:13px">{problem}</p> or ""}
