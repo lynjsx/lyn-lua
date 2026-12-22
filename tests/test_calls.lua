@@ -221,14 +221,14 @@ T.test("validation: each rule says what is wrong, and gives back only what was c
 end)
 
 T.test("mail: who it is from, lists of people, a component as its text, what tests may ask", function()
-  S.with_app({ ["ui/components/Hello.lynl"] = "function Hello(props)\n  return <p>Hello {props.name}</p>\nend\n" }, function(_, app)
+  S.with_app({ ["ui/emails/Hello.lynl"] = "function Hello(props)\n  return <p>Hello {props.name}</p>\nend\n" }, function(_, app)
     app.project:refresh()
     local Mailer = Lyn.Mailer
     Mailer.fake()
     T.contains(T.err(function() Mailer.assert_sent() end), "at least one email")
     Mailer.configure({ from = { email = "shop@example.com", name = "Zoë's shop" } })
     Mailer.send(Mailer.message():to({ { "ada@example.com", "Ada" }, "bob@example.com", { email = "cy@example.com" } })
-      :subject("Hi"):component("ui.components.Hello.Hello", { name = "<Ada>" }))
+      :subject("Hi"):component("ui.emails.Hello.Hello", { name = "<Ada>" }))
     local sent = Mailer.assert_sent(function(m) return m._subject == "Hi" end)
     T.eq(#sent:all_recipients(), 3)
     T.eq(sent._text, "Hello <Ada>")

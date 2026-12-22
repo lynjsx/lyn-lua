@@ -21,6 +21,7 @@ return {
   "test_models",
   "test_language",
   "test_calls",
+  "test_edges",
   "test_at_once",
   "test_local_visitor",
   "test_admin_contract",

@@ -137,7 +137,7 @@ function send_welcome_email(user)
   local msg = Mailer.message()
     :to(user.email, user.name)
     :subject("Welcome to SprintFlow")
-    :component("ui.emails.WelcomeEmail", {
+    :component("ui.emails.WelcomeEmail.WelcomeEmail", {
       name = user.name,
       workspaceName = "SprintFlow",
       loginUrl = env("APP_URL", "http://127.0.0.1:8080") .. "/login",

@@ -1,0 +1,257 @@
+-- The far ends of the small parts: files that can't be written, links that lead outside, headers for other sites, signing
+-- in with a provider that fails, and settings as people write them.
+local T = require("harness")
+local S = require("support")
+local Lyn = require("lyn")
+local fs = require("lyn.util.fs")
+local json = require("lyn.util.json")
+local str = require("lyn.util.str")
+local Request, Response = Lyn.Request, Lyn.Response
+
+T.test("files: what can't be written says so and leaves nothing behind", function()
+  S.with_project({ ["a.txt"] = "a", ["folder/x"] = "x" }, function(dir)
+    local ok, err = fs.write_atomic(dir .. "/folder", "text")
+    T.eq(ok, false)
+    T.contains(err, "Failed to rename")
+    T.same(fs.list_dir(dir .. "/folder"), { "x" })
+    T.eq(#fs.list_dir(dir), 3, "no temporary file")
+    T.eq((fs.write_new_file(dir .. "/a.txt", "other")), false)
+    T.eq(fs.read_file(dir .. "/a.txt"), "a")
+    T.eq((fs.write_file(dir .. "/a.txt/below", "x")), false)
+    T.eq((fs.append_file(dir .. "/new/log", "1")), true)
+    T.eq((fs.append_file(dir .. "/new/log", "2")), true)
+    T.eq((fs.append_file(dir .. "/folder", "2")), false)
+    T.eq(fs.read_file(dir .. "/new/log"), "12")
+    T.eq(fs.remove(dir .. "/folder"), false, "it isn't empty")
+    fs.mkdir(dir .. "/empty")
+    T.eq(fs.remove(dir .. "/empty"), true)
+    T.eq(fs.remove(dir .. "/none"), false)
+    T.eq(fs.mkdir_p(dir .. "/a.txt/x"), false)
+    fs.touch(dir .. "/made", 1000)
+    T.eq(fs.stat(dir .. "/made").mtime, 1000)
+    -- One lock at a time
+    local fd = fs.flock_try(dir .. "/locks/a")
+    T.ok(fd)
+    T.eq(fs.flock_try(dir .. "/locks/a"), nil)
+    fs.flock_unlock(fd)
+    fd = fs.flock_lock(dir .. "/locks/a")
+    T.ok(fd)
+    fs.flock_unlock(fd)
+    T.eq(fs.flock_try(dir), nil)
+    T.eq(fs.flock_lock(dir), nil)
+    fs.setenv("LYN_EDGE", "1")
+    fs.setenv("LYN_EDGE", nil)
+    T.eq(fs.getenv("LYN_EDGE"), nil)
+  end)
+end)
+
+T.test("storage: a link that leads outside is never followed", function()
+  S.with_project({ ["outside/secret.txt"] = "secret", ["storage/fine.txt"] = "fine" }, function(dir)
+    local disk = require("lyn.storage.local_disk").new(dir .. "/storage")
+    os.execute("ln -s ../outside '" .. dir .. "/storage/out' && ln -s ../outside/secret.txt '" .. dir .. "/storage/link.txt'")
+    T.eq(disk:get("fine.txt"), "fine")
+    for what, fn in pairs({
+      ["read in a folder"] = function() return disk:get("out/secret.txt") end, ["read"] = function() return disk:get("link.txt") end,
+      ["write in a folder"] = function() return disk:put("out/new.txt", "x") end, ["write"] = function() return disk:put("link.txt", "x") end,
+      ["path"] = function() return disk:path("link.txt") end, ["deep"] = function() return disk:put("out/a/b/c.txt", "x") end,
+      ["up"] = function() return disk:get("../outside/secret.txt") end,
+    }) do
+      T.ok(not pcall(fn), what)
+    end
+    T.eq(fs.read_file(dir .. "/outside/secret.txt"), "secret")
+    T.eq(#fs.list_dir(dir .. "/outside"), 1)
+    T.eq(disk:path("new/a.txt"), dir .. "/storage/new/a.txt")
+    T.eq(disk:verify_temporary_url("../x", os.time() + 9, "a"), false)
+    T.eq(disk:verify_temporary_url("fine.txt", os.time() - 9, "a"), false)
+    T.eq(disk:verify_temporary_url("fine.txt", os.time() + 9, ""), false)
+  end)
+end)
+
+T.test("other sites: which may read an answer, with cookies or not, and what caches are told", function()
+  local Cors = require("lyn.http.cors")
+  local function answer(cors, origin, vary, method)
+    return cors:handle(Request.new({ method = method or "GET", uri = "/", headers = { Origin = origin, Host = "localhost" } }),
+      function() return Response.new(200, vary and { Vary = vary } or {}, "ok") end)
+  end
+  local cors = Cors.new({ allowed_origins = { "https://app.example" }, credentials = true })
+  local res = answer(cors, "https://app.example", "Accept")
+  T.same({ res:header("Access-Control-Allow-Origin"), res:header("Access-Control-Allow-Credentials"), res:header("Vary") },
+    { "https://app.example", "true", "Accept, Origin" })
+  T.eq(answer(cors, "https://app.example", "origin, Accept"):header("Vary"), "origin, Accept")
+  T.eq(answer(cors, "https://app.example", "*"):header("Vary"), "*")
+  for _, origin in ipairs({ "https://evil.example", "null", "https://app.example.evil.example" }) do
+    res = answer(cors, origin)
+    T.same({ res:header("Access-Control-Allow-Origin") or "none", res:header("Vary") }, { "none", "Origin" }, origin)
+  end
+  res = answer(cors, "https://app.example", nil, "OPTIONS")
+  T.same({ res.status, res:header("Access-Control-Allow-Credentials") }, { 204, "true" })
+  T.eq(answer(cors, "https://evil.example", nil, "OPTIONS"):header("Access-Control-Allow-Methods"), nil)
+  T.eq(answer(Cors.new({ allowed_origins = { "*" } }), "https://any.example"):header("Vary"), nil)
+end)
+
+T.test("uploads: each limit has its reason, and a picture is one by its first bytes", function()
+  local UploadedFile = require("lyn.http.uploaded_file")
+  local webp = "RIFF\1\2\3\4WEBPVP8 "
+  T.eq(UploadedFile.fake("a.webp", webp):detect_image_mime(), "image/webp")
+  T.eq(UploadedFile.fake("a.webp", "RIFF\1\2\3\4WAVE"):detect_image_mime(), nil)
+  local file = UploadedFile.fake("notes.txt", "hello")
+  local function why(opts, f)
+    local ok, errors = pcall(function() return (f or file):validate(opts) end)
+    return json.encode(ok and errors or errors.data or tostring(errors))
+  end
+  for opts, reason in pairs({
+    [{ max_bytes = 2 }] = "maximum size of 2 bytes", [{ min_bytes = 9 }] = "at least 9 bytes",
+    [{ allowed_extensions = { ".png" } }] = "'.txt' is not allowed", [{ image = true }] = "valid PNG, JPEG, GIF, or WebP image",
+  }) do
+    T.contains(why(opts), reason)
+  end
+  T.contains(why({}, UploadedFile.new({ name = "a", data = "", error_code = 1 })), "File upload failed")
+  for _, kind in ipairs({ "text/plain", "multipart/form-data", "multipart/form-data; boundary=" }) do
+    local fields, sent = UploadedFile.parse_multipart(kind, "--b\r\n")
+    T.eq(next(fields) or next(sent), nil, kind)
+  end
+end)
+
+T.test("signing in with a provider that refuses, fails or answers nonsense", function()
+  Lyn.reset_all()
+  local OAuth = Lyn.OAuth
+  OAuth.github({ client_id = "cid", client_secret = "csec", redirect_uri = "https://app.test/cb" })
+  local function come_back(query, token, user)
+    local req = Request.new({ method = "GET", uri = "/go", headers = { Host = "app.test" } })
+    Lyn.Session.start_from_request(req)
+    local sent = OAuth.redirect("github", req, { prompt = "login" })
+    local location = sent:header("Location")
+    T.contains(location, "prompt=login")
+    OAuth.use_http_sender(function(method) return method == "POST" and token or user end)
+    local cookie = table.concat(sent.cookies, ";"):match("_lyn_oauth_state=([^;]+)")
+    return OAuth.callback("github", Request.new({ method = "GET", uri = "/cb?state=" .. location:match("state=([^&]+)") .. query,
+      headers = { Cookie = "_lyn_oauth_state=" .. cookie } }))
+  end
+  local token = { status = 200, body = '{"access_token":"t"}' }
+  for _, case in ipairs({
+    { "&error=access_denied&error_description=You+said+no", nil, nil, "OAuth error: You said no" },
+    { "&error=access_denied", nil, nil, "OAuth error: access_denied" },
+    { "", nil, nil, "Missing authorization code" },
+    { "&code=x", { status = 400, body = "" }, nil, "Failed to exchange OAuth token" },
+    { "&code=x", { status = 200, body = "{}" }, nil, "did not return an access_token" },
+    { "&code=x", { status = 200, body = "junk" }, nil, "did not return an access_token" },
+    { "&code=x", token, { status = 500, body = "" }, "Failed to fetch OAuth user profile" },
+    { "&code=x", token, { status = 200, body = "junk" }, "Invalid OAuth user profile payload" },
+  }) do
+    local profile, why = come_back(case[1], case[2], case[3])
+    T.eq(profile, nil)
+    T.contains(why, case[4])
+  end
+  T.contains(select(2, OAuth.callback("nobody", Request.new({ method = "GET", uri = "/" }))), "Unknown OAuth provider")
+  Lyn.reset_all()
+end)
+
+T.test(".env as people write it, and what Studio shows of it", function()
+  local Env = require("lyn.config.env")
+  Env.reset()
+  local parsed = Env.parse('A="tab\\t q\\" b\\\\ r\\r d\\$ x\\y"\nB="two\nlines"\nC=\'as it is\\n\'\nD="never closed  \nE=1\n')
+  T.same({ parsed.A, parsed.B, parsed.C }, { "tab\t q\" b\\ r\r d$ x\\y", "two\nlines", "as it is\\n" })
+  T.eq(parsed.D, "never closed\nE=1")
+  S.with_project({ [".env"] = "API_KEY=\nAPI_TOKEN=abcdefghijklmnop\nNAME=Shop\n" }, function(dir)
+    T.same(Env.load(dir .. "/none"), {})
+    Env.load(dir .. "/.env", true)
+    local shown = {}
+    for _, entry in ipairs(Env.partly_masked()) do shown[entry.key] = { entry.value, entry.masked } end
+    T.same(shown.API_KEY, { "(empty)", true })
+    T.same(shown.NAME, { "Shop", false })
+    T.eq(shown.API_TOKEN[2], true)
+    T.eq(shown.API_TOKEN[1]:find("efghijkl", 1, true), nil)
+  end)
+  Env.reset()
+end)
+
+T.test("words and tables: entities, CSV without a last newline, plurals", function()
+  T.eq(str.decode_html_entities("&#233;&#x20AC;&#x1F600;&#65;&#xD800;&#9999999999;&eacute;"):sub(1, 10), "é€😀A")
+  local rows = str.csv_parse("name,note\nAda,\"a \"\"b\"\", c\"\r\nBob,x")
+  T.eq(#rows, 2)
+  T.same({ rows[1].name, rows[1].note, rows[2].name, rows[2].note }, { "Ada", 'a "b", c', "Bob", "x" })
+  T.eq(#str.csv_parse("name\nAda\n  "), 1)
+  T.eq(#str.csv_parse(""), 0)
+  for one, many in pairs({ box = "boxes", bus = "buses", city = "cities", day = "days", dish = "dishes", match = "matches", user = "users", [""] = "" }) do
+    T.eq(str.pluralize(one), many)
+  end
+end)
+
+T.test("a session kept for one page more, and one that is over", function()
+  S.with_project({}, function(dir)
+    local Session = Lyn.Session
+    for _, folder in ipairs({ false, dir .. "/sessions" }) do
+      Session.reset()
+      if folder then Session.configure({ directory = folder }) end
+      local function visit(cookie, fn)
+        local req = Request.new({ method = "GET", uri = "/", headers = { Host = "localhost", Cookie = cookie } })
+        Session.start_from_request(req)
+        fn()
+        local res = Session.attach_cookie(Response.text("ok"), req)
+        local set = (res.cookies or {})[1]
+        return set and set:match("^[^;]+") or cookie
+      end
+      local cookie = visit(nil, function()
+        Session.put("n", 1)
+        Session.flash("note", "saved")
+        T.eq(Session.get_flash("note"), "saved")
+        T.eq(Session.get_flash("other", "none"), "none")
+      end)
+      T.contains(cookie, Session.cookie_name() .. "=")
+      cookie = visit(cookie, function() T.same({ Session.get("n"), Session.get_flash("note") }, { 1, "saved" }) end)
+      visit(cookie, function()
+        T.eq(Session.get_flash("note"), nil)
+        T.eq(Session.all().n, 1)
+      end)
+      -- Two weeks later
+      local time = os.time
+      os.time = function(...) return ... and time(...) or time() + 14 * 86400 + 3600 end
+      local ok, err = pcall(visit, cookie, function() T.eq(Session.get("n"), nil) end)
+      os.time = time
+      if not ok then error(err, 0) end
+    end
+  end)
+end)
+
+T.test("queue: who may follow a job, its progress in short, jobs from the schedule", function()
+  S.with_project({}, function()
+    local Queue, Schedule = Lyn.Queue, Lyn.Schedule
+    T.same(Queue.stats(), { pending = 0, reserved = 0, delayed = 0, failed = 0, queues = {} })
+    Lyn.Db.connect("sqlite::memory:")
+    Queue.register("work", function() Queue.report_progress(40, "almost") end)
+    T.eq(type(Queue.handlers().work), "function")
+    Schedule.job("work", { n = 1 }, { owner_id = "7" })
+    local ran = Schedule.run_due()
+    T.same({ #ran, ran[1].name, ran[1].status }, { 1, "job:work", "ok" })
+    local row = Queue.progress(1)
+    T.eq(Queue.can_view_job(row, { id = 7 }), true)
+    T.eq(Queue.can_view_job(row, { id = 8 }), false)
+    T.eq(Queue.can_view_job(row, nil), false)
+    Queue.job_guard(function(_, user) return user ~= nil and user.boss end)
+    T.eq(Queue.can_view_job(row, { id = 8, boss = true }), true)
+    T.eq(Queue.can_view_job(row, { id = 7 }), false)
+    T.eq(Queue.extend_lease(1, 90), 1)
+    local seen
+    Lyn.Live.on_publish(function(ev) if ev.payload.message == "almost" then seen = ev.payload.progress end end)
+    Lyn.Db.table("_lyn_jobs"):where("id", 1):update({ reserved_until = json.null })
+    Queue.work()
+    T.eq(seen, 40)
+    T.eq(Queue.progress(1).status, "completed")
+  end)
+end)
+
+T.test("the registry of components: by its short name, and debugging never in production", function()
+  S.with_app({ ["ui/components/Badge.lynl"] = "function Badge(text)\n  return text\nend\n" }, function(_, app)
+    app.project:refresh()
+    local Registry = require("lyn.runtime.component_registry")
+    T.eq(tostring(Registry.render("Badge", { text = "plain" })), "plain")
+    T.eq(tostring(Registry.render("ui.components.Badge.Badge", {})), "")
+    T.eq(Registry.get("adge"), nil)
+    T.ok(Registry.all()["ui.components.Badge.Badge"])
+    T.contains(T.err(function() Registry.render("Nothing") end), "Unknown Lyn component: 'Nothing'")
+    S.with_env({ APP_ENV = "production" }, function()
+      T.contains(T.err(function() Registry.debug(true) end), "cannot be enabled in production")
+      Registry.debug(false)
+    end)
+  end)
+end)
