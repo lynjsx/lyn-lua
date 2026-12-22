@@ -19,6 +19,7 @@ return {
   "test_db_retry",
   "test_commands",
   "test_models",
+  "test_language",
   "test_at_once",
   "test_local_visitor",
   "test_admin_contract",

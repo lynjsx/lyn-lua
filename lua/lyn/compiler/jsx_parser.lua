@@ -1,6 +1,7 @@
 -- JSX-in-Lua parser & extractor.
 -- Extracts JSX elements/fragments from .lynl source into AST nodes and replaces them with
 -- /*__LYN_JSX_{id}__*/ placeholders while preserving exact line counts and source offsets.
+local BodyParser = require("lyn.compiler.body_parser")
 local CompileError = require("lyn.compiler.compile_error")
 local str = require("lyn.util.str")
 
@@ -169,6 +170,15 @@ local function create_extractor(src, path)
     CompileError.raise("Unterminated '{' expression in JSX", src, start_brace, path)
   end
 
+  -- {name -- a comment after it
+  --  }: what follows the code where it is put would be in the comment
+  local function without_last_comment(code)
+    if not code:find("--", 1, true) then return code end
+    local tokens = BodyParser.lex(code)
+    local last = tokens[#tokens - 1] -- (after it: the end)
+    return last and code:sub(1, last.e) or code
+  end
+
   local function parse_expr_with_nested_jsx(raw_expr, base_offset)
     if is_empty_or_comment_expr(raw_expr) then
       return { kind = "comment", code = "", offset = base_offset, jsx = {} }
@@ -176,7 +186,7 @@ local function create_extractor(src, path)
     local sub_code, sub_nodes = extract_segment(raw_expr, base_offset)
     return {
       kind = "expr",
-      code = str.trim(sub_code),
+      code = str.trim(without_last_comment(sub_code)),
       raw_code = sub_code,
       offset = base_offset,
       jsx = sub_nodes,
@@ -205,7 +215,7 @@ local function create_extractor(src, path)
       local is_component = tag:sub(1, 1):match("[A-Z]") ~= nil
 
       -- Parse attributes
-      while i <= len do
+      while true do
         local _, ws_end = src:find("^[ \t\r\n]+", i)
         if ws_end then i = ws_end + 1 end
         if i > len then

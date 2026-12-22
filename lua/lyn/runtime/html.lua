@@ -222,7 +222,7 @@ local function apply_select_value(inner_html, selected_val)
     match_set[tostring(selected_val)] = true
   end
   return (inner_html:gsub("(<option%f[%s>])([^>]*)(>)(.-)(</option>)", function(open, attrs, gt, label, close)
-    local clean_attrs = attrs:gsub("%s+selected%s*=%s*\"[^\"]*\"", ""):gsub("%s+selected%s*=%s*'[^']*'", ""):gsub("%s+selected%f[%s>]", "")
+    local clean_attrs = attrs:gsub("%s+selected%s*=%s*\"[^\"]*\"", ""):gsub("%s+selected%s*=%s*'[^']*'", ""):gsub("%s+selected%f[%s%z]", "")
     local opt_val = clean_attrs:match("value%s*=%s*\"([^\"]*)\"") or clean_attrs:match("value%s*=%s*'([^']*)'") or str.trim(label)
     if match_set[str.decode_html_entities(opt_val)] then
       clean_attrs = clean_attrs .. " selected"
