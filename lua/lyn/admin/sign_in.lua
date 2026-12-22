@@ -198,6 +198,7 @@ end
 
 -- By the identity column (an email address: lowercased, then as it was typed), then by `username`
 local function find_row(identity)
+  if identity:find("%z") then return nil end -- (no value in a database)
   local cfg = Auth.config()
   local has = {}
   for _, c in ipairs(Schema.columns(cfg.table, cfg.connection)) do has[c.name] = true end
@@ -311,12 +312,26 @@ end
 -- ---------------------------------------------------------------------------------------------------------------
 
 -- Only in development, while nothing says who may come in. The address alone doesn't show who asks: a tunnel or proxy
--- on this computer connects from 127.0.0.1 too, for visitors from anywhere. So the name asked for must be this
--- computer's (one that is merely allowed can be the tunnel's), and no header may tell of a visitor elsewhere.
+-- on this computer connects from 127.0.0.1 too, for visitors from anywhere. So no header may tell of a visitor
+-- elsewhere, and the name asked for must be this computer's (one that is merely allowed can be the tunnel's).
+function M:_is_developer(req, raw_peer)
+  return self.panel.allow_loopback_dev and not self:is_configured() and not Env.is_production()
+    and LocalVisitor.is_local_request(req, raw_peer)
+end
+
+-- Every browser and tunnel sends Host; a request without one is a local program's
+local function asks_for_this_computer(req)
+  local host = str.trim(req:header("host"))
+  return host == "" or LocalVisitor.is_local_host(host)
+end
+
 function M:quick_allowed(req, raw_peer)
-  if not self.panel.allow_loopback_dev or self:is_configured() or Env.is_production() then return false end
-  local host = req:header("host")
-  return LocalVisitor.is_local_request(req, raw_peer) and (host == nil or str.trim(host) == "" or LocalVisitor.is_local_host(host))
+  return self:_is_developer(req, raw_peer) and asks_for_this_computer(req)
+end
+
+-- The developer, but at a name such as myapp.test: the quick sign-in works for them at localhost
+function M:open_at_localhost(req, raw_peer)
+  return self:_is_developer(req, raw_peer) and not asks_for_this_computer(req) and M.has_users_table()
 end
 
 -- The administrators' accounts the sign-in page offers

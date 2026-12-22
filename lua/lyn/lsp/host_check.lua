@@ -121,12 +121,15 @@ local function globals_of_lynl(text)
   return set
 end
 
--- The folder of a project: the nearest one up from the file with a lyn.json or a bootstrap.lua
+-- The folder of a project: the nearest one up from the file with a lyn.json, an app/boot.lua or, as before, a
+-- bootstrap.lua
 function M.project_root(file)
   if not file or file == "" then return nil end
   local dir = fs.dirname(file)
   for _ = 1, 32 do
-    if fs.is_file(fs.join(dir, "lyn.json")) or fs.is_file(fs.join(dir, "bootstrap.lua")) then return dir end
+    for _, name in ipairs({ "lyn.json", "app/boot.lua", "bootstrap.lua" }) do
+      if fs.is_file(fs.join(dir, name)) then return dir end
+    end
     local parent = fs.dirname(dir)
     if not parent or parent == dir or parent == "" then break end
     dir = parent
@@ -154,7 +157,7 @@ local function file_globals(abs)
   return set
 end
 
--- Every global the project's other files define (the .lynl pages and components, bootstrap.lua and its Lua
+-- Every global the project's other files define (the .lynl pages and components, app/boot.lua and its Lua
 -- modules): those are in _G when the page runs
 function M.project_globals(file)
   local root = M.project_root(file)

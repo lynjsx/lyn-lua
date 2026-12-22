@@ -71,8 +71,15 @@ function M.component_name(name)
   return clean:sub(1, 1):upper() .. clean:sub(2)
 end
 
+-- The most bytes a component to install may have: compiling takes many times the memory. (The bundled ones have a few
+-- thousand.)
+M.MAX_SOURCE = 200000
+
 local function write(project, name, source, force, requires)
   local file = M.component_name(name) or error("Invalid component name: '" .. str.log_safe(name, 100) .. "'", 0)
+  if #source > M.MAX_SOURCE then
+    error(str.log_safe(file, 100) .. " is larger than 200,000 bytes, the most a component to install may have", 0)
+  end
   local dir, namespace = M.target(project)
   local path = fs.join(dir, file .. EXT)
   project:refresh()

@@ -183,6 +183,8 @@ function M.resolve(root, path)
     if fs.is_file(old) then
       out.bootstrap = old
       M.say(old .. ': the bootstrap is now app/boot.lua, named in lyn.json ("bootstrap": "app/boot.lua")')
+    elseif fs.is_file(fs.join(root, "app/boot.lua")) then
+      out.bootstrap = fs.join(root, "app/boot.lua")
     end
   end
   return out

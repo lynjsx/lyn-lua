@@ -93,7 +93,8 @@ end
 function M:refuse_request(req)
   local refused = self:_host_problem(req)
   if refused then return refused end
-  if str.trim(req:header("sec-fetch-site")):lower() == "cross-site" then
+  -- (what a browser says about its own pages; "cross-site", or anything no browser sends, is refused)
+  if str.trim(req:header("sec-fetch-site")):lower() ~= "same-site" and not ToolHost.same_site(req) then
     return failed("Lyn dev tools do not answer requests from other sites.", 403)
   end
   return origin_problem(req)

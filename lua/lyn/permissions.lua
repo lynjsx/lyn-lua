@@ -120,7 +120,7 @@ function M.define(key, opts)
   return rec
 end
 
--- Rules added at startup (bootstrap.lua) hold for the process. One added by code that handles a request holds for that
+-- Rules added at startup (app/boot.lua) hold for the process. One added by code that handles a request holds for that
 -- request only: it must not reach the next visitor.
 function M.resolve_using(fn)
   local list = request_rules and request_rules.resolvers or resolvers
@@ -144,7 +144,7 @@ function M.for_request(fn, ...)
   return unpack(res, 2, 5)
 end
 
--- Runs fn as part of startup, also when the first request triggers it (bootstrap.lua, loading .lynl files).
+-- Runs fn as part of startup, also when the first request triggers it (app/boot.lua, loading .lynl files).
 function M.for_startup(fn, ...)
   local outer = request_rules
   request_rules = nil
@@ -342,29 +342,30 @@ local function functions_in(code)
   return out
 end
 
+-- The function this byte is in: its name and where it begins
 local function enclosing(functions, at)
-  local name = ""
+  local name, from = "", 1
   for _, f in ipairs(functions) do
     if f.at > at then break end
-    name = f.name
+    name, from = f.name, f.at
   end
-  return name
+  return name, from
 end
 
--- Whether the code at this byte stands in markup: the last `return` before it begins with a tag
-local function in_markup(code, at)
-  local after
-  for rest_at in code:sub(1, at - 1):gmatch("return()%s*%(?%s*<") do after = rest_at end
-  local last
-  for plain in code:sub(1, at - 1):gmatch("%f[%w_]return()%f[^%w_]") do last = plain end
-  return after ~= nil and after == last
+-- Whether the code at this byte stands in markup: the last `return` before it in its function begins with a tag
+local function in_markup(code, from, at)
+  local before = code:sub(from, at - 1)
+  local markup, last
+  for after in before:gmatch("return()%s*%(?%s*<") do markup = after end
+  for after in before:gmatch("%f[%w_]return()%f[^%w_]") do last = after end
+  return markup ~= nil and markup == last
 end
 
 -- Every permission found in one file, as add(key, source, details)
 local function scan(code, file, add)
   local functions = functions_in(code)
   local function source(kind, tag, at, component)
-    return { kind = kind, tag = tag, component = component or enclosing(functions, at), file = file, line = line_of(code, at) }
+    return { kind = kind, tag = tag, component = component or (enclosing(functions, at)), file = file, line = line_of(code, at) }
   end
   for at, tag, attributes in code:gmatch("()<([%a][%w_.:-]*)(%f[%s][^<>]*)") do
     for key in attributes:gmatch("%spermission%s*=%s*[\"']([^\"']+)[\"']") do
@@ -373,7 +374,7 @@ local function scan(code, file, add)
   end
   for _, name in ipairs({ "is_allowed", "isAllowed", "Permissions.allowed" }) do
     for at, key in code:gmatch("%f[%w_]()" .. str.lua_pattern(name) .. "%s*%(%s*[\"']([^\"']+)[\"']") do
-      add(key, source(in_markup(code, at) and "jsx_flow" or "component_body", name .. "()", at))
+      add(key, source(in_markup(code, select(2, enclosing(functions, at)), at) and "jsx_flow" or "component_body", name .. "()", at))
     end
   end
   for at, args, below in code:gmatch("()%-%-%s*@permission%s*(%b())([^\n]*\n[^\n]*)") do

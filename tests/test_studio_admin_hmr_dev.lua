@@ -142,8 +142,8 @@ T.test("AdminPanel login, localhost dev-login, rate limit, RBAC API, 403 page, i
   Admin.register("bad_form", function() Lyn.ValidationError.raise({ title = { "Required" } }) end, { group = "Reports", type = Admin.FORM, title = "Fail Form" })
 
   local t = AppTester.new(app)
-  -- Unauthenticated HTML gets built-in Login page with Localhost Dev Quick Sign-In picker
-  t:get("/_lyn/admin"):assert_ok():assert_see("Sign in to Test Admin"):assert_see("Quick Admin Sign-In")
+  -- Unauthenticated HTML gets built-in Login page; with a rule about who may come in it lists no accounts
+  T.ok(not t:get("/_lyn/admin"):assert_ok():assert_see("Sign in to Test Admin").body:find("root@t.io", 1, true))
   t:get("/_lyn/admin/login"):assert_ok():assert_see("Admin Authentication")
   t:get("/_lyn/admin/api/schema", AH):assert_status(401)
   -- Non-admin user gets 403 on login
@@ -171,7 +171,10 @@ T.test("AdminPanel login, localhost dev-login, rate limit, RBAC API, 403 page, i
 
   -- Logout + Dev quick sign-in
   t:post("/_lyn/admin/api/logout", {}, AH):assert_ok()
-  t:post("/_lyn/admin/api/dev-login", { id = uid }, AH):assert_ok():assert_json({ ok = true })
+  t:post("/_lyn/admin/api/dev-login", { id = uid }, AH):assert_status(403) -- the app has a rule of its own
+  local open = AppTester.new(Lyn.App.new(proj):admin({ title = "Test Admin" }))
+  open:get("/_lyn/admin"):assert_ok():assert_see("Quick Admin Sign-In"):assert_see("root@t.io")
+  open:post("/_lyn/admin/api/dev-login", { id = uid }, AH):assert_ok():assert_json({ ok = true })
 
   -- 403 Forbidden HTML page when signed in as member without admin ability
   t:clear_cookies():acting_as({ id = m_id, name = "Regular", email = "user@t.io", role = "member" })

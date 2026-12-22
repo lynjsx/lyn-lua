@@ -215,7 +215,7 @@ function M.build(project)
     end
   end
 
-  -- What bootstrap.lua defines or sets for every request
+  -- What app/boot.lua defines or sets for every request
   local boot = project.bootstrap_file
   if boot and fs.is_file(boot) then
     for _, use in ipairs(server_context_uses(fs.read_file(boot) or "")) do

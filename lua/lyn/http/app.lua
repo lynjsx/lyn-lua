@@ -74,9 +74,9 @@ function M.new(project, opts)
   })
   local RateLimiter = require("lyn.auth.rate_limiter")
   RateLimiter.use_default_directory(fs.join(project:cache_path(), "ratelimit"))
-  require("lyn.service.mesh").boot_from_env() -- LYN_SERVICE_NAME and LYN_SERVICE_MAP; bootstrap.lua can add to it
+  require("lyn.service.mesh").boot_from_env() -- LYN_SERVICE_NAME and LYN_SERVICE_MAP; app/boot.lua can add to it
   project:boot()
-  -- bootstrap.lua may have set LYN_ENV/APP_ENV itself (Env.load of another file, Env.set): check the key again.
+  -- app/boot.lua may have set LYN_ENV/APP_ENV itself (Env.load of another file, Env.set): check the key again.
   Signing.require_app_key()
   local middlewares = {}
   for i, mw in ipairs(project.middlewares or {}) do middlewares[i] = mw end
@@ -86,7 +86,7 @@ function M.new(project, opts)
     runtime_path = opts.runtime_path or "/_lyn/lyn.js",
     live_path = opts.live_path or "/_lyn/live",
     lang = opts.lang or "en",
-    middlewares = middlewares, -- those of project:use() in bootstrap.lua, then those of app:use()
+    middlewares = middlewares, -- those of project:use() in app/boot.lua, then those of app:use()
     security_headers = true,
     hsts = opts.hsts,
     _hmr = nil,

@@ -66,6 +66,7 @@ local FD_CLOEXEC = 1
 local SO_NOSIGPIPE = 0x1022
 local SEND_FLAGS = is_osx and 0 or 0x4000
 local EINTR = 4
+local EADDRINUSE = is_osx and 48 or 98
 local POLLIN = 1
 local POLLOUT = 4
 local POLLERR = 8
@@ -193,8 +194,7 @@ function M.parse_http_request(raw, peer_ip)
     uri = head.uri,
     headers = head.headers,
     body = raw:sub(body_start, body_start + head.body_len - 1),
-    ip = peer_ip or "127.0.0.1",
-    raw_peer = peer_ip or "127.0.0.1",
+    raw_peer = peer_ip or "", -- (nobody's address isn't this computer's)
   }), nil
 end
 
@@ -232,11 +232,17 @@ function M:bind()
   addr.sin_family = AF_INET
   addr.sin_port = htons(self.port)
   local ip_str = (self.host == "localhost" or self.host == "") and "127.0.0.1" or self.host
+  if not tostring(ip_str):find("^%d+%.%d+%.%d+%.%d+$") then
+    ffi.C.close(fd)
+    error("Cannot bind to '" .. str.log_safe(self.host, 200) .. "': give an IPv4 address of this computer, or localhost", 0)
+  end
   addr.sin_addr.s_addr = ffi.C.inet_addr(ip_str)
 
   if ffi.C.bind(fd, addr, ffi.sizeof(addr_type)) ~= 0 then
+    local errno = ffi.errno()
     ffi.C.close(fd)
-    error("Cannot bind to " .. self.host .. ":" .. tostring(self.port) .. " (errno " .. ffi.errno() .. ")")
+    self.port_in_use = errno == EADDRINUSE
+    error("Cannot bind to " .. self.host .. ":" .. tostring(self.port) .. " (errno " .. errno .. ")", 0)
   end
   assert(ffi.C.listen(fd, 64) == 0, "listen() failed")
 
@@ -526,7 +532,7 @@ function M:handle_client(cfd, peer_ip)
   local now = fs.hrtime_ms()
   self.pending_clients[cfd] = {
     fd = cfd,
-    peer_ip = peer_ip or "127.0.0.1",
+    peer_ip = peer_ip or "",
     chunks = {},
     total = 0,
     started_ms = now,
@@ -713,18 +719,21 @@ function M:step(timeout_ms)
   self:tick_hmr()
 end
 
+-- What to say once it listens. Studio and the console are for this computer: with 0.0.0.0 (a phone on the network),
+-- open them at localhost.
+function M:banner()
+  local lines = { string.format("Lyn Lua listens on http://%s:%d", self.host, self.bound_port) }
+  local here = self.host == "0.0.0.0" and "localhost" or self.host
+  local studio, admin = self.app:studio_panel(), self.app:admin_panel()
+  if studio then lines[#lines + 1] = string.format("  Lyn Studio: http://%s:%d/_lyn/studio", here, self.bound_port) end
+  if admin then lines[#lines + 1] = string.format("  Lyn Admin:  http://%s:%d%s", here, self.bound_port, admin.prefix) end
+  return table.concat(lines, "\n")
+end
+
 function M:start(max_steps)
   if not self.listen_fd then self:bind() end
   self.running = true
-  if not self.quiet then
-    io.stderr:write(string.format("Lyn Lua dev server listening on http://%s:%d\n", self.host, self.bound_port))
-    if self.app:studio_panel() then
-      io.stderr:write(string.format("  Lyn Studio: http://%s:%d/_lyn/studio\n", self.host, self.bound_port))
-    end
-    if self.app:admin_panel() then
-      io.stderr:write(string.format("  Lyn Admin:  http://%s:%d/_lyn/admin\n", self.host, self.bound_port))
-    end
-  end
+  if not self.quiet then io.stderr:write(self:banner() .. "\n") end
   local steps = 0
   while self.running do
     self:step(50)

@@ -56,6 +56,7 @@ function M.admin_login(title, prefix, login)
     __LOGIN_JSON__ = M.script_json({
       studioUrl = login.studioUrl or json.null,
       devAccounts = json.array(login.devAccounts or {}),
+      openAtLocalhost = login.openAtLocalhost,
     }),
   })
 end

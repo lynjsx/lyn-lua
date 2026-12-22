@@ -574,9 +574,9 @@ T.test("H-45 admin logins are limited per account, whatever address they come fr
 end)
 
 T.test("H-45 the quick sign-in doesn't answer to a website that points its domain at this machine", function()
-  local app = admin_app({ ability = "console" })
-  local function quick(host)
-    return app:handle(Request.new({
+  local open, ruled = admin_app({}), nil
+  local function quick(host, app)
+    return (app or open):handle(Request.new({
       method = "POST", uri = "/_lyn/admin/api/dev-login",
       headers = { Host = host, Origin = "http://" .. host, ["Content-Type"] = "application/json", ["X-Lyn-Admin"] = "1" },
       body = json.encode({ id = 1 }), ip = "127.0.0.1", raw_peer = "127.0.0.1",
@@ -584,6 +584,8 @@ T.test("H-45 the quick sign-in doesn't answer to a website that points its domai
   end
   T.eq(quick("rebind.evil.example:8000"), 403)
   T.eq(quick("localhost:8000"), 200)
+  ruled = admin_app({ ability = "console" })
+  T.eq(quick("localhost:8000", ruled), 403, "nor where the app has a rule about who may come in")
 end)
 
 T.test("H-45 local means local: a forwarded visitor is not the developer", function()

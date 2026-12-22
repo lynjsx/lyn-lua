@@ -76,10 +76,10 @@ end
 -- ---------------------------------------------------------------------------------------------------------------
 
 -- lyn-php's src/Dev/ui at the commit the files were copied from. A new copy: change these six lines, nothing else.
-local SOURCE_COMMIT = "9dd7ae685aca6de8306be2f00a7a794f197fd526"
+local SOURCE_COMMIT = "7adb0c0c7130414514f07c93e7cc5d4e8c9f993a"
 local HASHES = {
   ["admin-forbidden.html"] = "c0b658c5f8856905640bf945a088e5dd4a6d3075995d7f436e794ab0940e8bcc",
-  ["admin-login.html"] = "f92e55dad619f09053b25af3b759faf66d543e9278ca42db04a70e4a3ea6d4d5",
+  ["admin-login.html"] = "6bf88d207a20a44813e0b7640e2326c5bbe7a8d5819b4a17a820387a6501e530",
   ["admin.html"] = "e927c948e6e49327b034ca443c6d42137931a48a15de495912d6897e5975b58a",
   ["studio-graph.js"] = "69291bbca5b3c031b65b1c10d7aaad0e07db6b8586d3515fb286b7e72dd87d3c",
   ["studio.html"] = "3776d6deeff10f5fd40b8dc81bd443c0c27f824defcc4ae16db61a1179f2940d",
@@ -95,28 +95,11 @@ T.test("the shared pages are lyn-php's files, byte for byte", function()
   T.same(found, 5)
 end)
 
--- The parts of a shared file between its placeholders are in the served page, in order and unchanged
-local function same_page(served, name)
-  local file, at = SharedUi.file(name), 1
-  local position = 1
-  while true do
-    local from, to = file:find("__%u[%u_]-__", at)
-    local part = file:sub(at, (from or #file + 1) - 1)
-    local found = served:find(part, position, true)
-    T.ok(found and (at > 1 or found == 1), name .. ": the text before byte " .. tostring(from) .. " isn't served as it is")
-    position = found + #part
-    if not from then break end
-    at = to + 1
-  end
-  T.same(position, #served + 1, name .. ": something follows the page")
-end
-S.same_page = same_page
-
 T.test("Studio's page is the shared file with the graph view in it, and its headers", function()
   with_studio(function(t)
     for _, path in ipairs({ "/_lyn/studio", "/_lyn/studio/" }) do
       local page = t:get(path):assert_ok()
-      same_page(page.body, "studio.html")
+      S.same_page(page.body, "studio.html")
       T.contains(page.body, SharedUi.file("studio-graph.js"))
       T.same(page:header("content-type"), "text/html; charset=utf-8")
       T.same(page:header("cache-control"), "no-store")

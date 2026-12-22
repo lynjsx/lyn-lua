@@ -38,7 +38,7 @@ function M.fresh_app(make_project)
   local Lyn = require("lyn")
   local Db = require("lyn.db.db")
   Lyn.reset_all()
-  Db.memory_only(true) -- whatever file bootstrap.lua connects to
+  Db.memory_only(true) -- whatever file app/boot.lua connects to
   local project = make_project()
   local app = Lyn.App.new(project)
   require("lyn.auth.rate_limiter").reset() -- counts in memory, not in the app's cache folder

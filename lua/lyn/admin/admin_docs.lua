@@ -378,14 +378,14 @@ local SECTIONS = {
             </tr>
             <tr>
               <td><strong>2. Public RPC Functions</strong></td>
-              <td><code>rpc:pages.users.save</code></td>
+              <td><code>rpc:ui.pages.users.save</code></td>
               <td><code>POST {{rpcPath}}</code></td>
               <td>Add <code>-- @admin(...)</code> to any server function called by a browser event handler.</td>
               <td>Via <code>{{rpcPath}}</code></td>
             </tr>
             <tr>
               <td><strong>3. Admin-Only .lynl Functions</strong></td>
-              <td><code>admin_rpc:api.admin.create_user</code></td>
+              <td><code>admin_rpc:ui.api.admin.create_user</code></td>
               <td><code>POST {{prefix}}/api/invoke</code></td>
               <td>Add <code>-- @admin(...)</code> to a plain <code>.lynl</code> function with <em>no</em> <code>-- @route</code> and <em>no</em> UI callers.</td>
               <td><span class="badge b-get">Admin Only</span> (never on <code>/_lyn/rpc</code>)</td>

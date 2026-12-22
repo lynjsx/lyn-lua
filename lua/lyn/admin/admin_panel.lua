@@ -141,7 +141,9 @@ function M:_login_page(req, raw_peer)
     accounts[i] = SignIn.to_json(SignIn.summary(account))
     accounts[i].id = type(accounts[i].id) == "number" and json.encode_number(accounts[i].id) or accounts[i].id
   end
-  return Response.html(SharedUi.admin_login(self:title(), self.prefix, { studioUrl = self:_studio_url(), devAccounts = accounts }))
+  return Response.html(SharedUi.admin_login(self:title(), self.prefix, {
+    studioUrl = self:_studio_url(), devAccounts = accounts, openAtLocalhost = self.sign_in:open_at_localhost(req, raw_peer) or nil,
+  }))
 end
 
 function M:_forbidden(is_api, reason)

@@ -1,4 +1,4 @@
--- Lyn Lua CLI Application supporting all 30 subcommands matching phpeir's bin/lyn.
+-- Lyn Lua CLI Application (bin/lynlua): the same commands as lyn-php's bin/lyn.
 local Version = require("lyn.version")
 local Project = require("lyn.project")
 local App = require("lyn.http.app")
@@ -101,6 +101,27 @@ local function framework_dir()
   return fs.realpath((debug.getinfo(1, "S").source:gsub("^@", ""):gsub("lua/lyn/cli/application%.lua$", "") .. "."))
 end
 
+-- --port, else "port" in lyn.json, else 8080; or nil and what is wrong with it
+local function serve_port(project, flags)
+  if flags.port == nil then return project.port or 8080 end
+  local port = tostring(flags.port):match("^%d+$") and tonumber(flags.port)
+  if not port or port > 65535 then return nil, "--port needs a number from 1 to 65535 (0: any free port)" end
+  return port
+end
+
+-- A server that already has its port: nothing is started, or said to be, before that. nil after saying what is wrong.
+function M:_bind(app, opts)
+  local server = require("lyn.http.dev_server").new(app, opts)
+  local ok, err = pcall(server.bind, server)
+  if ok then return server end
+  if server.port_in_use then
+    err = string.format("Port %d is already in use on %s, perhaps by another `lynlua serve`. Stop that program, or choose another port: --port=%d",
+      server.port, server.host, server.port < 65535 and server.port + 1 or 8081)
+  end
+  self.err(err)
+  return nil
+end
+
 -- The node of one service: no hot reloading, Studio or admin console.
 function M:_serve_node(app, host, port)
   local Split = require("lyn.service.split")
@@ -109,16 +130,26 @@ function M:_serve_node(app, host, port)
     return 1
   end
   local orphaned = Split.orphan_check()
-  if not orphaned then self.out(string.format("Service '%s' listening on http://%s:%d", Mesh.self_name(), host, port)) end
+  local server = self:_bind(app, { host = host, port = port, quiet = true, on_tick = orphaned })
+  if not server then return 1 end
+  if not orphaned then self.out(string.format("Service '%s' listening on http://%s:%d", Mesh.self_name(), host, server.bound_port)) end
   io.stdout:flush()
-  app:serve({ host = host, port = port, quiet = true, on_tick = orphaned })
+  server:start()
+  return 0
+end
+
+function M:_serve(app, host, port)
+  local server = self:_bind(app, { host = host, port = port, quiet = true })
+  if not server then return 1 end
+  self.out(server:banner() .. "\nPress Ctrl+C to stop.")
+  io.stdout:flush()
+  server:start()
   return 0
 end
 
 -- The gateway, with the node(s) of every @service next to it.
 function M:_serve_split(project, app, host, port, flags)
   local Split = require("lyn.service.split")
-  local DevServer = require("lyn.http.dev_server")
   project:refresh()
   local luajit = require("lyn.util.process").luajit()
   local framework = framework_dir()
@@ -133,11 +164,10 @@ function M:_serve_split(project, app, host, port, flags)
   })
   if not split then
     self.out("  none: no function has -- @service('name'), so everything runs in this process")
-    app:serve({ host = host, port = port })
-    return 0
+    return self:_serve(app, host, port)
   end
-  local server = DevServer.new(app, { host = host, port = port, on_tick = function() split:tick() end })
-  server:bind() -- before the nodes start: a port in use shows first
+  local server = self:_bind(app, { host = host, port = port, on_tick = function() split:tick() end })
+  if not server then return 1 end
   local ok, err = pcall(function()
     split:start()
     self.out(string.format("  %-12s http://%s:%d", "gateway", host, server.bound_port))
@@ -158,7 +188,7 @@ function M:run(argv)
     self.out("  new <dir> [--minimal|--api|--saas]   Scaffold a new Lyn Lua app")
     self.out("  compile <file.lynl>                Compile a single .lynl file and inspect output")
     self.out("  build [dir] [--out=dist]             Compile all .lynl files; --out writes a folder to deploy")
-    self.out("  serve [dir] [--host=127.0.0.1] [--port=8000] [--no-hot] [--split [--replicas=1]] [--service=name]")
+    self.out("  serve [dir] [--host=127.0.0.1] [--port=8080] [--no-hot] [--split [--replicas=1]] [--service=name]")
     self.out("  check [dir]                          Static diagnostics across all .lynl files")
     self.out("  test [file...] [--filter=text]       Run the app's tests/test_*.lua")
     self.out("  list [dir]                           List pages, endpoints, and RPC functions")
@@ -179,11 +209,14 @@ function M:run(argv)
 
   if cmd == "new" then
     local target = pos[1]
-    if not target then self.err("Usage: lynlua new <dir> [--minimal|--api|--saas]"); return 1 end
+    if not target or target == "" then self.err("Usage: lynlua new <dir> [--minimal|--api|--saas]"); return 1 end
     local dir = str.starts_with(target, "/") and target or fs.join(self.cwd, target)
-    local preset = flags.api and "api" or (flags.saas and "saas" or (flags.minimal and "minimal" or "default"))
-    local res = Scaffold.scaffold_app(dir, { preset = preset })
-    self.out("Created Lyn Lua app (" .. res.preset .. ") at " .. res.dir)
+    local preset = flags.preset or (flags.api and "api") or (flags.saas and "saas") or (flags.minimal and "minimal")
+    local res = require("lyn.cli.new_app").create(dir, { preset = preset or "default" })
+    if not res.ok then self.err(res.error); return 1 end
+    self.out("Created " .. res.name .. " (" .. res.preset .. ") in " .. res.dir .. "\n")
+    self.out("  cd " .. target .. "\n  lynlua serve      http://127.0.0.1:8080, with Lyn Studio at /_lyn/studio"
+      .. "\n  lynlua test       its tests, in tests/")
     return 0
   end
 
@@ -351,7 +384,9 @@ function M:run(argv)
 
   if cmd == "migrate" or cmd == "migrate:rollback" or cmd == "migrate:status" then
     project:boot()
-    local mdir = flags.migrations or fs.join(project.root, "database", "migrations")
+    local mdir = project.migrations_dir
+    if flags.migrations == true or flags.migrations == "" then self.err("--migrations needs a folder"); return 1 end
+    if flags.migrations then mdir = str.starts_with(flags.migrations, "/") and flags.migrations or fs.join(self.cwd, flags.migrations) end
     if cmd == "migrate" then
       local ran = Migrator.migrate(mdir)
       self.out("Migrated " .. #ran .. " file(s)")
@@ -397,7 +432,7 @@ function M:run(argv)
       if not self:_run_schedule() then return 1 end
     else
       if #Schedule.tasks() == 0 then
-        self.err("No scheduled tasks: register them in bootstrap.lua with Schedule.call or Schedule.job")
+        self.err("No scheduled tasks: register them in app/boot.lua with Schedule.call or Schedule.job")
         return 1
       end
       self.out("Running " .. #Schedule.tasks() .. " scheduled task(s) when they are due. Ctrl-C stops.")
@@ -445,18 +480,15 @@ function M:run(argv)
     if flags.service == true or flags.service == "" then self.err("--service needs a name: --service=billing"); return 1 end
     if flags.service then Mesh.identify(flags.service) end
     local host = flags.host or "127.0.0.1"
-    local port = tonumber(flags.port) or 8000
+    local port, wrong = serve_port(project, flags)
+    if not port then self.err(wrong); return 1 end
     if Mesh.is_isolated_service() then
       if flags.split then self.err("--split starts the services itself: leave out --service and LYN_SERVICE_NAME"); return 1 end
       return self:_serve_node(app, host, port)
     end
     if not flags["no-hot"] then app:hot() end
     if flags.split then return self:_serve_split(project, app, host, port, flags) end
-    self.out(string.format("Lyn Lua %s on http://%s:%d%s", flags["no-hot"] and "serving" or "dev server listening", host, port,
-      flags["no-hot"] and "" or " (Studio: /_lyn/studio, Admin: /_lyn/admin)"))
-    io.stdout:flush()
-    app:serve({ host = host, port = port })
-    return 0
+    return self:_serve(app, host, port)
   end
 
   self.err("Unknown command: " .. tostring(cmd))

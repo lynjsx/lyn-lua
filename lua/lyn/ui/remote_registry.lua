@@ -274,7 +274,7 @@ local function from_tree(repo, commit, paths)
     local category = dir and (dir:sub(1, 1):upper() .. dir:sub(2)) or "General"
     items[#items + 1] = make_item(repo, commit, {
       name = base_name(file), description = "Component from " .. repo .. " (" .. file .. ")", category = category,
-      author = owner, tags = { category:lower(), is_bundle(file) and "bundle" or "lyn" }, file = file,
+      author = owner, website = "https://github.com/" .. owner, tags = { category:lower(), is_bundle(file) and "bundle" or "lyn" }, file = file,
     })
   end
   return items
@@ -389,7 +389,8 @@ end
 
 local function read_lock(path)
   local raw = fs.read_file(path)
-  if not raw then return { lockfileVersion = 1, components = {} } end
+  if not raw and fs.exists(path) then fail("Cannot read " .. path) end
+  if not raw or str.trim(raw) == "" then return { lockfileVersion = 1, components = {} } end
   local lock = json.decode(raw)
   local ok = type(lock) == "table" and type(lock.components) == "table"
   for key, entry in pairs(ok and lock.components or {}) do

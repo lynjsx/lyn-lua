@@ -119,6 +119,7 @@ function M.new(opts)
     files = files,
     ip = ip,
     raw_peer = raw_peer,
+    connected_from = opts.connected_from and tostring(opts.connected_from) or raw_peer,
     scheme = opts.scheme and tostring(opts.scheme):lower() or nil,
     body_too_large = too_large,
     body_error = body_error,

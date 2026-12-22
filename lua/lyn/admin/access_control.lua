@@ -131,6 +131,13 @@ local function need_database()
   end
 end
 
+-- A text to keep, trimmed. (A database holds no text with a NUL in it.)
+local function text_of(body, key)
+  local text = str.trim(body:text(key))
+  if text:find("%z") then invalid('"' .. key .. '" has a character that can\'t be kept') end
+  return text
+end
+
 -- What to delete: the field `key` of the body or, without a body, of the query
 local function deleted_body(req, key)
   if str.trim(req.body or "") ~= "" then return JsonBody.of(req) end
@@ -157,15 +164,15 @@ local function permissions(ctx)
   local req = ctx.req
   if req.method == "POST" then
     local body = JsonBody.of(req, { required = true })
-    local key = str.trim(body:text("key"))
-    local details = { label = body:text("label"), category = body:text("category"), description = body:text("description") }
+    local key = text_of(body, "key")
+    local details = { label = text_of(body, "label"), category = text_of(body, "category"), description = text_of(body, "description") }
     require_grantable(ctx, { key })
     need_database()
     local saved, why = Permissions.save_custom(key, details)
     if not saved then invalid(why) end
     return { ok = true, permission = saved }
   end
-  local key = str.trim(deleted_body(req, "key"):text("key"))
+  local key = text_of(deleted_body(req, "key"), "key")
   if key == "" then RpcError.raise("Permission key is required", 400) end
   require_grantable(ctx, { key }) -- (it is taken away from every role that has it)
   need_database()
@@ -174,7 +181,7 @@ end
 
 -- The short name to save under: as it was given; the one it has; or one made from its name
 local function slug_of(body, list, existing, name, what)
-  local given = str.trim(body:text("slug"))
+  local given = text_of(body, "slug")
   if given == "" and existing then return existing.slug end
   local slug = Permissions.slug(given ~= "" and given or name)
   for _, other in ipairs(list) do
@@ -184,7 +191,7 @@ local function slug_of(body, list, existing, name, what)
 end
 
 local function required_name(body, what)
-  local name = str.trim(body:text("name"))
+  local name = text_of(body, "name")
   if name == "" then invalid(what .. " name is required.") end
   return name
 end
@@ -202,7 +209,7 @@ local function roles(ctx)
     require_grantable(ctx, existing and existing.permissions or {})
     local name = required_name(body, "Role")
     local slug = slug_of(body, state.roles, existing, name, "Role")
-    id = Permissions.save_role({ id = existing and existing.id, name = name, slug = slug, description = str.trim(body:text("description")),
+    id = Permissions.save_role({ id = existing and existing.id, name = name, slug = slug, description = text_of(body, "description"),
       permissions = keys })
     return { ok = true, role = snapshot().role[id_text(id)] }
   end
@@ -223,6 +230,7 @@ local function groups(ctx)
     local id, wanted, members = body:row_id(), body:row_ids("roleIds"), {}
     for _, member in ipairs(body:texts("memberIds")) do
       member = str.trim(member)
+      if member:find("%z") then invalid('"memberIds" must hold ids') end
       if member ~= "" then members[#members + 1] = member end
     end
     local state = snapshot()
@@ -238,7 +246,7 @@ local function groups(ctx)
     local name = required_name(body, "User group")
     local slug = slug_of(body, state.groups, existing, name, "User group")
     id = Permissions.save_group({ id = existing and existing.id, name = name, slug = slug,
-      description = str.trim(body:text("description")), role_ids = role_ids, member_ids = members })
+      description = text_of(body, "description"), role_ids = role_ids, member_ids = members })
     return { ok = true, group = snapshot().group[id_text(id)] }
   end
   local id = deleted_body(req, "id"):row_id()
@@ -264,6 +272,7 @@ end
 local function inspect(req)
   local asked = type(req.query.userId) == "string" and str.trim(req.query.userId) or ""
   if asked == "" then RpcError.raise("Specify userId", 400) end
+  if asked:find("%z") then RpcError.raise("No user has the id " .. str.log_safe(asked, 100), 404) end
   -- ("007" and numbers past 2^53 stay text)
   local n = asked:match("^%-?[1-9]%d*$") and #asked <= 15 and tonumber(asked) or (asked == "0" and 0)
   local account = Auth.find_account(n or asked)

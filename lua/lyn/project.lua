@@ -125,8 +125,8 @@ end
 
 -- Loads the project's .env into the environment. Variables that are already set (the real environment of the
 -- process, or an earlier Env.load/Env.set) win; the file never overrides them. App.new calls this before it reads
--- any setting, and boot() before bootstrap.lua runs, so APP_KEY, LYN_ENV and the LYN_* options work from .env.
--- Calling it again (or Env.load on the same file in bootstrap.lua) changes nothing.
+-- any setting, and boot() before app/boot.lua runs, so APP_KEY, LYN_ENV and the LYN_* options work from .env.
+-- Calling it again (or Env.load on the same file in app/boot.lua) changes nothing.
 function M:load_env()
   if self._env_loaded then return self._env_path end
   self._env_loaded = true
@@ -303,7 +303,7 @@ local function page_url_for(rel_under_pages, params)
 end
 
 -- Middleware for every request of this app (pages, endpoints, server functions, live updates, files in public/),
--- from bootstrap.lua: functions (req, next_fn) or tables with :handle(req, next_fn). The first one is the outermost.
+-- from app/boot.lua: functions (req, next_fn) or tables with :handle(req, next_fn). The first one is the outermost.
 function M:use(...)
   self.middlewares = self.middlewares or {}
   for i = 1, select("#", ...) do

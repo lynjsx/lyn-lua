@@ -44,7 +44,7 @@ function M.studio_text()
     envEmpty = "No .env variables loaded. Put a <code>.env</code> file next to lyn.json, or call <code>Env.load(path)</code>.",
     cacheEmpty = "Nothing is cached. Keep a slow result with <code>Cache.remember(key, seconds, fn)</code>.",
     servicesEmpty = "No remote microservices registered. Call <code>Mesh.register('billing', 'http://127.0.0.1:8081')</code> in app/boot.lua, or set <code>LYN_SERVICE_MAP</code>.",
-    rpcPlaceholder = "Server function name (e.g. pages.home.save)",
+    rpcPlaceholder = "Server function name (e.g. ui.pages.home.save)",
     middlewareEmpty = "No global middlewares registered via <code>project:use(...)</code> in app/boot.lua or <code>app:use(...)</code>.",
     accountsEmpty = "No accounts discovered. Connect a DB with a <code>users</code> table or configure <code>Auth.configure({ accounts_resolver = function(limit) ... end })</code>.",
     dbNotConnected = 'No database connected. Set <code>"database"</code> in lyn.json, or call <code>Db.connect(\'sqlite:database/app.sqlite\')</code> in app/boot.lua.',

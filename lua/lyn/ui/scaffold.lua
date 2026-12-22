@@ -212,14 +212,20 @@ end
 -- Writes a page that lists, searches, sorts, adds, edits and deletes the rows of a table. opts: model (a table, an ORM
 -- model of app/models, or a new thing's name), fields ("title:string,price:float"), virtual, auth, force. A page that
 -- the app doesn't compile with is not kept.
+-- The longest name of a table or column, and the most fields of a page (each is in it dozens of times)
+M.MAX_NAME, M.MAX_FIELDS = 128, 200
+
 function M.generate_crud(project, opts)
   opts = opts or {}
   return result(function()
     local given = str.trim(type(opts.model) == "string" and opts.model or "")
     if given == "" then fail("Specify a model or table name") end
+    if #given > M.MAX_NAME then fail("A name is " .. #given .. " characters long: " .. M.MAX_NAME .. " is the most") end
     local singular, plural, tbl, fields = introspect(project, given, M.parse_fields(opts.fields))
+    if #fields > M.MAX_FIELDS then fail("A page for " .. #fields .. " fields: " .. M.MAX_FIELDS .. " is the most") end
     local seen = {}
     for _, f in ipairs(fields) do
+      if #f.name > M.MAX_NAME then fail("A name is " .. #f.name .. " characters long: " .. M.MAX_NAME .. " is the most") end
       if not is_identifier(f.name) then fail("Invalid field name: " .. str.log_safe(f.name, 80)) end
       if seen[f.name] then fail("The field '" .. f.name .. "' is there twice") end
       seen[f.name] = true

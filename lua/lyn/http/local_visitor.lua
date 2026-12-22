@@ -141,9 +141,11 @@ function M.is_local(peer, headers)
   return M.is_loopback(tostring(peer or "")) and M.remote_header(headers) == nil
 end
 
--- is_local() for a Request
+-- is_local() for a Request. Never req.ip: with trusted proxies that is an address from a header. (A web server in front
+-- can do the same to raw_peer; connected_from is whoever connected to it.)
 function M.is_local_request(req, raw_peer)
-  return M.is_local(raw_peer or req.raw_peer or req.ip, req.headers)
+  raw_peer = raw_peer or req.raw_peer
+  return M.is_local(raw_peer, req.headers) and M.is_loopback(tostring(req.connected_from or raw_peer))
 end
 
 -- For a refusal: which header told, when one did. Otherwise nothing.
