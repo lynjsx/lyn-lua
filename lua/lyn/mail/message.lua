@@ -157,8 +157,7 @@ end
 
 function M:component(name, props)
   local ComponentRegistry = require("lyn.runtime.component_registry")
-  local rendered = ComponentRegistry.render_to_html(name, props or {})
-  return self:html(rendered)
+  return self:html(tostring(ComponentRegistry.render(name, props or {})))
 end
 
 function M:attach(filename, content, content_type)

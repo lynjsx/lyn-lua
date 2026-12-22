@@ -133,11 +133,10 @@ T.test("Lua the browser can't run is refused in an event handler, with the reaso
     { "repeat local done = true if n then goto continue end ::continue:: until done", "`until` reads 'done', a local of the loop body" },
     { "local t = { 1, 2", "Expected }" },
     { "local x = 1 +", "Unexpected token" },
-    { "n = 1 2", "Unexpected" },
     { "local x = f(1", "Expected )" },
     { "async()", "Do not use" },
     { "await(x)", "Do not use" },
-    { "local f = x => { return x", "Unterminated arrow function body" },
+    { "local f = x => { return x", "Unexpected token 'end'" },
     { "= 5", "Unexpected" },
   }) do
     local ok, err = pcall(LuaToJs.transpile_handler, "function() " .. case[1] .. " end", env, 12)

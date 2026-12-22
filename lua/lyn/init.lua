@@ -101,6 +101,7 @@ function M.reset_all()
   for _, m in ipairs(mods) do
     if type(m.reset) == "function" then m.reset() end
   end
+  Context.reset_all() -- (what an app defined, too)
   local optional = { "lyn.config.project_config", "lyn.admin.admin", "lyn.runtime.browser_functions", "lyn.runtime.component_context" }
   for _, name in ipairs(optional) do
     local m = package.loaded[name]
