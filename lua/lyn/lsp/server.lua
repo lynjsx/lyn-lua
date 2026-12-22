@@ -36,7 +36,7 @@ end
 
 function M:publish_diagnostics(uri)
   local text = self.documents[uri]
-  local diags = text and Analyzer.diagnostics(text, uri) or {}
+  local diags = text and Analyzer.diagnostics(text, uri, self.documents) or {}
   self:notify("textDocument/publishDiagnostics", {
     uri = uri,
     diagnostics = json.array(diags),

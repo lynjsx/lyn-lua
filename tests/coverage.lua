@@ -1,10 +1,11 @@
 #!/usr/bin/env luajit
 -- Exact LuaJIT bytecode line-coverage runner for Lyn Lua.
--- Installs debug.sethook("l") BEFORE loading any lyn.* module and asserts >= 98.0% total coverage.
+-- Installs debug.sethook("l") BEFORE loading any lyn.* module and fails when the total is under MINIMUM (only the lines
+-- this process runs count, not those of the programs the tests start).
 --
 -- Usage: luajit tests/coverage.lua [suite] [--min=PCT]
---   --min=PCT  coverage gate (default 98.0). CI runs this as an informational job with --min=0 because the
---              suite is at ~84% today; the pass/fail gate in CI is tests/run.lua. See feedback/hardening-baseline.md.
+--   --min=PCT  fail below this many percent (default: MINIMUM, what CI asks for)
+local MINIMUM = 89
 jit.off()
 
 local jutil = require("jit.util")
@@ -36,7 +37,7 @@ local T = require("harness")
 
 local suites = require("suites")
 
-local only, min_pct = nil, 98.0
+local only, min_pct = nil, MINIMUM
 for _, a in ipairs(arg) do
   local m = a:match("^%-%-min=([%d%.]+)$")
   if m then min_pct = tonumber(m) else only = a end
@@ -68,7 +69,8 @@ local function exec_lines_of(path)
   local function walk(proto)
     local fi = jutil.funcinfo(proto)
     if fi and fi.bytecodes then
-      for pc = 0, fi.bytecodes - 1 do
+      -- (from 1: instruction 0 is the head of the function itself, on the line of its name, and never reported to a hook)
+      for pc = 1, fi.bytecodes - 1 do
         local info = jutil.funcinfo(proto, pc)
         if info and info.currentline and info.currentline > 0 then
           lines[info.currentline] = true
@@ -103,7 +105,7 @@ for _, file in ipairs(files) do
   grand_hit = grand_hit + hit
   local pct = total > 0 and (hit * 100.0 / total) or 100.0
   local rel = file:sub(#abs_root + 2)
-  if pct < 98.0 then
+  if pct < 100 then
     low_files[#low_files + 1] = { rel = rel, hit = hit, total = total, pct = pct, missed = missed }
   end
   io.stdout:write(string.format("  %-52s %4d / %4d (%5.1f%%)\n", rel, hit, total, pct))
@@ -114,7 +116,7 @@ io.stdout:write(string.format("\nTOTAL COVERAGE: %d / %d executable lines (%.2f%
 io.stdout:write(string.format("TESTS: %d passed, %d failed\n", T.passed, T.failed))
 
 if #low_files > 0 then
-  io.stdout:write("\nFiles below 98.0%:\n")
+  io.stdout:write("\nMissed lines:\n")
   for _, lf in ipairs(low_files) do
     local shown = {}
     for i = 1, math.min(20, #lf.missed) do shown[i] = tostring(lf.missed[i]) end
@@ -125,6 +127,6 @@ end
 
 if T.failed > 0 then os.exit(1) end
 if not only and total_pct < min_pct then
-  io.stderr:write(string.format("Coverage %.2f%% is below required %.1f%%\n", total_pct, min_pct))
+  io.stderr:write(string.format("Coverage %.2f%% is below the minimum of %.2f%%\n", total_pct, min_pct))
   os.exit(2)
 end

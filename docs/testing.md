@@ -4,7 +4,7 @@ Good tests let junior developers refactor confidently without breaking login flo
 
 1. **`AppTester` & `TestResponse`** (`lyn.testing.app_tester`, `lyn.testing.test_response`): Stateful in-process HTTP + RPC + cookie-jar + `acting_as()` testing that runs hundreds of requests per second without opening TCP sockets.
 2. **`BrowserSession`** (`lyn.testing.browser_session`): Headless Node.js Fake-DOM E2E runner (`tests/js/fake-browser.js` + `tests/js/fake-dom.js`) that hydrates real compiled `.lynl` HTML + JS islands and clicks buttons, fills inputs, and verifies live DOM updates.
-3. **Exact LuaJIT Bytecode Line Coverage** (`tests/coverage.lua`): Measures every executable line across `lua/lyn/**/*.lua` (about 84% today; the gate defaults to 98%, so CI reports it with `--min=0`).
+3. **Exact LuaJIT Bytecode Line Coverage** (`tests/coverage.lua`): Measures every executable line across `lua/lyn/**/*.lua` (about 89% today; it fails under 89%, the minimum CI asks for).
 4. **Browser Runtime JS Test Suite** (`tests/test_browser_js_runtime.mjs`): Verifies the JavaScript browser runtime (`lyn.js`, `nav.js`, `hmr.js`, `live.js`, `call.js`, `context.js`, `lua.js`).
 
 ## What You Will Learn
@@ -23,8 +23,8 @@ From the `lyn-lua` repository root:
 # Run all Lua test suites (what CI gates on)
 luajit tests/run.lua
 
-# The same with line coverage, as a report
-luajit tests/coverage.lua --min=0
+# The same with line coverage (fails under 89%, as in CI)
+luajit tests/coverage.lua
 
 # Run a single test suite by name
 luajit tests/run.lua test_db_and_orm
@@ -225,7 +225,7 @@ The test suites copy `examples/` to a temporary folder before running the demo a
 
 ## How `tests/coverage.lua` Measures Exact Line Coverage
 
-Coverage is a report, not a gate: line coverage is about 84%, below the script's default `--min` of 98%, so CI runs `luajit tests/coverage.lua --min=0` and uploads the report, and passes or fails on `luajit tests/run.lua`.
+Coverage is a gate: CI runs `luajit tests/coverage.lua`, which fails when a test fails or when line coverage is under `MINIMUM` at the top of the script (89%, today's coverage rounded down), and uploads the report. Pass `--min=PCT` for another minimum, `--min=0` for a report only. Only the lines the test process runs count, not those of the programs the tests start.
 
 Unlike rough regex tools, `tests/coverage.lua` disables JIT (`jit.off()`), attaches `debug.sethook(line_hook, "l")` **before** loading any `lyn.*` module, and walks LuaJIT's compiled bytecode prototypes via `jit.util.funcinfo()` to enumerate every executable line in `lua/lyn/**/*.lua`. That means comments, blank lines, and dead syntax are excluded automatically, giving you an exact, honest line-coverage percentage!
 
@@ -234,7 +234,7 @@ Unlike rough regex tools, `tests/coverage.lua` disables JIT (`jit.off()`), attac
 - **State leaks between two test cases**: Because Lua modules (`Auth`, `Session`, `Db`, `Permissions`, `Live`, `Queue`, `Context`, `Admin`) hold module-level state, call `Lyn.reset_all()` (or each module's `.reset()`) in your test teardown or setup block.
 - **Forgetting `Auth.clear_cache()` after changing a user row in SQLite during a test**: `App:handle` calls `Auth.clear_cache()` automatically on every HTTP request, but if you call `Auth.user()` directly in a unit test after mutating the DB, call `Auth.clear_cache()` first.
 - **`BrowserSession` fails with `node: command not found`**: `BrowserSession` and `tests/test_browser_js_runtime.mjs` are the only parts of Lyn Lua that require Node.js (pure Lua tests via `AppTester` and `luajit tests/run.lua` require only LuaJIT).
-- **`luajit tests/coverage.lua` exits with an error although every test passed**: it compares line coverage with `--min` (98% by default) and coverage is about 84%. Pass `--min=0` for a report only; `tests/run.lua` is the pass/fail check.
+- **`luajit tests/coverage.lua` exits with an error although every test passed**: line coverage is under the minimum (89% by default). Add tests for the lines it lists under "Missed lines", or pass `--min=0` for a report only.
 
 ## Try It Yourself
 
