@@ -305,6 +305,7 @@ Studio, the Admin Console, the project layout and `lyn.json` are now the same in
 | **`APP_ENV` or `LYN_ENV` with a name that isn't `development`, `dev`, `local`, `test` or `testing` is production** (`staging`, a misspelled `prodution`), and the terminal says so once. It was development, with Studio and hot reloading | next | Where you develop with a name of your own, write `local`. Check that a staging server has an `APP_KEY` |
 | A `.env` in UTF-16 stops the app. None of its lines were read | next | Save it as UTF-8 |
 | `Queue.progress()` and the `job:` channel say `The job failed` in development too (`Job failed`, in production, before) | next | Raise `RpcError` for a text the job's owner should read. Studio and the terminal have the reason |
+| Pages of `make:crud` keep ids and whole numbers beyond 2^53, and say when no row was saved or deleted. Delete on 9007199254740993 deleted the row 9007199254740992 | next | Pages made before keep their code: make them again (`--force`) where ids are that long |
 | `make:crud` leaves out `role`, `roles`, `is_admin`, `is_staff`, `is_superuser`, `admin` and `permissions` too, and saving a row that is gone says so | next | Name them in `--fields` if the page should change them. Look at pages made before: they let everybody who may use them change `role` |
 | The rules `integer` and `numeric` refuse text with a line break or a tab in it | next | Nothing |
 | A page takes the number of the last live event before it reads its values. An event between the two was lost | next | Nothing |

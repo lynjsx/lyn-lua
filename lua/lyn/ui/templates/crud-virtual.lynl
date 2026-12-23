@@ -9,10 +9,10 @@
           <div style={"height:" .. (#items * 42) .. "px;position:relative"}>
             <div style={"transform:translateY(" .. (math.max(0, top - 5) * 42) .. "px)"}>
               {table_map(table_slice(items, math.max(0, top - 5) + 1, math.max(0, top - 5) + 22), function(row)
-                return <div key={@{row_key}} style="height:42px;display:flex;align-items:center;padding:0 14px;border-bottom:1px solid #f1f5f9;font-size:13px">
-                  @{made_key}<div style="width:64px;color:#64748b">#{@{row_key}}</div>
+                return <div key={shown(@{row_key})} style="height:42px;display:flex;align-items:center;padding:0 14px;border-bottom:1px solid #f1f5f9;font-size:13px">
+                  @{made_key}<div style="width:64px;color:#64748b">#{shown(@{row_key})}</div>
                   {table_map(columns, function(c)
-                    return <div key={c.key} style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{tostring(row[c.key] == nil and "" or row[c.key])}</div>
+                    return <div key={c.key} style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{shown(row[c.key])}</div>
                   end)}
                   <div style="width:130px;text-align:right">
                     <button type="button" onClick={function() edit(row) end} style="padding:4px 8px;border:1px solid #cbd5e1;border-radius:5px;background:#fff;cursor:pointer;margin-right:4px">Edit</button>

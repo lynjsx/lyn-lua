@@ -109,6 +109,9 @@ local any    = db("tasks"):where("email", email):exists()
 
 -- Built-in Pagination (returns items, total, page, perPage, lastPage, hasMore)
 local page1 = db("tasks"):order_by("id", "desc"):paginate(15, 1)
+
+-- Ids beyond 2^53 (9007199254740992), which a Lua number would round: as text, digit by digit
+local rows = db("tasks"):exact():get()            -- { { id = "9007199254740993", ... }, ... }
 ```
 
 `where(column, value)` with two arguments always compares for equality, whatever the value is; a comparison takes three (`where("points", ">=", 5)`). `nil` matches `NULL` in the two-argument form. For OR, use `or_where(...)`, not a fourth argument.

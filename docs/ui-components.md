@@ -227,6 +227,8 @@ It creates no table: make a migration for a new one (`./bin/lynlua make:migratio
 
 Rows are found by the table's primary key, whatever it is called; a key that the database doesn't make (`code TEXT PRIMARY KEY`) is typed in as the first field. A table without a primary key works too: its rows go by the number SQLite gives them. One that is `WITHOUT ROWID` needs a key of one column.
 
+Whole numbers beyond 2^53, which neither Lua nor JavaScript has a number for, go to the browser as text (`exact()` in the page's query) and come back digit by digit, so Edit and Delete find the row they were clicked on. A save or a delete that changed no row, because the row is gone or a trigger keeps it, says so.
+
 You can also trigger this exact generator visually from **Lyn Studio -> UI & Generator**!
 
 ## Common Mistakes & Troubleshooting

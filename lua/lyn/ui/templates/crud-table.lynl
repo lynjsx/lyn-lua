@@ -11,10 +11,10 @@
             </thead>
             <tbody>
               {#items == 0 and <tr><td colspan={#columns + @{beside}} style="padding:24px;text-align:center;color:#64748b">No @{Plural} found.</td></tr> or table_map(items, function(row)
-                return <tr key={@{row_key}} style="border-bottom:1px solid #f1f5f9">
-                  @{made_key}<td style="padding:10px 14px;color:#64748b">#{@{row_key}}</td>
+                return <tr key={shown(@{row_key})} style="border-bottom:1px solid #f1f5f9">
+                  @{made_key}<td style="padding:10px 14px;color:#64748b">#{shown(@{row_key})}</td>
                   {table_map(columns, function(c)
-                    return <td key={c.key} style="padding:10px 14px">{tostring(row[c.key] == nil and "" or row[c.key])}</td>
+                    return <td key={c.key} style="padding:10px 14px">{shown(row[c.key])}</td>
                   end)}
                   <td style="padding:10px 14px;text-align:right;white-space:nowrap">
                     <button type="button" onClick={function() edit(row) end} style="padding:4px 9px;border:1px solid #cbd5e1;border-radius:5px;background:#fff;cursor:pointer;margin-right:6px">Edit</button>

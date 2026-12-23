@@ -5,8 +5,10 @@ local AppTester = require("lyn.testing.app_tester")
 local Lyn = require("lyn")
 local Scaffold = require("lyn.ui.scaffold")
 local UiKit = require("lyn.ui.ui_kit")
+local BrowserSession = require("lyn.testing.browser_session")
 local fs = require("lyn.util.fs")
 local json = require("lyn.util.json")
+local str = require("lyn.util.str")
 local Db, Schema = Lyn.Db, Lyn.Schema
 
 T.test("make: components go into the folders that are there, in either case, and never over a file", function()
@@ -123,7 +125,7 @@ T.test("make:crud: secrets and rights of a users table are neither sent nor save
       t:rpc(prefix .. "save_user", { { name = "Ann L.", email = "ann@x.example", role = "admin", password_hash = "x", is_admin = 1 }, 1 }):assert_ok()
       local ann = Db.table("users"):where("id", 1):first()
       T.same({ ann.name, ann.role, ann.password_hash, tonumber(ann.is_admin) }, { "Ann L.", "boss", "hash-of-ann", 0 })
-      T.contains(t:rpc(prefix .. "save_user", { { name = "Nobody" }, 99 }).body, "This row is gone")
+      T.contains(t:rpc(prefix .. "save_user", { { name = "Nobody" }, 99 }).body, "Not saved: there is no #99 any more")
     end
     -- Named, they are the developer's wish
     local asked = Scaffold.generate_crud(project, { model = "User", fields = "name,role", force = true })
@@ -148,4 +150,79 @@ T.test("json: written for people to read, as the lock file and lyn.json are", fu
   T.eq(json.encode(json.row({ "b", "a" }, { a = 1, b = { x = true } }), { pretty = true }), '{\n  "b": {\n    "x": true\n  },\n  "a": 1\n}')
   T.eq(json.encode(json.row({}, {}), { pretty = true }), "{}")
   T.eq(json.encode({ json.object({}), json.array({}) }, { pretty = true }), "[\n  {},\n  []\n]")
+end)
+
+T.test("make:crud: a row whose id JavaScript has no number for is shown, changed and deleted, and its neighbour stays", function()
+  for _, virtual in ipairs({ false, true }) do S.with_project({ ["ui/pages/index.lynl"] = "function HomePage()\n  return <p>x</p>\nend\n" }, function(_, project)
+    Db.connect("sqlite::memory:")
+    Db.statement('CREATE TABLE "order" (id INTEGER PRIMARY KEY, name TEXT, stamp INTEGER, loose)')
+    local function rows() return Db.read('SELECT * FROM "order" ORDER BY id').rows end
+    Db.statement('INSERT INTO "order" VALUES (-3, \'below\', NULL, NULL), (7, \'small\', -9007199254740991, 1.5), (1234567890123456, \'mid\', 1, NULL), '
+      .. "(9007199254740992, 'even', 5, NULL), (9007199254740993, ' odd ', 9223372036854775807, 9007199254740995)")
+    local made = Scaffold.generate_crud(project, { model = "order", virtual = virtual })
+    T.eq(made.error, nil)
+    local app = Lyn.App.new(project)
+    local t, prefix = AppTester.new(app), made.component:gsub("%w+$", "")
+    local function ask(fn, ...)
+      local res = t:rpc(prefix .. fn .. "_order", { ... }):json()
+      return res.ok and res.result or res.error
+    end
+    local body = t:get(made.route):assert_ok().body
+    T.contains(body, "#1234567890123456")
+    T.eq(str.decode_html_entities(body):find('[:,%[]%s*900719925474099[23]%f[%D]'), nil, "never as a number")
+    local listed = t:rpc(prefix .. "list_order", { "", "id", "asc", 1, 15 }):assert_ok():json().result.items
+    local odd = { id = "9007199254740993", name = " odd ", stamp = "9223372036854775807", loose = "9007199254740995" }
+    T.same({ listed[1].id, listed[2], listed[3].id, listed[4].id, listed[5] },
+      { -3, { id = 7, name = "small", stamp = -9007199254740991, loose = 1.5 }, 1234567890123456, "9007199254740992", odd })
+
+    -- The page itself: Edit and Save without a change, then with one, then Delete
+    local before = rows()
+    local ok, info = BrowserSession.new(app):visit_and_run(made.route, [[
+      const press = (label, all = $$('button').filter((e) => e.textContent.trim() === label)) =>
+        (all.find((e) => e.parentNode.parentNode.textContent.includes('9007199254740993')) || all[0]).dispatchEvent({ type: 'click', button: 0 });
+      const says = (text) => until(() => document.body.textContent.includes(text));
+      press('Edit');
+      await says('Edit Order #9007199254740993');
+      press('Save');
+      await settle(100);
+      assert.ok(!document.body.textContent.includes('Edit Order #9007199254740993'), document.body.textContent.slice(0, 400));
+    ]])
+    T.eq(ok, true, tostring(info))
+    T.same(rows(), before, "saved unchanged, the row is what it was")
+    T.same(Db.select('SELECT typeof(loose) AS kind FROM "order" WHERE id > 9007199254740992')[1].kind, "integer")
+    T.eq(ask("save", { name = "changed", stamp = odd.stamp, loose = odd.loose }, odd.id), true)
+    T.eq(ask("save", { name = "below 0", stamp = "" }, -3), true)
+    ok, info = BrowserSession.new(app):visit_and_run(made.route, [[
+      const remove = (text) => $$('button').filter((e) => e.textContent.trim() === 'Delete')
+        .find((e) => e.parentNode.parentNode.textContent.includes(text));
+      remove('9007199254740993').dispatchEvent({ type: 'click', button: 0 });
+      await until(() => !remove('9007199254740993'));
+      assert.ok(remove('9007199254740992'), 'its neighbour stays');
+    ]])
+    T.eq(ok, true, tostring(info))
+    local left = rows()
+    T.same({ #left, left[1].name, left[1].id, left[4] }, { 4, "below 0", -3, { id = "9007199254740992", name = "even", stamp = 5 } })
+
+    -- "Saved" and "deleted" only when a row was
+    T.eq(ask("delete", odd.id), "Not deleted: there is no #9007199254740993 any more, or the database keeps it")
+    T.eq(ask("save", odd, odd.id), "Not saved: there is no #9007199254740993 any more")
+    T.eq(ask("delete", { 7 }), "Not deleted: which row?")
+    for _, event in ipairs({ "INSERT", "UPDATE", "DELETE" }) do
+      Db.statement(("CREATE TRIGGER keep_%s BEFORE %s ON \"order\" WHEN %s.name IN ('skip', 'even') BEGIN SELECT RAISE(IGNORE); END")
+        :format(event, event, event == "DELETE" and "OLD" or "NEW"))
+    end
+    T.eq(ask("save", { name = "skip", stamp = 1, loose = "" }), "Not saved: the database didn't take the new row")
+    T.eq(ask("save", { name = "skip", stamp = 1 }, 1234567890123456), "Not saved: the database left #1234567890123456 as it was")
+    T.contains(ask("delete", "9007199254740992"), "Not deleted")
+    T.eq(ask("save", { name = "new", stamp = 2 }), true)
+    ok, info = BrowserSession.new(app):visit_and_run(made.route, [[
+      $$('button').filter((e) => e.textContent.trim() === 'Delete')
+        .find((e) => e.parentNode.parentNode.textContent.includes('9007199254740992')).dispatchEvent({ type: 'click', button: 0 });
+      await until(() => document.body.textContent.includes('Not deleted: there is no #9007199254740992 any more, or the database keeps it'));
+    ]])
+    T.eq(ok, true, tostring(info))
+    -- Written again while the app has the page loaded
+    T.eq(Scaffold.generate_crud(project, { model = "order", virtual = virtual, force = true }).error, nil)
+    t:get(made.route):assert_ok()
+  end) end
 end)

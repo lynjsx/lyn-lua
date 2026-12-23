@@ -2,7 +2,8 @@
 @{guard}function list_@{plural}(search, sort_by, sort_dir, page, per_page)
   local sortable = { @{sortable} }
   local column = table_contains(sortable, sort_by) and sort_by or "@{key}"
-  local query = db("@{table}"):select(@{selected})
+  -- (exact: whole numbers that a number of Lua or JavaScript would round are text)
+  local query = db("@{table}"):select(@{selected}):exact()
   local needle = trim(tostring(search or ""))
   if needle ~= "" then
     query = query:where(function(q)
@@ -23,17 +24,29 @@ function save_@{singular}(input, id)
   })
 @{converted}
   if type(id) == "number" or type(id) == "string" then
-    if db("@{table}"):where("@{key}", id):update(clean) == 0 then RpcError.raise("This row is gone", 404) end
+    local number = type(id) == "number" and json_encode(id) or id
+    local row = db("@{table}"):select(@{selected}):exact():where("@{key}", id):first()
+    if not row then RpcError.raise("Not saved: there is no #" .. number .. " any more", 409) end
+    for name in pairs(clean) do
+      if input[name] == row[name] then clean[name] = nil end -- nobody changed it: it stays as it is
+    end
+    if next(clean) and db("@{table}"):where("@{key}", id):update(clean) == 0 then
+      RpcError.raise("Not saved: the database left #" .. number .. " as it was", 409)
+    end
     return true
   end
-@{needed}  db("@{table}"):insert(clean)
+@{needed}  if db("@{table}"):insert(clean) == 0 then RpcError.raise("Not saved: the database didn't take the new row", 409) end
   return true
 end
 
 @{guard}-- @rate_limit(30, 60)
 function delete_@{singular}(id)
-  if type(id) ~= "number" and type(id) ~= "string" then return false end
-  return db("@{table}"):where("@{key}", id):delete() > 0
+  if type(id) ~= "number" and type(id) ~= "string" then RpcError.raise("Not deleted: which row?", 422) end
+  local number = type(id) == "number" and json_encode(id) or id
+  if db("@{table}"):where("@{key}", id):delete() == 0 then
+    RpcError.raise("Not deleted: there is no #" .. number .. " any more, or the database keeps it", 409)
+  end
+  return true
 end
 
 @{guard}function @{component}()
@@ -41,6 +54,11 @@ end
   local columns = {
 @{columns}
   }
+  -- A value as text (tostring leaves out digits of numbers from 1e14 on)
+  local function shown(value)
+    if value == nil then return "" end
+    return type(value) == "number" and json_encode(value) or tostring(value)
+  end
   local first = list_@{plural}("", "@{key}", "desc", 1, @{per_page})
   local items = state(first.items)
   local total = state(first.total)
@@ -86,7 +104,8 @@ end
     reload(page)
   end
   local function remove(id)
-    delete_@{singular}(id)
+    local ok, err = pcall(delete_@{singular}, id)
+    problem = ok and "" or err.message
     reload(page)
   end
 
@@ -101,18 +120,18 @@ end
           </div>
         </div>
 
+        {problem ~= "" and <p style="color:#dc2626;margin:0;padding:10px 16px;font-size:13px">{problem}</p> or ""}
         {showForm and (
           <div style="padding:14px 16px;border-bottom:1px solid #e2e8f0;background:#f0fdf4">
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
-              <strong>{editing ~= false and ("Edit @{Singular} #" .. editing) or "New @{Singular}"}</strong>
+              <strong>{editing ~= false and ("Edit @{Singular} #" .. shown(editing)) or "New @{Singular}"}</strong>
               <button type="button" onClick={function() showForm = false end} style="background:none;border:none;cursor:pointer;color:#64748b">✕</button>
             </div>
-            {problem ~= "" and <p style="color:#dc2626;margin:0 0 8px;font-size:13px">{problem}</p> or ""}
             <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin-bottom:12px">
               {table_map(columns, function(c)
                 return <label key={c.key} style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:#334155">
                   <span>{c.label}</span>
-                  <input value={tostring(draft[c.key] == nil and "" or draft[c.key])} placeholder={c.hint} onInput={function(e) put(c.key, e.target.value) end} style="padding:6px 8px;border:1px solid #cbd5e1;border-radius:6px;font:13px inherit;background:#fff" />
+                  <input value={shown(draft[c.key])} placeholder={c.hint} onInput={function(e) put(c.key, e.target.value) end} style="padding:6px 8px;border:1px solid #cbd5e1;border-radius:6px;font:13px inherit;background:#fff" />
                 </label>
               end)}
             </div>
