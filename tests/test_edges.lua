@@ -355,6 +355,7 @@ T.test("mail: Cc, Bcc and the others written as a header do what their methods d
   T.eq(mime:lower():find("bcc", 1, true), nil)
   T.eq(mime:find("boss@", 1, true), nil)
   T.eq(Message.new():header("From", "Shop <new@example.com>")._from.email, "new@example.com")
+  T.same(Message.new():header("Cc", [["A \"b\", c" <a@example.com>, d@example.com]]):all_recipients(), { "a@example.com", "d@example.com" })
   for _, name in ipairs({ "Bcc:", "X Order", "", "X-Order: 1" }) do
     local ok, why = pcall(function() Message.new():header(name, "a@example.com") end)
     T.eq(ok, false, name)
