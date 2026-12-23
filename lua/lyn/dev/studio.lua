@@ -599,23 +599,15 @@ actions["queue"] = { read, function()
     return none
   end
   local jobs, failures, progress = json.array({}), json.array({}), json.array({})
-  local errors = {}
   for i, p in ipairs(Queue.recent_progress(25)) do
     progress[i] = { jobId = p.job_id, queue = p.queue, name = p.name, status = p.status, progress = tonumber(p.progress) or 0,
       message = Mask.secrets(p.message or ""), result = or_null(p.result), error = p.error and Mask.secrets(p.error) or json.null, updatedAt = tonumber(p.updated_at) or 0 }
   end
-  local waiting = Queue.list(50)
-  for _, j in ipairs(waiting) do
-    if (tonumber(j.attempts) or 0) > 0 then
-      local p = Queue.progress(j.id)
-      errors[j.id] = p and p.error and Mask.secrets(p.error)
-    end
-  end
-  for i, j in ipairs(waiting) do
+  for i, j in ipairs(Queue.list(50)) do
     jobs[i] = { id = j.id, queue = j.queue, name = j.name, payload = payload_of(j), attempts = tonumber(j.attempts) or 0,
       maxAttempts = tonumber(j.max_attempts) or 0, priority = tonumber(j.priority) or 0,
       availableAt = tonumber(j.available_at) or 0, reservedAt = or_null(tonumber(j.reserved_at)),
-      reservedBy = json.null, uniqueKey = or_null(j.unique_key), lastError = or_null(errors[j.id]),
+      reservedBy = json.null, uniqueKey = or_null(j.unique_key), lastError = j.last_error and Mask.secrets(j.last_error) or json.null,
       createdAt = tonumber(j.created_at) or 0 }
   end
   for i, f in ipairs(Queue.failed(50)) do

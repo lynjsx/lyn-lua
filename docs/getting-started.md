@@ -430,7 +430,7 @@ Every setting below can come from the project's `.env` or from the real environm
 
 | Variable | Default | Meaning | When |
 | --- | --- | --- | --- |
-| `LYN_ENV` / `APP_ENV` | (development) | `production` (or `prod`) turns on the production rules: `APP_KEY` required, Studio/HMR refused, general error messages, `Secure` cookies | at start |
+| `LYN_ENV` / `APP_ENV` | (development) | `production` (or `prod`), and every name other than `development`, `dev`, `local`, `test` and `testing`, turns on the production rules: `APP_KEY` required, Studio/HMR refused, general error messages, `Secure` cookies | at start |
 | `APP_KEY` / `LYN_APP_KEY` | random per process (dev) | Base secret for sessions, API tokens, Live tokens, OAuth state and storage URLs. Production: at least 32 bytes, or the app won't start | at start |
 | `LYN_TRUSTED_PROXIES` | none | Comma-separated IPs/CIDR ranges of your reverse proxies ([details](auth-and-middleware.md#running-behind-a-proxy-trusted_proxies)) | at start |
 | `LYN_ALLOWED_ORIGINS` | none | Other origins that may send `POST`/`PUT`/`PATCH`/`DELETE` to endpoints ([details](endpoints.md#cross-site-requests)) | at start |

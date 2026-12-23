@@ -23,9 +23,10 @@ function save_@{singular}(input, id)
   })
 @{converted}
   if type(id) == "number" or type(id) == "string" then
-    return db("@{table}"):where("@{key}", id):update(clean) > 0
+    if db("@{table}"):where("@{key}", id):update(clean) == 0 then RpcError.raise("This row is gone", 404) end
+    return true
   end
-  db("@{table}"):insert(clean)
+@{needed}  db("@{table}"):insert(clean)
   return true
 end
 

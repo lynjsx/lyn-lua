@@ -719,7 +719,7 @@ T.test("queue: nothing is created by looking; then jobs, failures and progress",
     for _, p in ipairs(d.progress) do by[p.name] = p end
     T.same({ by.mail.status, by.mail.progress, by.mail.message, type(by.mail.updatedAt), type(by.mail.jobId) },
       { "completed", 100, "sent ☕", "number", "number" })
-    T.contains(by.bad.error, "it broke")
+    T.eq(by.bad.error, "The job failed") -- (what a page may read; the failure above has the reason)
     -- One that failed and is tried again later says why it failed
     Queue.dispatch("bad", {}, { max_attempts = 3, queue = "again" })
     S.studio(t, "queue/work", { queue = "again" }):assert_ok()
@@ -887,7 +887,7 @@ T.test("ui/crud: tables with other keys than a number called id", function()
       local function rows() return t:rpc(list, { "", key, "asc", 1, 15 }):assert_ok():json().result.items end
       t:get(route):assert_ok()
       T.same(t:rpc(save, { row, false }):assert_ok():json().result, true, tbl)
-      T.same(t:rpc(save, { changed, "no such row" }):json().result, false)
+      T.contains(t:rpc(save, { changed, "no such row" }):json().error, "This row is gone")
       t:get(route):assert_ok()
       local at = rows()[1][key]
       T.same(t:rpc(save, { changed, at }):assert_ok():json().result, true)

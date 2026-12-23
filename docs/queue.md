@@ -144,7 +144,7 @@ When a job handler raises an error:
 2. If `job.attempts >= job.max_attempts`, Lyn Lua deletes the job from `_lyn_jobs`, releases any `unique_key`, inserts a permanent record into `_lyn_failed_jobs`, and marks `_lyn_job_progress.status = 'failed'`.
 3. A worker that lost its lease to another one changes nothing any more (`status = "superseded"`), and a job that takes its worker down each time is given up after `max_attempts`.
 
-In production, `error` and `message` in `_lyn_job_progress` (what the job's owner sees) say only `Job failed`, unless the handler raised an `RpcError`. The full error is in `_lyn_failed_jobs`.
+`error` and `message` in `_lyn_job_progress` (what the job's owner sees) say only `The job failed`, in development too, unless the handler raised an `RpcError`. The full error is in `_lyn_failed_jobs`, in Studio and in the log.
 
 A retried job (`queue:retry`, **Retry** and **Retry All Failed** in Studio, `Queue.retry`) is the failed job again: it gets a new id but keeps its owner (not whoever pressed Retry), `unique_key`, `priority` and `max_attempts`. If a job with the same `unique_key` is already queued, `Queue.retry` returns that job's id instead of queueing a second one. Failures recorded before this version have no owner or key, so their retries have none.
 

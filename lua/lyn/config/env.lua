@@ -23,6 +23,7 @@ end
 
 function M.parse(content, override)
   content = tostring(content or ""):gsub("^\239\187\191", "")
+  if content:find("%z") then error("The .env file isn't UTF-8 text (UTF-16, perhaps): save it as UTF-8", 0) end
   local raw_map = {}
   local lines = str.split(content:gsub("\r\n", "\n"):gsub("\r", "\n"), "\n")
   local i = 1
@@ -211,11 +212,40 @@ function M.has(key)
   return values[key] ~= nil or fs.getenv(key) ~= nil
 end
 
+-- Names of an environment where somebody develops or tests, in any case of the letters
+local DEVELOPMENT = { development = true, dev = true, ["local"] = true, test = true, testing = true }
+
+-- The variable that names the environment, and the name
+local function stage()
+  for _, key in ipairs({ "LYN_ENV", "APP_ENV" }) do -- (`LYN_ENV=`, left empty, says nothing)
+    local name = str.trim(tostring(M.get(key, "")))
+    if name ~= "" then return key, name end
+  end
+end
+
+-- What to tell the developer when this is production only because the name of the environment isn't known, or nil
+function M.unknown_stage()
+  local key, name = stage()
+  local low = name and name:lower()
+  if not name or DEVELOPMENT[low] or low == "production" or low == "prod" then return nil end
+  -- (it may come from outside: no control characters, and not a whole file)
+  name = name:sub(1, 60):gsub("[^\32-\126]+", "?")
+  return key .. "=" .. name .. " counts as production. Where you develop, write local, development or test"
+end
+
+local said = {}
+
+-- A name that isn't one of development, dev, local, test and testing counts as production too ("staging", or a
+-- misspelled "prodution"), and the log says so once. Without either variable it is development.
 function M.is_production()
-  local env = M.get("LYN_ENV", "")
-  if env == "" then env = M.get("APP_ENV", "") end -- (`LYN_ENV=`, left empty, says nothing)
-  local low = tostring(env):lower()
-  return low == "production" or low == "prod"
+  local _, name = stage()
+  if not name or DEVELOPMENT[name:lower()] then return false end
+  local note = M.unknown_stage()
+  if note and not said[note] then
+    said[note] = true
+    io.stderr:write("[lyn] " .. note .. "\n")
+  end
+  return true
 end
 
 function M.check_secret(secret, what)

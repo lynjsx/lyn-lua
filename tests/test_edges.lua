@@ -183,6 +183,53 @@ T.test(".env as people write it, and what Studio shows of it", function()
     Env.set("APP_ENV", case[2])
     T.eq(Env.is_production(), case[3], json.encode({ case[1] or "none", case[2] or "none" }))
   end
+  Env.set("LYN_ENV", nil)
+  Env.set("APP_ENV", nil)
+end)
+
+T.test("env: a name that nobody knows is production, and the log says so once", function()
+  local Env = require("lyn.config.env")
+  local written, stderr = {}, io.stderr
+  io.stderr = { write = function(_, ...) written[#written + 1] = table.concat({ ... }) end } -- luacheck: ignore
+  local ok, err = pcall(function()
+    for _, name in ipairs({ "development", "dev", "local", "test", "testing", " Local ", "TESTING", "null", "(empty)" }) do
+      Env.set("APP_ENV", name)
+      T.same({ Env.is_production(), Env.unknown_stage() }, { false }, name)
+    end
+    T.eq(#written, 0)
+    for _, name in ipairs({ "staging", "prodution", "live", "local2", "0", "false" }) do
+      Env.set("APP_ENV", name)
+      T.ok(Env.is_production() and Env.is_production(), name)
+      T.eq(Env.unknown_stage(), "APP_ENV=" .. name .. " counts as production. Where you develop, write local, development or test")
+    end
+    T.eq(#written, 6, "once each")
+    T.contains(written[1], "[lyn] APP_ENV=staging counts as production")
+    -- LYN_ENV goes first
+    Env.set("LYN_ENV", "stag\ning" .. ("x"):rep(500))
+    Env.set("APP_ENV", "local")
+    T.ok(Env.is_production())
+    local note = Env.unknown_stage()
+    T.ok(note:find("^LYN_ENV=stag%?ingx+ counts") and #note < 200, note)
+    Env.set("LYN_ENV", "local")
+    Env.set("APP_ENV", "staging")
+    T.eq(Env.is_production(), false)
+  end)
+  io.stderr = stderr -- luacheck: ignore
+  Env.set("LYN_ENV", nil)
+  Env.set("APP_ENV", nil)
+  if not ok then error(err, 0) end
+end)
+
+T.test("env: a comment behind a value isn't part of it, and a file in UTF-16 is refused", function()
+  local Env = require("lyn.config.env")
+  for text, value in pairs({ ['"production" # live'] = "production", ["'production'\t# the \"live\" one"] = "production", ["production # it's live"] = "production",
+    ['"a # b"'] = "a # b", ["a#b"] = "a#b", ['""  # none'] = "" }) do
+    T.eq(Env.parse("APP_ENV=" .. text .. "\n", true).APP_ENV, value, text)
+  end
+  T.eq(Env.parse("\239\187\191APP_ENV=production\r\n", true).APP_ENV, "production")
+  S.with_project({ [".env"] = "\255\254" .. ("APP_ENV=production"):gsub(".", "%0\0") }, function(dir)
+    T.contains(select(2, pcall(Env.load, dir .. "/.env")), "save it as UTF-8")
+  end)
 end)
 
 T.test("words and tables: entities, CSV without a last newline, plurals", function()

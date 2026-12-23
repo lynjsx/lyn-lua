@@ -40,7 +40,8 @@ function M.ensure_tables(connection)
       reserved_at INTEGER,
       reserved_until INTEGER,
       unique_key TEXT,
-      created_at INTEGER NOT NULL
+      created_at INTEGER NOT NULL,
+      last_error TEXT
     )]],
     [[CREATE INDEX IF NOT EXISTS idx_lyn_jobs_ready ON _lyn_jobs (queue, reserved_until, priority, available_at, id)]],
     [[CREATE TABLE IF NOT EXISTS _lyn_job_unique_keys (
@@ -83,6 +84,10 @@ function M.ensure_tables(connection)
     if not pcall(Db.select, "SELECT " .. col[1] .. " FROM _lyn_failed_jobs LIMIT 0", nil, connection) then
       Db.execute("ALTER TABLE _lyn_failed_jobs ADD COLUMN " .. col[1] .. " " .. col[2], nil, connection)
     end
+  end
+  -- Why the last attempt of a job that is tried again failed: for Studio, not for the job's owner (public_error)
+  if not pcall(Db.select, "SELECT last_error FROM _lyn_jobs LIMIT 0", nil, connection) then
+    Db.execute("ALTER TABLE _lyn_jobs ADD COLUMN last_error TEXT", nil, connection)
   end
   -- (inside a transaction, the app's own BEGIN too, the tables may still be taken back)
   tables_ready[connection] = not Db.in_transaction(connection) or nil
@@ -176,12 +181,12 @@ function M.dispatch_after(delay_seconds, name, payload, opts)
   return M.dispatch(name, payload, opts)
 end
 
--- What a job's owner sees when it failed. Raw errors carry SQL, paths and upstream answers: in production only an
--- RpcError's message is shown; the full text stays in _lyn_failed_jobs and the log (H-40).
+-- What a job's owner sees when it failed. Raw errors carry SQL, paths and upstream answers, and the visitor may sit
+-- behind a tunnel in development too: only an RpcError's message is shown. The full text stays in _lyn_failed_jobs, Studio
+-- and the log (H-40).
 local function public_error(err)
-  if require("lyn.runtime.rpc_error").is_error(err) then return tostring(err.message or "Job failed") end
-  if require("lyn.config.env").is_production() then return "Job failed" end
-  return tostring(err)
+  if require("lyn.runtime.rpc_error").is_error(err) and err.message then return tostring(err.message) end
+  return "The job failed"
 end
 
 -- What kind of error a job failed with, for the list of failed jobs
@@ -370,8 +375,8 @@ function M.work_next(opts)
   -- Exponential backoff retry
   local backoff = math.min(3600, math.floor(2 ^ job.attempts))
   local released = Db.execute(
-    "UPDATE _lyn_jobs SET reserved_at = NULL, reserved_until = NULL, available_at = ? WHERE id = ? AND attempts = ?",
-    { now + backoff, job.id, job.attempts },
+    "UPDATE _lyn_jobs SET reserved_at = NULL, reserved_until = NULL, available_at = ?, last_error = ? WHERE id = ? AND attempts = ?",
+    { now + backoff, err_str, job.id, job.attempts },
     conn
   )
   if released == 0 then return { id = job.id, name = job.name, status = "superseded", error = err_str } end

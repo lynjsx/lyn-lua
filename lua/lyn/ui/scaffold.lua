@@ -3,6 +3,7 @@
 local Db = require("lyn.db.db")
 local Schema = require("lyn.db.schema")
 local SourceFile = require("lyn.compiler.source_file")
+local Mask = require("lyn.dev.mask")
 local fs = require("lyn.util.fs")
 local str = require("lyn.util.str")
 
@@ -55,13 +56,15 @@ function M.parse_fields(spec)
   return out
 end
 
--- Columns a generated page must not show or accept without the developer asking for them by name.
-local function is_secret_column(name)
+-- What decides who may do what, which a form for everybody mustn't change
+local RIGHTS = { role = true, roles = true, is_admin = true, is_staff = true, is_superuser = true, admin = true }
+
+-- Columns a generated page must not show or accept without the developer asking for them by name: secrets, by the names
+-- that Studio masks by, and rights.
+local function is_kept_off(name)
   local low = name:lower()
-  for _, w in ipairs({ "password", "passwd", "secret", "token", "api_key", "apikey", "private_key" }) do
-    if low:find(w, 1, true) then return true end
-  end
-  return false
+  return Mask.is_secret_name(name) or RIGHTS[low] ~= nil or low:find("permissions?$") ~= nil
+    or ("_" .. low .. "_"):find("_salt_", 1, true) ~= nil or ("_" .. low .. "_"):find("_otp_", 1, true) ~= nil
 end
 
 local SKIPPED = { created_at = true, updated_at = true, deleted_at = true }
@@ -86,12 +89,12 @@ local function key_of(tbl, columns)
   fail("The table '" .. tbl .. "' has no key of one column, which a CRUD page finds its rows by")
 end
 
--- The columns a form has: not the key the database makes, not the times, and none that looks like a secret
+-- The columns a form has: not the key the database makes, not the times, and none that is kept off
 local function fields_of_columns(columns, hidden, key)
   local out = {}
   for _, c in ipairs(columns) do
     local made = SKIPPED[c.name] or (key.given and c.name == key.name)
-    if not made and is_identifier(c.name) and not is_secret_column(c.name) and not hidden[c.name] then
+    if not made and is_identifier(c.name) and not is_kept_off(c.name) and not hidden[c.name] then
       local t = tostring(c.type or ""):upper()
       local kind = "string"
       if t:find("INT", 1, true) then kind = "int"
@@ -162,11 +165,12 @@ local function introspect(project, given, fields)
 
   local columns = tables[tbl] and Schema.columns(tbl) or {}
   local key = #columns > 0 and key_of(tbl, columns) or { name = "id", given = true }
+  local asked = #fields > 0
   if #fields == 0 and model then
     local hidden = {}
     for _, name in ipairs(model._hidden) do hidden[name] = true end
     for _, name in ipairs(model._fillable) do
-      if not hidden[name] and is_identifier(name) and not is_secret_column(name) then
+      if not hidden[name] and is_identifier(name) and not is_kept_off(name) then
         local kind = tostring(model._casts[name] or "string"):lower()
         fields[#fields + 1] = { name = name, type = FIELD_RULES[kind] and kind or "string", nullable = false }
       end
@@ -175,17 +179,30 @@ local function introspect(project, given, fields)
   elseif #fields == 0 then
     fields = fields_of_columns(columns, {}, key)
   end
+  local needed, kept_off = {}, {}
+  if not asked then
+    for _, c in ipairs(columns) do
+      if is_kept_off(c.name) then
+        kept_off[#kept_off + 1] = str.log_safe(c.name, 64)
+        if not c.nullable and c.default == nil then needed[#needed + 1] = str.log_safe(c.name, 64) end
+      end
+    end
+  end
+  if #fields == 0 and #kept_off > 0 then
+    fail("The columns of '" .. tbl .. "' hold secrets or rights by their names (" .. table.concat(kept_off, ", ")
+      .. "): name the ones the page shows in the fields")
+  end
   if #fields == 0 then
     fields = { { name = "name", type = "string", nullable = false }, { name = "status", type = "string", nullable = true } }
   end
   -- A key the database doesn't make is typed in, as the first field
   local has_key = false
   for _, f in ipairs(fields) do has_key = has_key or f.name == key.name end
-  if not has_key and not key.given and is_secret_column(key.name) then
+  if not has_key and not key.given and is_kept_off(key.name) then
     fail("The key of '" .. tbl .. "', " .. key.name .. ", looks like a secret: name it in the fields if the page may show it")
   end
   if not has_key and not key.given then table.insert(fields, 1, { name = key.name, type = "string", nullable = false }) end
-  return singular, plural, tbl, fields, key
+  return singular, plural, tbl, fields, key, needed
 end
 
 local function template(name) return assert(fs.read_file(fs.join(TEMPLATES, name))) end
@@ -203,7 +220,7 @@ local function index(name)
   return loadstring("local " .. name) and "." .. name or '["' .. name .. '"]'
 end
 
-local function page_source(singular, plural, tbl, fields, key, opts)
+local function page_source(singular, plural, tbl, fields, key, needed, opts)
   local names, rules, columns, converted = {}, {}, {}, {}
   for i, f in ipairs(fields) do
     names[i] = f.name
@@ -228,6 +245,8 @@ local function page_source(singular, plural, tbl, fields, key, opts)
     key = key.name, sortable = lua_list(with_key), searched = lua_list(names), selected = lua_list(with_key),
     row_key = "row" .. index(key.name), beside = key.given and "2" or "1",
     rules = table.concat(rules, "\n"), columns = table.concat(columns, "\n"), converted = table.concat(converted, "\n"),
+    needed = #needed == 0 and "" or "  -- The table wants these in a new row too, and the page leaves them out. Set them here: "
+      .. table.concat(needed, ", ") .. "\n",
     virtual_state = opts.virtual and "  local top = state(0)\n" or "",
   }
   -- (a key that is typed in is among the columns already)
@@ -249,7 +268,7 @@ function M.generate_crud(project, opts)
     local given = str.trim(type(opts.model) == "string" and opts.model or "")
     if given == "" then fail("Specify a model or table name") end
     if #given > M.MAX_NAME then fail("A name is " .. #given .. " characters long: " .. M.MAX_NAME .. " is the most") end
-    local singular, plural, tbl, fields, key = introspect(project, given, M.parse_fields(opts.fields))
+    local singular, plural, tbl, fields, key, needed = introspect(project, given, M.parse_fields(opts.fields))
     if #fields > M.MAX_FIELDS then fail("A page for " .. #fields .. " fields: " .. M.MAX_FIELDS .. " is the most") end
     local seen = {}
     for _, f in ipairs(fields) do
@@ -262,7 +281,7 @@ function M.generate_crud(project, opts)
     -- A file of one of these names is not a page of its own
     local file = (plural == "Layout" or plural == "NotFound" or plural == "Index") and plural .. "Page" or plural
     local path = SourceFile.target(project.pages_dir, file, project.extension)
-    project:add_file(path, page_source(singular, plural, tbl, fields, key, opts), { overwrite = opts.force == true, what = "CRUD page" })
+    project:add_file(path, page_source(singular, plural, tbl, fields, key, needed, opts), { overwrite = opts.force == true, what = "CRUD page" })
     local component = project:module_prefix_for(path) .. "." .. plural .. "Page"
     local route = project:routes():for_component(component)
     return {

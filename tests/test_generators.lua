@@ -100,6 +100,40 @@ T.test("make:crud: names of things", function()
   end)
 end)
 
+T.test("make:crud: secrets and rights of a users table are neither sent nor saved", function()
+  for _, virtual in ipairs({ false, true }) do S.with_project({ ["ui/pages/index.lynl"] = "function HomePage()\n  return <p>x</p>\nend\n" }, function(_, project)
+    Db.connect("sqlite::memory:")
+    Schema.create("users", function(t)
+      t:id(); t:string("name"); t:string("email"):nullable(); t:string("password_hash"); t:string("role"); t:boolean("is_admin"):default(false)
+      t:string("remember_token"):nullable(); t:text("permissions"):nullable(); t:string("otp_code"):nullable(); t:string("author"):nullable()
+    end)
+    Db.table("users"):insert({ name = "Ann", email = "ann@x.example", password_hash = "hash-of-ann", role = "boss", author = "Poe" })
+    do
+      local made = Scaffold.generate_crud(project, { model = "User", virtual = virtual, force = true })
+      T.eq(made.error, nil)
+      local names, prefix = {}, made.component:gsub("UsersPage$", "")
+      for i, f in ipairs(made.fields) do names[i] = f.name end
+      T.same(names, { "name", "email", "author" })
+      T.contains(fs.read_file(made.path), "  -- The table wants these in a new row too, and the page leaves them out. Set them here: password_hash, role\n")
+      local t = AppTester.new(Lyn.App.new(project))
+      for _, body in ipairs({ t:get("/users"):assert_ok().body, t:rpc(prefix .. "list_users", { "", "id", "desc", 1, 15 }):assert_ok().body }) do
+        T.contains(body, "ann@x.example")
+        for _, kept in ipairs({ "hash-of-ann", "boss" }) do T.eq(body:find(kept, 1, true), nil, kept) end
+      end
+      t:rpc(prefix .. "save_user", { { name = "Ann L.", email = "ann@x.example", role = "admin", password_hash = "x", is_admin = 1 }, 1 }):assert_ok()
+      local ann = Db.table("users"):where("id", 1):first()
+      T.same({ ann.name, ann.role, ann.password_hash, tonumber(ann.is_admin) }, { "Ann L.", "boss", "hash-of-ann", 0 })
+      T.contains(t:rpc(prefix .. "save_user", { { name = "Nobody" }, 99 }).body, "This row is gone")
+    end
+    -- Named, they are the developer's wish
+    local asked = Scaffold.generate_crud(project, { model = "User", fields = "name,role", force = true })
+    T.same({ asked.fields[2].name, (fs.read_file(asked.path):find("leaves them out", 1, true)) }, { "role" })
+    -- Nothing else to show
+    Schema.create("api_tokens", function(t) t:id(); t:string("token") end)
+    T.contains(Scaffold.generate_crud(project, { model = "api_tokens" }).error, "hold secrets or rights by their names (token)")
+  end) end
+end)
+
 T.test("a bundle is made only of the project's own source files", function()
   S.with_project({ ["ui/components/Badge.lynl"] = "function Badge()\n  return <b>x</b>\nend\n", ["app/boot.lua"] = "return function() end\n" }, function(dir, project)
     T.eq(UiKit.export_bundle(project, "ui/components/Badge.lynl").bundle.name, "Badge")

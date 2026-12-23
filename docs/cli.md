@@ -171,7 +171,7 @@ Compiles a single `.lynl` file and prints both byte sizes (Lua SSR output and br
 - `lynlua make <Name> [--force]`: creates `ui/components/<PascalName>.lynl`.
 - `lynlua make:model <Name> [--force]`: creates `app/models/<snake_name>.lua` with `Model.define(...)`.
 - `lynlua make:migration <name>`: creates `database/migrations/<YYYYMMDD_HHMMSS>_<name>.lua`.
-- `lynlua make:crud <ModelOrTable> [--fields=name:string,price:float] [--virtual] [--auth] [--force]`: a page that lists, searches, sorts, adds, changes and deletes the rows of a table. It reads the columns of a table that is there (without those that look like passwords or tokens), or takes `--fields`; it creates no table, so make a migration for a new one. Without `--auth` **everyone** can read and change the rows. `--virtual` shows a long list in a scrolling window instead of pages.
+- `lynlua make:crud <ModelOrTable> [--fields=name:string,price:float] [--virtual] [--auth] [--force]`: a page that lists, searches, sorts, adds, changes and deletes the rows of a table. It reads the columns of a table that is there (without those that hold secrets by their names, such as `password_hash`, or decide who may do what, such as `role`; those that a new row needs are named in a comment), or takes `--fields`; it creates no table, so make a migration for a new one. Without `--auth` **everyone** can read and change the rows. `--virtual` shows a long list in a scrolling window instead of pages.
 
 ```bash
 ./bin/lynlua make TaskBadge --dir=my-app
