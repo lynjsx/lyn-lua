@@ -9,7 +9,7 @@ local fs = require("lyn.util.fs")
 
 local FILES = {
   ["ui/pages/index.lynl"] = "function HomePage()\n  return <h1>Home</h1>\nend\n",
-  ["ui/pages/go.lynl"] = "function GoPage(next)\n  Page.redirect(next)\n  return <p>Go</p>\nend\n",
+  ["ui/pages/go.lynl"] = "-- @route('/go')\nfunction GoPage(next)\n  Page.redirect(next)\n  return <p>Go</p>\nend\n",
   ["ui/api/a.lynl"] = [[
 -- @route('GET', '/api/large')
 function api_large()
