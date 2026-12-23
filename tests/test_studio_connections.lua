@@ -191,6 +191,11 @@ T.test("the default connection's stand-in: a name for a while, given back in eve
     T.same({ total(), Db.stand_in("reports", total), total() }, { 1, 2, 1 })
     T.contains(T.err(function() Db.stand_in("reports", function() error("inside") end) end), "inside")
     T.same(total(), 1)
+    -- What is remembered of the default connection's tables isn't true of its stand-in
+    Queue.ensure_tables()
+    T.same({ Schema.has_table("_lyn_jobs"), Schema.has_table("_lyn_jobs", "reports") }, { true, false })
+    Db.stand_in("reports", function() Queue.ensure_tables() end)
+    T.same(Schema.has_table("_lyn_jobs", "reports"), true)
     -- A transaction there is one of that connection
     Db.stand_in("reports", function() Db.transaction(function() T.same({ Db.transaction_level(), Db.transaction_level("reports") }, { 1, 1 }) end) end)
     -- Looking at what ran makes no table; running does

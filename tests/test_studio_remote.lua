@@ -420,10 +420,9 @@ T.test("a lock file that can't be written is told: the component is there, its o
   end)
 end)
 
-T.test("the dev server answers everyone else while GitHub or a demo takes its time", function()
-  S.with_project({ ["lyn.json"] = "{}", ["ui/pages/index.lynl"] = "function HomePage()\n  return <h1>Home</h1>\nend\n",
-    -- A GitHub that answers when the test has had its page (at most 60 s later)
-    ["app/boot.lua"] = [[
+local SLOW_GITHUB = { ["lyn.json"] = "{}", ["ui/pages/index.lynl"] = "function HomePage()\n  return <h1>Home</h1>\nend\n",
+  -- A GitHub that answers when the test has had its page (at most 60 s later)
+  ["app/boot.lua"] = [[
 return function()
   local json = require("lyn.util.json")
   require("lyn.ui.remote_registry").use_fetcher(function(url)
@@ -434,7 +433,10 @@ return function()
     return { status = 200, body = "function Badge()\n  return <b>new</b>\nend\n" }
   end)
 end
-]] }, function(dir)
+]] }
+
+T.test("the dev server answers everyone else while GitHub or a demo takes its time", function()
+  S.with_project(SLOW_GITHUB, function(dir)
     local port = Sockets.free_port()
     local server = Sockets.lynlua(dir, { "serve", "--port=" .. port }, { port = port })
     local ok, err = pcall(function()
@@ -472,6 +474,41 @@ end
       ps:close()
       waiting.close()
       for _, request in ipairs(slow) do request.close() end
+    end)
+    local said = server.output()
+    server.stop()
+    if not ok then error(tostring(err) .. "\n" .. said, 0) end
+  end)
+end)
+
+T.test("no more than four requests are answered apart at a time: the fifth is the server's own", function()
+  S.with_project(SLOW_GITHUB, function(dir)
+    local port = Sockets.free_port()
+    local server = Sockets.lynlua(dir, { "serve", "--port=" .. port }, { port = port })
+    local ok, err = pcall(function()
+      local function copies()
+        local n, ps = 0, io.popen("ps -A -o ppid= -o stat=")
+        for line in ps:lines() do
+          local parent, state = line:match("^%s*(%d+)%s+(%S+)")
+          if parent == tostring(server.pid) and state:sub(1, 1) ~= "Z" then n = n + 1 end
+        end
+        ps:close()
+        return n
+      end
+      local slow = {}
+      for i = 1, 6 do
+        slow[i] = assert(Sockets.open("127.0.0.1", port, "GET /_lyn/studio/api/ui/remote/preview?file=components/Badge.lynl&branch=" .. ("a"):rep(40)
+          .. " HTTP/1.1\r\nHost: localhost:" .. port .. "\r\nX-Lyn-Studio: 1\r\nConnection: close\r\n\r\n"))
+      end
+      local waited = 0
+      while copies() < 4 and waited < 10000 do fs.sleep_ms(50) waited = waited + 50 end
+      fs.sleep_ms(300)
+      T.eq(copies(), 4)
+      fs.write_file(dir .. "/github-answers", "")
+      for i, request in ipairs(slow) do
+        T.contains(request.read(60), "<b>new</b>", i)
+        request.close()
+      end
     end)
     local said = server.output()
     server.stop()

@@ -68,6 +68,8 @@ Mail goes out through `curl`, as Lyn's other outside calls do. The server's cert
 | `require_tls` | `false` | Also encrypt to this machine |
 | `allow_insecure_auth` | `false` | Allow `encryption = "none"` with a password to another host (a network you trust) |
 
+`:header("Cc", "ann@example.com, Bob <bob@example.com>")` is the same as `:cc()`: `To`, `Cc`, `Bcc`, `Reply-To`, `From` and `Subject` given as headers go to their methods, so a `Bcc` is delivered and never shown.
+
 The HTTP providers (`use_resend`, `use_postmark`, `use_mailgun`) send `to`, `subject` and the bodies; they ignore `cc`, `bcc` and attachments. SMTP sends all of them.
 
 **Your own connection.** Under OpenResty, where waiting for `curl` blocks the worker, queue the mail (`Mailer.queue`) or pass `stream_factory = function(host, port) ... end`. It returns a table with `read_line()`, `write(data)`, optionally `close()`, `tls = true` when it is already encrypted, and `starttls()`, which must do the handshake **and verify the certificate** and return `true`.

@@ -141,6 +141,12 @@ T.test("signing in with a provider that refuses, fails or answers nonsense", fun
     { "&code=x", { status = 200, body = "junk" }, nil, "did not return an access_token" },
     { "&code=x", token, { status = 500, body = "" }, "Failed to fetch OAuth user profile" },
     { "&code=x", token, { status = 200, body = "junk" }, "Invalid OAuth user profile payload" },
+    { "&code=x", token, { status = 200, body = '{"login":"ann","email":"ann@example.com"}' }, "did not return an account id" },
+    { "&code=x", token, { status = 200, body = '{"id":null}' }, "did not return an account id" },
+    { "&code=x", token, { status = 200, body = '{"id":""}' }, "did not return an account id" },
+    { "&code=x", token, { status = 200, body = '{"id":0}' }, "did not return an account id" },
+    { "&code=x", token, { status = 200, body = '{"id":true}' }, "did not return an account id" },
+    { "&code=x", token, { status = 200, body = '{"id":[7]}' }, "did not return an account id" },
   }) do
     local profile, why = come_back(case[1], case[2], case[3])
     T.eq(profile, nil)
@@ -355,4 +361,27 @@ T.test("mail: Cc, Bcc and the others written as a header do what their methods d
     T.contains(why, "Invalid email header name")
   end
   T.eq((pcall(function() Message.new():header("cc", "not an address") end)), false)
+end)
+
+T.test("a row's id sent to Studio or the console: up to the largest a database has, and no further", function()
+  local JsonBody = require("lyn.http.json_body")
+  local function id(text)
+    return JsonBody.of(Request.new({ method = "POST", uri = "/", headers = { ["Content-Type"] = "application/json" }, body = '{"id":' .. text .. "}" })):row_id()
+  end
+  T.same({ id("7"), id('" +007 "'), id('"9223372036854775807"') }, { 7, 7, "9223372036854775807" })
+  T.same({ id("0") == nil, id("null") == nil, id('""') == nil }, { true, true, true })
+  for _, text in ipairs({ '"9223372036854775808"', '"10000000000000000000"', '"1.5"', '"-1"', '"x"', "1.5", "[1]" }) do
+    local ok, err = pcall(id, text)
+    T.eq(ok, false, text)
+    T.eq(err.status, 422, text)
+  end
+end)
+
+T.test("integer and numeric: a line break in the text is refused, it would be stored with it", function()
+  local Validator = require("lyn.validation.validator")
+  for _, rule in ipairs({ "integer", "numeric" }) do
+    for value, fine in pairs({ ["12"] = true, [" 12 "] = true, ["-3"] = true, ["12\n"] = false, ["\r\n12"] = false, ["1\t"] = false }) do
+      T.eq((pcall(Validator.validate, { n = value }, { n = rule })), fine, rule .. " " .. string.format("%q", value))
+    end
+  end
 end)

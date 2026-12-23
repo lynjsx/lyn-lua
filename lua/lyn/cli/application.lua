@@ -476,7 +476,7 @@ function M:run(argv)
     elseif cmd == "queue:status" then
       self.out(json.pretty(Queue.stats()))
     elseif cmd == "queue:failed" then
-      self.out(json.pretty(Queue.failed(50)))
+      self.out(json.pretty(json.array(Queue.failed(50))))
     elseif cmd == "queue:retry" then
       if flags.all or pos[1] == "all" then
         self.out("Retried " .. Queue.retry_all() .. " job(s)")

@@ -71,7 +71,7 @@ If you are new to Lyn Lua, follow these four stages in order:
 | Guide | What You Will Build & Learn |
 | --- | --- |
 | [Hot Reloading (HMR)](hot-reloading.md) | Push-first SSE + JSON polling HMR (`GET /_lyn/hmr`), state-preserving DOM swaps, instant CSS reloads, Ignition-style `ErrorPage` overlay, and production safety checks. |
-| [Lyn Studio (`/_lyn/studio`)](studio.md) | Full tour of the 7-tab dev console: Overview, Routes & RPC Playground, Account Impersonation & Middleware Matrix, SQLite Browser/SQL Runner/Queue Monitor, UI Kit & Generator, Profiler, and Diagnostics. |
+| [Lyn Studio (`/_lyn/studio`)](studio.md) | Full tour of the dev console and its 9 tabs, from the RPC playground and the component graph to the SQL runner, live events, schedules, sent mail, the UI Kit and the profiler. |
 | [Editor Support & LSP Server](editors.md) | Built-in LSP 3.17 language server (`./bin/lynlua lsp`) with diagnostics, completions, hover docs, go-to-definition, and ready-to-paste setups for VS Code, Neovim, Helix, Zed, and Sublime Text. |
 | [Testing & Coverage](testing.md) | Testing your app with `lynlua test`, fast HTTP/RPC/upload/live tests with `AppTester`, pages in a test browser that can call the server, LuaJIT bytecode line coverage (`tests/coverage.lua`), and browser JS tests. |
 | [Upgrading an Existing App](upgrading.md) | Every security-hardening change from v0.1.0 and v0.3.0, grouped by who it affects (everyone, proxies, APIs, mail, storage, mesh, tests), with the fix for each new error. |

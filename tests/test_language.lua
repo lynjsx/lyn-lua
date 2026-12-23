@@ -236,3 +236,21 @@ T.test("context: who may read it, and what never reaches the browser", function(
   T.eq(asked, 2, "again in the next request")
   Context.reset_all()
 end)
+
+T.test("an expression in markup that can't be read is an error with its place, not one inside the compiler", function()
+  local FileCompiler = require("lyn.compiler.file_compiler")
+  local function compile(expr)
+    return pcall(FileCompiler.compile, "function P(a, x)\n  local on = state(true)\n  return <p onClick={function() on = not on end}>\n    {" .. expr .. "}\n  </p>\nend\n",
+      { path = "ui/P.lynl" })
+  end
+  for _, expr in ipairs({ "on ? a : f(x)", "on ? a : f'x'" }) do -- (reads as the method call a:f(x))
+    local ok, err = compile(expr)
+    T.eq(ok, false, expr)
+    T.contains(tostring(err), "ui/P.lynl:4:6: This can't be read as a Lua expression: write `cond and a or b`")
+  end
+  for _, expr in ipairs({ "on and a or f(x)", "on ? f(x) : a", "on ? a : x:upper()" }) do
+    local ok, out = compile(expr)
+    T.ok(ok, tostring(out))
+    T.contains(out.js_code, "texts:", expr)
+  end
+end)

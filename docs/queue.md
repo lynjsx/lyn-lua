@@ -135,7 +135,7 @@ Run a worker to process queued jobs:
 ./bin/lynlua queue:retry --all --dir=my-app
 ```
 
-You can also inspect queue depth, recent progress, and click **Work Next** or **Retry** right inside **Lyn Studio -> Database** (`/_lyn/studio`)!
+You can also inspect queue depth, recent progress, and click **Work Ready Jobs** or **Retry** right inside **Lyn Studio -> Database** (`/_lyn/studio`)!
 
 ## Retries, Backoff & Dead-Letter Behavior
 
@@ -146,7 +146,7 @@ When a job handler raises an error:
 
 In production, `error` and `message` in `_lyn_job_progress` (what the job's owner sees) say only `Job failed`, unless the handler raised an `RpcError`. The full error is in `_lyn_failed_jobs`.
 
-A retried job (`queue:retry`, **Retry Failed** in Studio, `Queue.retry`) is the failed job again: it gets a new id but keeps its owner (not whoever pressed Retry), `unique_key`, `priority` and `max_attempts`. If a job with the same `unique_key` is already queued, `Queue.retry` returns that job's id instead of queueing a second one. Failures recorded before this version have no owner or key, so their retries have none.
+A retried job (`queue:retry`, **Retry** and **Retry All Failed** in Studio, `Queue.retry`) is the failed job again: it gets a new id but keeps its owner (not whoever pressed Retry), `unique_key`, `priority` and `max_attempts`. If a job with the same `unique_key` is already queued, `Queue.retry` returns that job's id instead of queueing a second one. Failures recorded before this version have no owner or key, so their retries have none.
 
 Programmatic dead-letter helpers: `Queue.failed(limit)`, `Queue.retry(failed_id)`, `Queue.retry_all()`, `Queue.forget(failed_id)`, `Queue.flush_failed()`, and `Queue.prune_progress(86400)`.
 

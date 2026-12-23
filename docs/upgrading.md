@@ -297,6 +297,12 @@ Studio, the Admin Console, the project layout and `lyn.json` are now the same in
 | `Auth.impersonatable_accounts` gives what the configured `id_column` holds as `id`, also when the table has another column named `id`, and leaves out rows without one | next | Nothing |
 | The id of a live event is a time in milliseconds, or one more than the id before it (it was 1, 2, 3 in a database). Ids still only grow | next | Don't count events by their ids |
 | `Live.publish` inside a transaction sends the event after the `COMMIT`, and not at all after a `ROLLBACK`, also when the event is stored in another database than the one you write to | next | Nothing |
+| Commands work on the folder they are given (`lynlua schedule:run ../shop`). Some ignored it and worked on the current folder. An argument too many, a path as a model's name and a folder that isn't there are errors | next | Correct the calls in scripts and cron entries that relied on it |
+| An app that doesn't start, and a migration that fails, end the command with one line that names the file and exit code 1, without a stack | next | Nothing |
+| `queue:retry` without a number or `--all` is an error; `queue:failed` prints `[]` when there are none (it was `{}`) | next | Nothing |
+| `Message:header("Cc", ...)`, `Bcc`, `To`, `Reply-To`, `From` and `Subject` do what `:cc()`, `:bcc()` and the others do. A `Bcc` was shown to everyone and not delivered. A header name with a space or a colon raises | next | Nothing |
+| `Outbound` and `validate_url` refuse `http://localhost./` and `http://127.0.0.1./` as they refuse the names without the dot | next | Nothing |
+| The rules `integer` and `numeric` refuse text with a line break or a tab in it | next | Nothing |
 | A page takes the number of the last live event before it reads its values. An event between the two was lost | next | Nothing |
 | What an error tells (its message, file, source, stack, SQL and headers) goes only to a browser on this computer, by the rule of Lyn Studio, whatever `debug` says; passwords in it are hidden. Others get a plain `500` | next | Read the terminal, or open the page on the computer that runs the server. [The error page](hot-reloading.md#ignition-style-dev-error-page-lyndeverror_page) |
 | An error in markup names the line it is on, also in an attribute, a loop or a tag over several lines. It named the first line of the `return` | next | Nothing |
@@ -370,10 +376,10 @@ Studio, the Admin Console, the project layout and `lyn.json` are now the same in
 
 1. Run `LYN_ENV=production ./bin/lynlua serve examples/board --no-hot --port=8090` without `APP_KEY` and read the error.
    Run it again with `APP_KEY="$(openssl rand -hex 32)"` and stop it with `Ctrl+C`.
-2. With the server running in development, send a cross-site POST to one of your endpoints and watch the `403`:
+2. Start it in development (`./bin/lynlua serve examples/board`, port 8080), send a cross-site POST to one of your endpoints and watch the `403`:
 
    ```bash
-   curl -i -X POST http://127.0.0.1:8000/api/tasks -H 'Origin: https://evil.example' \
+   curl -i -X POST http://127.0.0.1:8080/api/tasks -H 'Origin: https://evil.example' \
      -H 'Sec-Fetch-Site: cross-site' -H 'Cookie: x=1' -H 'Content-Type: application/json' -d '{}'
    ```
 

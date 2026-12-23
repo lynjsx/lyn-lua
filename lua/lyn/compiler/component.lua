@@ -1565,7 +1565,12 @@ function M.compile(C)
   local function is_live_list(c, ctx)
     if not interactive or ctx.block or ctx.locals then return false end
     local node = Flow.code_node(c)
-    return node ~= nil and rows_live(node.sink, ctx.site, nil, {})
+    if not node then
+      -- (`a : f(x)` reads as the method call a:f(x), so the ":" of `cond ? a : f(x)` is missing)
+      raise_at("This can't be read as a Lua expression" .. ((c.code or ""):find("?", 1, true)
+        and ": write `cond and a or b` in place of `cond ? a : b`" or ""), c.offset)
+    end
+    return rows_live(node.sink, ctx.site, nil, {})
   end
 
   -- Whether a child is a component of this file, without state, guards or server calls, with a prop that reads state

@@ -10,7 +10,9 @@ Lyn Lua ships a complete, zero-dependency command-line interface at `bin/lynlua`
 
 ## How Project Resolution Works
 
-Most project commands accept either a positional directory argument (`./bin/lynlua check examples/kanban`) or a `--dir=/path/to/app` flag. If you omit both, `lynlua` uses your current working directory. If `<dir>/lyn.json` exists, it loads `Project.from_config(...)`; otherwise it falls back to `Project.new(dir)`.
+Every project command takes the app's folder as `--dir=path/to/app`. Those that need no other argument take it directly too: `./bin/lynlua check examples/kanban`, `./bin/lynlua migrate examples/kanban`, `./bin/lynlua schedule:list examples/kanban`. Without either, `lynlua` uses your current folder. A folder that isn't there, and an argument too many, are errors: no command quietly works on the current folder instead. 
+
+If `<dir>/lyn.json` exists, it loads `Project.from_config(...)`; otherwise it falls back to `Project.new(dir)`.
 
 Boolean flags (`--no-hot`, `--force`, `--virtual`, `--auth`, `--minimal`, `--api`, `--saas`, `--all`, `--once`, `--split`, `--freeze`) take no value. Key-value flags accept either `--port=8080` or `--port 8080`.
 
@@ -32,21 +34,21 @@ Boolean flags (`--no-hot`, `--force`, `--virtual`, `--auth`, `--minimal`, `--api
 | `lynlua make:model <Name>` | Generators | Generate an ActiveRecord model under `app/models/<name>.lua` |
 | `lynlua make:crud <ModelOrTable>` | Generators | Generate a full CRUD page for a table (`ui/pages/Products.lynl`) |
 | `lynlua make:migration <name>` | Generators | Generate a timestamped migration in lyn.json's `migrations` folder (`database/migrations/`) |
-| `lynlua ui:list` | UI Kit | List built-in UI Kit components and install status |
+| `lynlua ui:list [dir]` | UI Kit | List built-in UI Kit components and install status |
 | `lynlua ui:add <Name>` | UI Kit | Copy a built-in UI Kit component into `ui/components/` |
 | `lynlua ui:export <file.lynl>` | UI Kit | Export a component as a shareable `lyn-ui/v1` JSON bundle |
 | `lynlua ui:install <bundle.json>` | UI Kit | Install a `lyn-ui/v1` JSON component bundle |
-| `lynlua migrate` | Database | Run all pending `.lua` and `.sql` migrations |
-| `lynlua migrate:status` | Database | Show applied vs pending migrations and batch numbers (changes nothing) |
-| `lynlua migrate:rollback` | Database | Roll back the latest migration batch |
-| `lynlua queue:work` | Queue | Process pending background jobs from SQLite |
-| `lynlua queue:status` | Queue | Print JSON queue counts (`pending`, `reserved`, `delayed`, `failed`) |
-| `lynlua queue:failed` | Queue | Print JSON list of dead-letter failed jobs |
+| `lynlua migrate [dir]` | Database | Run all pending `.lua` and `.sql` migrations |
+| `lynlua migrate:status [dir]` | Database | Show applied vs pending migrations and batch numbers (changes nothing) |
+| `lynlua migrate:rollback [dir]` | Database | Roll back the latest migration batch |
+| `lynlua queue:work [dir]` | Queue | Process pending background jobs from SQLite |
+| `lynlua queue:status [dir]` | Queue | Print JSON queue counts (`pending`, `reserved`, `delayed`, `failed`) |
+| `lynlua queue:failed [dir]` | Queue | Print JSON list of dead-letter failed jobs |
 | `lynlua queue:retry <id>` / `--all` | Queue | Re-enqueue one failed job or all failed jobs |
-| `lynlua schedule:list` | Schedule | List registered cron tasks and expressions |
+| `lynlua schedule:list [dir]` | Schedule | List registered cron tasks and expressions |
 | `lynlua test [file...] [--filter=text]` | Testing | Run the app's `tests/test_*.lua` on an empty database in memory ([Testing](testing.md#testing-your-app-lynlua-test)) |
-| `lynlua schedule:run` | Schedule | Run the tasks due in the current minute |
-| `lynlua schedule:work [--once]` | Schedule | Stay running and run every task when it is due |
+| `lynlua schedule:run [dir]` | Schedule | Run the tasks due in the current minute |
+| `lynlua schedule:work [dir] [--once]` | Schedule | Stay running and run every task when it is due |
 | `lynlua split:plan [dir]` | Microservices | Inspect `-- @service` groupings for `--split` deployment |
 | `lynlua service:keygen` | Microservices | Generate a 64-hex-character `LYN_SERVICE_SECRET` |
 | `lynlua hmr [dir]` | Dev Tools | Print the current HMR source and CSS fingerprint JSON |
@@ -200,6 +202,8 @@ Compiles a single `.lynl` file and prints both byte sizes (Lua SSR output and br
 
 ### Database Migration Commands (`migrate*`)
 
+A migration that fails is named (`20260101_000001_create_users_table.lua: no such table: ...`), what ran before it stays, and the command ends with exit code 1.
+
 All migration commands call `project:boot()` first, so they use the database `app/boot.lua` connects, or lyn.json's `database`. The migrations are those in lyn.json's `migrations` folder (`database/migrations`); `--migrations=other/folder` uses another one.
 
 ```bash
@@ -246,7 +250,8 @@ All migration commands call `project:boot()` first, so they use the database `ap
 
 ## Common Mistakes & Troubleshooting
 
-- **Running `make` or `migrate` from outside your app without `--dir`**: Commands like `make`, `migrate`, `queue:work`, and `ui:add` operate on the current working directory unless you pass `--dir=path/to/app`. (Note that `build`, `serve`, `check`, `list`, `cache`, `clear`, `split:plan`, and `hmr` also accept the directory as their first positional argument.)
+- **Running `make`, `ui:add` or another command with an argument of its own from outside your app**: give the app's folder with `--dir=path/to/app`. `lynlua make:model ../shop` is an error, because `../shop` isn't a model's name.
+- **`The app doesn't start: app/boot.lua:7: ...`**: the line of `app/boot.lua` that led to the error, and the reason. A database file that is damaged or a folder without write access says so here.
 - **`File already exists` on `make` or `ui:add`**: Generators refuse to overwrite existing files by default. Pass `--force` only when you want to replace the file.
 - **`Database connection 'default' is not configured` during `migrate`**: Name the SQLite file in lyn.json (`"database": "database/app.sqlite"`), or call `Db.connect("sqlite:...", { wal = true })` in `app/boot.lua`.
 - **`Port 8080 is already in use`**: another `lynlua serve` (or another program) has it. Stop that one, choose another port with `--port=8081`, or give the app its own `"port"` in lyn.json.
