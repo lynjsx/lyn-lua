@@ -386,3 +386,93 @@ T.test("integer and numeric: a line break in the text is refused, it would be st
     end
   end
 end)
+
+T.test("a database file that is replaced or repaired while the app runs is the one it goes on with", function()
+  local files = { ["app/boot.lua"] = "return function(project) Db.connect('sqlite:' .. project.root .. '/app.sqlite', { wal = true }) end",
+    ["ui/pages/index.lynl"] = 'function Index()\n  return <p>{db("notes"):count()} notes</p>\nend\n' }
+  S.with_app(files, function(t, _, dir)
+    local Db, file = Lyn.Db, dir .. "/app.sqlite"
+    local function another(path, notes) -- (as a migration in another program, or a backup, makes it)
+      Db.connect("sqlite:" .. path, { name = "other" })
+      Db.execute("CREATE TABLE notes (id INTEGER PRIMARY KEY)", nil, "other")
+      for _ = 1, notes do Db.execute("INSERT INTO notes DEFAULT VALUES", nil, "other") end
+      Db.disconnect("other")
+    end
+    another(file, 1)
+    T.contains(t:get("/").body, "1 notes")
+    for _, ending in ipairs({ "", "-wal", "-shm" }) do fs.remove(file .. ending) end
+    T.contains(t:get("/").body, "1 notes", "no other file is there yet")
+    another(file, 2)
+    T.contains(t:get("/").body, "2 notes")
+    -- A job and the scheduler's tasks look as well
+    another(dir .. "/next.sqlite", 3)
+    os.rename(dir .. "/next.sqlite", file)
+    Lyn.Queue.work_next()
+    T.eq(Db.table("notes"):count(), 3)
+    another(dir .. "/next.sqlite", 4)
+    os.rename(dir .. "/next.sqlite", file)
+    Lyn.Schedule.run_due()
+    T.eq(Db.table("notes"):count(), 4)
+    -- Not in the middle of a transaction
+    another(dir .. "/next.sqlite", 5)
+    Db.transaction(function()
+      os.rename(dir .. "/next.sqlite", file)
+      Db.look_for_replaced_files()
+      T.eq(Db.table("notes"):count(), 4)
+    end)
+    T.contains(t:get("/").body, "5 notes")
+    -- Damaged, then put right
+    for _, ending in ipairs({ "", "-wal", "-shm" }) do fs.remove(file .. ending) end
+    fs.write_file(file, ("not a database "):rep(500))
+    T.eq(t:get("/").status, 500)
+    fs.remove(file)
+    another(file, 6)
+    T.contains(t:get("/").body, "6 notes")
+  end)
+end)
+
+T.test("a database file that breaks: a limited read ends with the error, and a transaction doesn't go on in the next file", function()
+  S.with_project({}, function(dir)
+    local Db, file = Lyn.Db, dir .. "/a.sqlite"
+    local function broken() -- (a page of the table is overwritten; what SQLite knows of the file is gone with the connection)
+      Db.disconnect()
+      fs.remove(file)
+      Db.connect("sqlite:" .. file)
+      Db.execute("CREATE TABLE good (n INTEGER)")
+      Db.execute("CREATE TABLE bad (n INTEGER)")
+      local page = Db.select_one("SELECT rootpage AS n FROM sqlite_master WHERE name = 'bad'").n
+      local size = Db.select_one("PRAGMA page_size").page_size
+      Db.disconnect()
+      local f = assert(io.open(file, "r+b"))
+      f:seek("set", (page - 1) * size)
+      f:write(("\255"):rep(size))
+      f:close()
+      return Db.connect("sqlite:" .. file)
+    end
+    broken()
+    -- (it ended the whole program where SQLite takes no closed connection, as on Linux)
+    local ok, err = pcall(Db.read, "SELECT * FROM bad", nil, { seconds = 5, keep = 10 })
+    T.eq(ok, false)
+    T.contains(tostring(err), "malformed")
+    T.same(Db.read("SELECT * FROM good", nil, { seconds = 5 }).count, 0, "the next query opens the file again")
+
+    broken()
+    local seen
+    ok = pcall(Db.transaction, function()
+      Db.execute("INSERT INTO good VALUES (1)")
+      pcall(Db.select, "SELECT * FROM bad")
+      seen = { pcall(Db.execute, "INSERT INTO good VALUES (2)") }
+    end)
+    T.eq(ok, false)
+    T.eq(seen[1], false)
+    T.contains(tostring(seen[2]), "can't go on")
+    T.eq(Db.select_one("SELECT COUNT(*) AS n FROM good").n, 0)
+    Db.transaction(function() Db.execute("INSERT INTO good VALUES (3)") end)
+    T.eq(Db.select_one("SELECT COUNT(*) AS n FROM good").n, 1)
+
+    -- The words of such an error in a statement are no such error
+    local conn = Db.connection()
+    pcall(Db.select, "SELECT 'disk I/O error' FROM nowhere")
+    T.eq(Db.connection(), conn)
+  end)
+end)

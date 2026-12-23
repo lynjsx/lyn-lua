@@ -350,6 +350,7 @@ end
 
 function M:handle_request(req_or_method, uri, headers, body)
   local Db = require("lyn.db.db")
+  Db.look_for_replaced_files()
   local open = Db.open_transactions()
   local traceback
   local ok, res, req = xpcall(self._handle, function(e)

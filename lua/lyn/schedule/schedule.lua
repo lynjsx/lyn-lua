@@ -160,6 +160,7 @@ end
 -- minute from `since` on, each once. One whose expression can't be read fails, and the others run.
 function M.run_due(ts, since)
   ts = ts or os.time()
+  Db.look_for_replaced_files()
   local ran = {}
   for i, t in ipairs(tasks) do
     local readable, due = pcall(due_between, t, since or ts, ts)

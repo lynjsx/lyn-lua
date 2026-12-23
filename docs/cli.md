@@ -251,7 +251,7 @@ All migration commands call `project:boot()` first, so they use the database `ap
 ## Common Mistakes & Troubleshooting
 
 - **Running `make`, `ui:add` or another command with an argument of its own from outside your app**: give the app's folder with `--dir=path/to/app`. `lynlua make:model ../shop` is an error, because `../shop` isn't a model's name.
-- **`The app doesn't start: app/boot.lua:7: ...`**: the line of `app/boot.lua` that led to the error, and the reason. A database file that is damaged or a folder without write access says so here.
+- **`The app doesn't start: app/boot.lua:7: ...`**: the line of `app/boot.lua` that led to the error, and the reason. A database file that is damaged or a folder without write access says so here. `lynlua serve` ends then: put it right and start it again. A database that fails later, while the app runs, needs no restart: the next request opens the file that is there.
 - **`File already exists` on `make` or `ui:add`**: Generators refuse to overwrite existing files by default. Pass `--force` only when you want to replace the file.
 - **`Database connection 'default' is not configured` during `migrate`**: Name the SQLite file in lyn.json (`"database": "database/app.sqlite"`), or call `Db.connect("sqlite:...", { wal = true })` in `app/boot.lua`.
 - **`Port 8080 is already in use`**: another `lynlua serve` (or another program) has it. Stop that one, choose another port with `--port=8081`, or give the app its own `"port"` in lyn.json.

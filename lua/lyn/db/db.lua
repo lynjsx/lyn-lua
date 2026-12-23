@@ -67,12 +67,35 @@ function M.memory_only(on) in_memory_only = on ~= false end
 
 local rolled_back, settle_raw_hooks -- below
 
+-- Connections that were closed in the middle of a Db.transaction, until that one ends: what it still asks for must not
+-- go to a new connection, where each write would count at once
+local lost = {}
+
 local BAD_FILE = { "file is not a database", "database disk image is malformed", "disk I/O error", "unable to open database file" }
 local function file_is_bad(err)
+  err = tostring(err):gsub(" %(SQL: .*", "") -- (a statement may hold these words)
   for _, text in ipairs(BAD_FILE) do
-    if tostring(err):find(text, 1, true) then return true end
+    if err:find(text, 1, true) then return true end
   end
   return false
+end
+
+local function let_go(name)
+  local conn = connections[name]
+  connections[name] = nil
+  conn:close()
+  rolled_back(name)
+  notify_change(name)
+end
+
+-- Before a request, a job or the scheduler's tasks: a database whose file was replaced (deleted and migrated anew, or a
+-- backup put in its place) is opened again by the next query. The open file is the old one, and what is written to it
+-- would be lost. As long as no other file is there, the old one stays open.
+function M.look_for_replaced_files()
+  for name, conn in pairs(connections) do
+    local file = conn.file_id and not M.in_transaction(name) and fs.stat(conn.path)
+    if file and file.id ~= conn.file_id then let_go(name) end
+  end
 end
 
 function M.connect(dsn_or_conn, opts)
@@ -83,6 +106,7 @@ function M.connect(dsn_or_conn, opts)
     connections[name] = nil
   end
   tx_depth[name] = 0
+  lost[name] = nil
   commit_hooks[name] = {}
   notify_change(name)
 
@@ -113,14 +137,14 @@ function M.connect(dsn_or_conn, opts)
   if opts.wal and sqlite_path ~= ":memory:" then
     pcall(function() conn:exec("PRAGMA journal_mode = WAL;") end)
   end
+  -- (a database in memory has no file that could be put right, and closing it would lose it)
+  local file = sqlite_path ~= ":memory:" and fs.stat(sqlite_path)
+  conn.file_id = file and file.id or nil
   conn.on_statement = function(sql, err)
-    if err and connections[name] == conn and file_is_bad(err) then
+    if err and connections[name] == conn and conn.file_id and file_is_bad(err) then
       -- The file can be put right, or another one in its place, while the program runs: the next query opens it again
-      connections[name] = nil
-      tx_depth[name] = 0
-      conn:close()
-      rolled_back(name)
-      notify_change(name)
+      lost[name] = (tx_depth[name] or 0) > 0 or nil
+      let_go(name)
     else
       settle_raw_hooks(name, conn, sql, err ~= nil) -- (here, so that it holds for a COMMIT given to the driver itself)
     end
@@ -151,6 +175,7 @@ end
 function M.connection(name)
   name = named(name)
   if connections[name] then return connections[name] end
+  if lost[name] then error("The database failed in this transaction, which can't go on", 0) end
   if configs[name] then
     return M.connect(configs[name].dsn, str.merge(configs[name].opts, { name = name, wal = configs[name].wal }))
   end
@@ -457,6 +482,7 @@ function M.transaction(callback, opts)
     tx_depth[name] = depth + 1
     local ok, res = pcall(callback)
     tx_depth[name] = depth
+    if depth == 0 then lost[name] = nil end
     if ok then
       conn:exec("RELEASE SAVEPOINT " .. sp)
       -- Promote hooks to parent level
@@ -487,7 +513,7 @@ function M.transaction(callback, opts)
       local ok, res = pcall(callback)
       if ok then
         local cok, cerr = pcall(function() conn:exec("COMMIT") end)
-        tx_depth[name] = 0
+        tx_depth[name], lost[name] = 0, nil
         if cok then
           local hooks = commit_hooks[name] or {}
           commit_hooks[name] = {}
@@ -509,7 +535,7 @@ function M.transaction(callback, opts)
         end
       else
         pcall(function() conn:exec("ROLLBACK") end)
-        tx_depth[name] = 0
+        tx_depth[name], lost[name] = 0, nil
         rolled_back(name)
         if try < attempts and is_retryable_lock_error(res) then
           fs.sleep_ms(10 * (2 ^ (try - 1)))
@@ -528,7 +554,7 @@ function M.disconnect(name)
       connections[name] = nil
     end
     configs[name] = nil
-    tx_depth[name] = nil
+    tx_depth[name], lost[name] = nil, nil
     commit_hooks[name] = nil
     notify_change(name)
   else
@@ -537,7 +563,7 @@ function M.disconnect(name)
       connections[k] = nil
     end
     configs = {}
-    tx_depth = {}
+    tx_depth, lost = {}, {}
     commit_hooks = {}
     notify_change(nil)
   end

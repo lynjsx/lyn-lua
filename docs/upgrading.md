@@ -27,7 +27,7 @@ The **Since** column says when a change arrived:
 - **v0.5.0**: reactive `if`s, and conditions the server decides.
 - **v0.5.1**: the server relates conditions on state to each other.
 - **v0.6.0**: adds the cache, `lynlua test`, `serve --split` and `build --out` (below).
-- **next**: the Studio, Admin Console and project layout every Lyn port shares, in the release after v0.8.0 (below).
+- **next**: the Studio, Admin Console and project layout every Lyn port shares, in the release after v0.8.1 (below).
 
 ---
 
@@ -258,7 +258,7 @@ Run `./bin/lynlua check` first: the first three rows can stop pages that worked 
 | **`Mailer.use_smtp` without a `stream_factory` sends** through `curl`, encrypted to every host but this one (it raised an error). | v0.6.0 | Nothing. ([Mail](mail.md#encrypting-smtp-tls-and-starttls)) |
 | **Live streams go through the app's middleware** (`app:use`, `project:use`). | v0.6.0 | Let `/_lyn/live` pass where it should. |
 
-### Next Release (After v0.8.0)
+### Next Release (After v0.8.1)
 
 Studio, the Admin Console, the project layout and `lyn.json` are now the same in every Lyn port. Existing projects run unchanged.
 
@@ -311,8 +311,9 @@ Studio, the Admin Console, the project layout and `lyn.json` are now the same in
 | A redirect's `Location` goes out in ASCII: `Response.redirect("/č")` sends `/%C4%8D` | next | A test that compares the header sent over a connection expects the encoded address |
 | Files named `.llua` under a source folder are source files, as `.lynl` files are ([File extensions](project-structure.md#file-extensions)) | next | Move or rename a `.llua` file that isn't one |
 | Two layouts or two 404 pages in one folder are an error that names both files. One of them was used | next | Remove the other |
-| While the database with the accounts can't be read, the Admin Console answers `503`. In development it could take the app for one without accounts and let anyone at this computer in | next | Nothing |
+| While the database with the accounts can't be read, the Admin Console stays closed: its pages answer `403` and its API `503`. In development it could take the app for one without accounts and let anyone at this computer in | next | Nothing |
 | Roles, groups, `can_view_job` and the console take a user's id from the configured `id_column` everywhere | next | Nothing, unless your accounts have both an `id` and another `id_column`: check their roles in Access Control |
+| A SQLite file that is replaced or repaired while the app runs is opened again by the next request, job or scheduled task. The app went on with the file that was deleted, or with its error | next | Nothing. A connection's `PRAGMA`s of your own are gone then: set them in the place that needs them |
 | With `ComponentRegistry.debug(true)`, only pages you open on this computer, at `localhost` or a loopback address, come with source maps, and no cache may keep them. Everybody got them, and they hold your `.lynl` files whole | next | Nothing |
 
 ### Reactive `if`s

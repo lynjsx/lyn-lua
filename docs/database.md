@@ -183,6 +183,7 @@ Key guarantees built into `lyn.db.db`:
 - Automatically retries transient `database is locked` / deadlock errors up to `attempts` (default `3`) with exponential backoff.
 - Nested `Db.transaction(...)` calls automatically use SQL `SAVEPOINT lyn_sp_N` / `RELEASE SAVEPOINT` / `ROLLBACK TO SAVEPOINT` and promote `after_commit` hooks cleanly to the parent transaction!
 - Live notifications wait too: `Live.publish(...)` and the table events of `Live.watch`ed tables are delivered after the outermost `COMMIT` and dropped on rollback (see [Publishing Inside a Transaction](live.md#publishing-inside-a-transaction)).
+- When the database file itself fails in the middle (a full or removed disk, a damaged file), the transaction can't go on: every later query in it is an error, also after a `pcall`, and nothing of it is saved.
 - A transaction that a request leaves open (an early `return` between a raw `BEGIN` and `COMMIT`) is rolled back when the request ends and reported, so its writes never leak into the next visitor's request.
 
 ### Transactions Started with Raw BEGIN

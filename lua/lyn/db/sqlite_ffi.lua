@@ -201,7 +201,8 @@ function M:limited(seconds, fn)
   end)
   lib.sqlite3_progress_handler(self.handle, 10000, callback, nil)
   local ok, result = pcall(fn)
-  lib.sqlite3_progress_handler(self.handle, 0, nil, nil)
+  -- (a broken file closes the connection, see Db.connect; SQLite takes no closed one)
+  if self.handle ~= nil then lib.sqlite3_progress_handler(self.handle, 0, nil, nil) end
   callback:free()
   if ok then return result end
   error(over and ("The query was stopped: it took longer than " .. seconds .. " seconds") or result, 0)

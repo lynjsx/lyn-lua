@@ -308,6 +308,7 @@ function M.work_next(opts)
   local queue = opts.queue or "default"
   local lease = opts.lease or 60
   local conn = opts.connection or "default"
+  Db.look_for_replaced_files()
   local job = M.reserve(queue, lease, conn)
   if not job then return nil end
 

@@ -115,6 +115,7 @@ local function read_stat(fn, path)
   local size = tonumber(ffi.cast("int64_t*", buf + STAT_SIZE_OFF)[0])
   local ftype = bit.band(mode, S_IFMT)
   return {
+    id = ffi.string(buf, 4) .. ffi.string(buf + 8, 8), -- its device and inode: another file at this path has another one
     mode = mode,
     uid = tonumber(ffi.cast("uint32_t*", buf + STAT_UID_OFF)[0]),
     size = size,
