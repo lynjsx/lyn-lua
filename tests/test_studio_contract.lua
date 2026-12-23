@@ -1041,6 +1041,10 @@ T.test("messages: no password of an address, field or setting is in them, and no
     -- These have no password
     ["ann@x.example isn't there"] = "ann@x.example isn't there",
     ['{"to":"ann@x.example"}'] = '{"to":"ann@x.example"}',
+    ['{"id":7,"to":["ann@x.example","bob@x.example"]}'] = '{"id":7,"to":["ann@x.example","bob@x.example"]}',
+    ["{'id':7,'to':'ann@x.example'}"] = "{'id':7,'to':'ann@x.example'}",
+    ['{"id":7,"url":"app:S3cr/et@1@cache"}'] = '{"id":7,"url":"' .. X .. '@cache"}',
+    [":secret@cache"] = X .. "@cache",
     ["to:@x"] = "to:@x",
     ["12:30 @ home"] = "12:30 @ home",
     ["@"] = "@",
@@ -1068,4 +1072,44 @@ T.test("messages: no password of an address, field or setting is in them, and no
   T.ok(str.utf8_valid(long) and str.utf8_len(long) <= 1001, str.utf8_len(long))
   -- In markup, an address ends where its quotes or its tag do
   T.same(Mask.addresses('<a href="redis://a:b@h">c@d</a>', true), '<a href="redis://' .. X .. '@h">c@d</a>')
+end)
+
+T.test("queue: no secret in what a job says of its progress; and no action without the database", function()
+  S.with_app({ ["ui/pages/index.lynl"] = "function HomePage()\n  return <p>x</p>\nend\n" }, function(t)
+    for _, action in ipairs({ "queue/work", "queue/retry", "queue/forget" }) do
+      local answer = S.studio(t, action, { all = true })
+      T.same({ answer.status, answer:json().error }, { 400, "Database is not connected" }, action)
+    end
+    Db.connect("sqlite::memory:")
+    Queue.register("sync", function(_, job) job.progress(10, "from redis://app:S3cr/et@1@cache") end)
+    Queue.register("bad", function() error("password=S3cr/et@1") end)
+    Queue.dispatch("sync", {})
+    Queue.dispatch("bad", {}, { max_attempts = 2 })
+    for _ = 1, 2 do Queue.work_next() end
+    local answer = S.studio(t, "queue"):assert_ok()
+    T.contains(answer.body, "@cache")
+    T.ok(not answer.body:find("S3cr", 1, true), answer.body)
+    -- A table that is there and can't be read is an error, not one without rows
+    local read = Db.read
+    Db.read = function() error("disk I/O error at app:S3cr/et@1@db", 0) end
+    local ok, unreadable = pcall(S.studio, t, "db/rows?table=_lyn_jobs")
+    Db.read = read
+    T.same({ ok, unreadable.status, unreadable:json().error }, { true, 500, "disk I/O error at ••••••••@db" })
+  end)
+end)
+
+T.test("accounts: the configured id column is their id, also next to a column named id", function()
+  S.with_app({ ["ui/pages/index.lynl"] = "function HomePage()\n  return <p>x</p>\nend\n" }, function(t)
+    Db.connect("sqlite::memory:")
+    Db.statement("CREATE TABLE users (id INTEGER, uid TEXT, email TEXT, role TEXT, password_hash TEXT)")
+    Db.statement("INSERT INTO users VALUES (1, 'u-2', 'ann@x.example', 'admin', 'x'), (2, 'u-1', 'bob@x.example', 'admin', 'x'), (3, NULL, 'cy@x.example', 'admin', 'x')")
+    Auth.configure({ id_column = "uid" })
+    local ids = {}
+    for i, account in ipairs(S.studio(t, "impersonation"):assert_ok():json().accounts) do ids[i] = account.id end
+    table.sort(ids)
+    T.same(ids, { "u-1", "u-2" })
+    T.same(Auth.find_account("u-1").email, "bob@x.example")
+    T.same(S.studio(t, "impersonation/start", { id = "u-2" }):assert_ok():json().ok, true)
+    T.same(S.studio(t, "impersonation"):json().currentUser.email, "ann@x.example")
+  end)
 end)

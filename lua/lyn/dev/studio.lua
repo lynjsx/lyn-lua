@@ -599,7 +599,7 @@ actions["queue"] = { read, function()
   local errors = {}
   for i, p in ipairs(Queue.recent_progress(25)) do
     progress[i] = { jobId = p.job_id, queue = p.queue, name = p.name, status = p.status, progress = tonumber(p.progress) or 0,
-      message = p.message or "", result = or_null(p.result), error = p.error and Mask.secrets(p.error) or json.null, updatedAt = tonumber(p.updated_at) or 0 }
+      message = Mask.secrets(p.message or ""), result = or_null(p.result), error = p.error and Mask.secrets(p.error) or json.null, updatedAt = tonumber(p.updated_at) or 0 }
   end
   local waiting = Queue.list(50)
   for _, j in ipairs(waiting) do

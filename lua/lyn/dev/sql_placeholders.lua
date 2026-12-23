@@ -8,6 +8,8 @@ M.UNKNOWN = "?"
 
 local LONGEST = 200000 -- longer statements aren't read: a request must not wait for its profile
 local DEEPEST = 500    -- nor are those with more brackets in one another
+local MOST = 20        -- more names than this for one value tell nothing
+local STEPS = 1000000  -- a statement can be written so that it takes for ever
 
 -- Words that aren't columns, and what they do: "end" an expression, "compare" as = does, or nothing
 local WORDS = {}
@@ -22,6 +24,11 @@ end
 -- The words between INSERT and the table
 local BEFORE_TABLE = {}
 for word in ("OR REPLACE IGNORE ROLLBACK ABORT FAIL LOW_PRIORITY HIGH_PRIORITY DELAYED INTO"):gmatch("[%a_]+") do BEFORE_TABLE[word] = true end
+
+local function contains(list, name)
+  for _, one in ipairs(list) do if one == name then return true end end
+  return false
+end
 
 local Reader = {}
 Reader.__index = Reader
@@ -92,11 +99,15 @@ end
 
 -- An open bracket. outer: the column that the whole bracket belongs to. column: the one its current expression does.
 -- last: the last name in it. waiting: the ? of this expression that nothing is known of yet (? = token). list: in a row
--- of values, the columns they go to. is: what opened it, "(", "[" or "CASE".
+-- of values, the columns they go to. is: what opened it, "(", "[" or "CASE". called: it holds what a function is given.
+-- names: all names in it (seen: as a set); places: the last name of each of its parts; earlier: what still waits in the
+-- parts before this one. row: what `(a, b) =` compares with, by place.
+-- A column may also be a list of names, when it isn't sure which of them it is.
 function Reader:push(outer, is, list)
   if #self.open > DEEPEST then error("too many open brackets", 0) end
   if list then outer = list[1] or M.UNKNOWN end
-  self.open[#self.open + 1] = { outer = outer, waiting = {}, list = list, item = 1, is = is or "(" }
+  self.open[#self.open + 1] = { outer = outer, waiting = {}, list = list, item = 1, is = is or "(",
+    names = {}, seen = {}, places = {}, place = 1, earlier = {} }
 end
 
 function Reader:top() return self.open[#self.open] end
@@ -106,14 +117,61 @@ function Reader:pop()
   local closed = table.remove(self.open)
   local top = self:top()
   top.last = closed.last or top.last -- LOWER(token) = ?
-  if not closed.query then
-    for _, n in ipairs(closed.waiting) do top.waiting[#top.waiting + 1] = n end
+  if closed.query then return end
+  if #closed.names > 0 then
+    if closed.place > 1 then
+      top.last = closed.names -- COALESCE(token, '') = ?
+      top.tuple = not closed.called and closed.places or nil -- (id, token) = (?, ?)
+    end
+    self:belongs(top, closed.names)
+    for _, name in ipairs(closed.names) do self:name(top, name) end
   end
+  for _, still in ipairs({ closed.earlier, closed.waiting }) do -- (?, ?) = (id, token)
+    for _, n in ipairs(still) do top.waiting[#top.waiting + 1] = n end
+  end
+end
+
+-- Notes a name that a bracket holds. Of a great many, not all: the rest is UNKNOWN
+function Reader:name(bracket, name)
+  bracket.places[bracket.place] = name
+  if #bracket.names == MOST then name = M.UNKNOWN end
+  if bracket.seen[name] or #bracket.names > MOST then return end
+  bracket.seen[name] = true
+  bracket.names[#bracket.names + 1] = name
+end
+
+-- What waits in a bracket belongs to these names, too. One that has a great many waits no longer
+function Reader:belongs(bracket, names)
+  local waiting = {}
+  self.steps = self.steps + #bracket.waiting * #names
+  if self.steps > STEPS then error("too much to look at", 0) end
+  for _, n in ipairs(bracket.waiting) do
+    local columns = self.found[n]
+    for _, name in ipairs(names) do
+      if #columns == MOST then name = M.UNKNOWN end
+      if #columns <= MOST and not contains(columns, name) then columns[#columns + 1] = name end
+    end
+    if #columns <= MOST then waiting[#waiting + 1] = n end
+  end
+  bracket.waiting = waiting
+end
+
+-- The bracket at token i opens: (, or [ of an array
+function Reader:bracket(i)
+  local top, before = self:top(), self.kinds[i - 1]
+  local called = before == "quoted" or before == "word" and not WORDS[self.texts[i - 1]:upper()]
+  local row = not called and top.row or nil
+  local rows = self:is(i + 1, "(") -- (a, b) IN ((?, ?), (?, ?))
+  self:push(top.column or top.outer, self.texts[i], row and not rows and row or nil)
+  local opened = self:top()
+  opened.called, opened.exact, opened.row = called, opened.list ~= nil, rows and row or nil
 end
 
 function Reader:end_of_expression(is_next)
   local top = self:top()
-  top.column, top.last, top.waiting, top.between = nil, nil, {}, false
+  if is_next then for _, n in ipairs(top.waiting) do top.earlier[#top.earlier + 1] = n end end
+  top.column, top.last, top.waiting, top.between, top.tuple = nil, nil, {}, false, nil
+  if is_next then top.place = top.place + 1 else top.row = nil end
   if is_next and top.list then
     top.item = top.item + 1
     top.outer = top.list[top.item] or M.UNKNOWN
@@ -122,13 +180,17 @@ end
 
 function Reader:placeholder()
   local columns, seen = {}, {}
-  local function add(name)
-    if name and not seen[name] then
+  local add
+  function add(name)
+    if type(name) == "table" then
+      for _, one in ipairs(name) do add(one) end
+    elseif name and not seen[name] then
       seen[name] = true
       columns[#columns + 1] = name
     end
   end
   for _, bracket in ipairs(self.open) do
+    if bracket.exact then columns, seen = {}, {} end -- (its place tells which one it is)
     add(bracket.outer)
     add(bracket.column)
   end
@@ -136,6 +198,8 @@ function Reader:placeholder()
   if #columns == 0 then
     local waiting = self:top().waiting
     waiting[#waiting + 1] = #self.found
+    -- INSERT INTO t (a, token) WITH u AS (SELECT ?) SELECT ...: it may come to any column
+    if self.into and #self.open > self.into.depth then self.unsure[#self.unsure + 1] = #self.found end
   end
 end
 
@@ -242,7 +306,7 @@ function Reader:word(i, quoted)
   elseif word == "END" and top.is == "CASE" then
     self:pop()
   elseif does == "compare" then
-    top.column = top.last or top.column
+    top.column, top.row = top.last or top.column, top.tuple
     top.between = word == "BETWEEN"
   elseif word == "AND" and top.between then
     top.between = false -- BETWEEN ? AND ?
@@ -250,11 +314,9 @@ function Reader:word(i, quoted)
     self:end_of_expression()
     top.query = top.query or word == "SELECT"
   elseif does == nil and not self:is(i + 1, "(") then -- (a name before a bracket is a function's)
-    top.last = self.texts[i]
-    for _, n in ipairs(top.waiting) do
-      local columns = self.found[n]
-      columns[#columns + 1] = top.last
-    end
+    top.last, top.tuple = self.texts[i], nil
+    self:name(top, top.last)
+    self:belongs(top, { top.last })
   end
   return i
 end
@@ -265,11 +327,11 @@ function Reader:token(i)
   if kind == "mark" then
     self:placeholder()
   elseif kind == "compare" then
-    top.column = top.last or top.column
+    top.column, top.row = top.last or top.column, top.tuple
   elseif kind == "quoted" or kind == "word" then
     return self:word(i, kind == "quoted")
   elseif text == "(" or text == "[" then
-    self:push(top.column or top.outer, text)
+    self:bracket(i)
   elseif text == ")" or (text == "]" and top.is == "[") then
     self:pop()
   elseif text == "," then
@@ -282,7 +344,7 @@ function Reader:token(i)
 end
 
 local function read(sql, escapes)
-  local reader = setmetatable({ kinds = {}, texts = {}, found = {}, open = {} }, Reader)
+  local reader = setmetatable({ kinds = {}, texts = {}, found = {}, open = {}, unsure = {}, steps = 0 }, Reader)
   local at, n = 1, 0
   while at <= #sql do
     local kind, stop, text = token_at(sql, at, escapes)
@@ -296,6 +358,9 @@ local function read(sql, escapes)
   reader:push()
   local i = 1
   while i <= n do i = reader:token(i) + 1 end
+  for _, mark in ipairs(reader.unsure) do
+    if #reader.found[mark] == 0 then reader.found[mark][1] = M.UNKNOWN end
+  end
   return reader.found
 end
 

@@ -286,7 +286,8 @@ function SmtpTransport:send(message)
     self:_cmd(stream, "DATA", 354)
     stream.write(SmtpTransport.dot_stuff(message:to_mime()) .. "\r\n.\r\n")
     self:_expect(stream, 250)
-    self:_cmd(stream, "QUIT", 221)
+    -- The mail is on its way: a server that hangs up now is no failure, or the queue would send it again
+    pcall(self._cmd, self, stream, "QUIT", 221)
   end)
   if stream.close then pcall(stream.close) end
   if not ok then error(err, 0) end

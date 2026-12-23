@@ -22,7 +22,7 @@ M.SAVE_INTERVAL_MS = 1000
 
 local MASK = "••••••••"
 M.MASK = MASK
-local MAX_BODY, MAX_PREVIEW, MAX_TEXT = 4096, 512, 1024
+local MAX_BODY, MAX_PREVIEW, MAX_TEXT, MAX_SQL = 4096, 512, 1024, 100000
 
 local SENSITIVE_HEADERS = {
   cookie = true, ["set-cookie"] = true, authorization = true,
@@ -275,7 +275,8 @@ function Secrets:query(q)
   end
   return {
     connection = q.connection or "default",
-    sql = Mask.addresses(self:forget(sql), true),
+    -- (a statement of megabytes isn't kept whole; the known secrets go before the cut, which could leave half of one)
+    sql = Mask.addresses(cut(self:forget(sql:sub(1, MAX_SQL + 4096)), MAX_SQL), true),
     bindings = bindings,
     durationMs = q.durationMs or 0,
     rows = q.rows or 0,

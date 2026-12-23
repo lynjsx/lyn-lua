@@ -438,11 +438,11 @@ function M.impersonator_id()
   return v
 end
 
--- An account for the tools that list them: no secrets, and "id" also when the id column has another name
+-- An account for the tools that list them: no secrets, and as its "id" what the id column holds, whatever its name
 function M.account(row)
   if type(row) ~= "table" then return nil end
   local out = M.public_row(row)
-  if out.id == nil then out.id = row[config.id_column] end
+  if row[config.id_column] ~= nil then out.id = row[config.id_column] end
   return out
 end
 local account = M.account
@@ -455,15 +455,18 @@ end
 -- The accounts Studio can switch to: those of accounts_resolver, or the first ones of the users table
 function M.impersonatable_accounts(limit)
   limit = limit or 50
-  local rows = {}
+  local rows, own_table = {}, false
   if type(config.accounts_resolver) == "function" then
     rows = config.accounts_resolver(limit) or {}
   elseif has_users_table() then
+    own_table = true
     rows = require("lyn.db.db").table(config.table, config.connection):order_by(config.id_column, "asc"):limit(limit):get()
   end
   local out = {}
   for _, row in ipairs(rows) do
-    if type(row) == "table" and #out < limit then out[#out + 1] = account(row) end
+    local found = #out < limit and account(row)
+    -- (nobody can sign in as an account without an id)
+    if found and found.id ~= nil and not (own_table and row[config.id_column] == nil) then out[#out + 1] = found end
   end
   return out
 end

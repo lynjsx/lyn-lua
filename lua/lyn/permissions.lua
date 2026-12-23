@@ -614,8 +614,10 @@ end
 
 function M.assign_role_to_user(user_id, role_id_or_slug)
   M.ensure_tables(connection)
-  local rid = existing_id("lyn_roles", "Role", role_id_or_slug)
-  Db.execute("INSERT OR IGNORE INTO lyn_user_roles (user_id, role_id) VALUES (?, ?)", { id_text(user_id), rid }, connection)
+  in_transaction(function()
+    local rid = existing_id("lyn_roles", "Role", role_id_or_slug)
+    Db.execute("INSERT OR IGNORE INTO lyn_user_roles (user_id, role_id) VALUES (?, ?)", { id_text(user_id), rid }, connection)
+  end)
   M.clear_cache()
 end
 
@@ -701,8 +703,10 @@ end
 
 function M.add_user_to_group(user_id, group_id_or_slug)
   M.ensure_tables(connection)
-  local gid = existing_id("lyn_user_groups", "User group", group_id_or_slug)
-  Db.execute("INSERT OR IGNORE INTO lyn_user_group_members (group_id, user_id) VALUES (?, ?)", { gid, id_text(user_id) }, connection)
+  in_transaction(function()
+    local gid = existing_id("lyn_user_groups", "User group", group_id_or_slug)
+    Db.execute("INSERT OR IGNORE INTO lyn_user_group_members (group_id, user_id) VALUES (?, ?)", { gid, id_text(user_id) }, connection)
+  end)
   M.clear_cache()
 end
 

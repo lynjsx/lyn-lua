@@ -31,12 +31,12 @@ local function address(word)
   if not before then return nil end
   local scheme = before:match("^.-://()")
   if scheme then return before:sub(1, scheme - 1) .. M.TEXT .. after end
-  -- The first colon with something behind it; not the one of {"to":"ann@x.example"}
+  -- The first colon with something behind it; not one after a quote, as in {"id":7,"to":"ann@x.example"}
   local colon = 0
   while true do
     colon = before:find(":", colon + 1, true)
     if not colon then return nil end
-    if colon < #before and before:sub(colon - 1, colon + 1) ~= '":"' then
+    if colon < #before and not before:find("^[\"']", colon - 1) then
       local user = colon
       while user > 1 and not before:find("^[\"'`(<%[{=,;]", user - 1) do user = user - 1 end
       return before:sub(1, user - 1) .. M.TEXT .. after

@@ -66,6 +66,15 @@ T.test("live: a payload arrives as it was written, whatever it is", function()
   end)
 end)
 
+T.test("live: without a database, two events of one moment have an id each, in their order", function()
+  Lyn.reset_all()
+  local now = fs.hrtime_ms
+  fs.hrtime_ms = function() return 1.8e12 end
+  local ok, a, b = pcall(function() return Live.publish("x", 1), Live.publish("x", 2) end)
+  fs.hrtime_ms = now
+  T.ok(ok and b.id > a.id, ok and a.id .. " " .. b.id or a)
+end)
+
 T.test("live/send: what it refuses, in the contract's order", function()
   with_boot("Live.channel('orders:{id}', true)", function(t)
     Db.connect("sqlite::memory:")
@@ -277,6 +286,27 @@ T.test("schedules/run: nobody is signed in there, and no transaction stays open"
   end, '{ "bootstrap": "app/boot.lua", "database": "app.sqlite" }')
 end)
 
+T.test("schedules: a task that leaves a transaction open doesn't take the next one into it", function()
+  with_boot(nil, function()
+    Db.connect("sqlite::memory:")
+    Db.statement("CREATE TABLE notes (n INTEGER)")
+    Schedule.call("leaves", function() Db.statement("BEGIN") Db.statement("INSERT INTO notes VALUES (1)") end)
+    Schedule.call("next", function() Db.statement("INSERT INTO notes VALUES (2)") end)
+    local ran = Schedule.run_due()
+    T.same({ ran[1].status, ran[2].status, Db.transaction_level() }, { "ok", "ok", 0 })
+    T.same(Db.select("SELECT n FROM notes"), { { n = 2 } })
+  end)
+end)
+
+T.test("schedules: the next run on the day after the clocks change", function()
+  local Cron = require("lyn.schedule.cron_expression")
+  -- 2026-03-29 00:30 in Berlin (UTC+1); the 30th begins at 22:00 UTC, one hour earlier than 24 hours would say
+  local from = 1774740600
+  T.same(Cron.parse("15 0 30 3 *"):next_run_date(from, "Europe/Berlin"), 1774736100 + 86400)
+  -- 2026-10-25 has 25 hours: the 26th begins at 23:00 UTC
+  T.same(Cron.parse("15 0 26 10 *"):next_run_date(1792880100, "Europe/Berlin"), 1792880100 + 90000)
+end)
+
 T.test("schedules/run: a process that can't be started is a failed run, not an error of Studio", function()
   with_tasks(function(t, task, run, ran, dir)
     local Process = require("lyn.util.process")
@@ -340,6 +370,34 @@ T.test("schedules/run: one that goes on is left to itself, and isn't started aga
   end)
 end)
 
+T.test("schedules/run: an app that takes longer to start than Studio waits: the task runs all the same", function()
+  with_boot([[
+  if arg and tostring(arg[0]):find("lynlua", 1, true) then require("lyn.util.fs").sleep_ms(900) end
+  Schedule.call("late", function() require("lyn.util.fs").write_file(project.root .. "/ran", "x") end)
+]], function(t, _, dir)
+    local wait, studio = TaskRuns.WAIT_ALONE_MS, dir .. "/.lyn-cache/studio"
+    local function requests()
+      local n = 0
+      for _, name in ipairs(fs.list_dir(studio)) do if name:find("^run%-%x+%.json$") then n = n + 1 end end
+      return n
+    end
+    TaskRuns.WAIT_ALONE_MS = 100
+    local ok, answer = pcall(S.studio, t, "schedules/run", { id = "0:late" })
+    TaskRuns.WAIT_ALONE_MS = wait
+    T.ok(ok, answer)
+    T.same({ answer:json().status, requests(), fs.is_file(dir .. "/ran") }, { "running", 1, false })
+    local deadline = fs.hrtime_ms() + 15000
+    while (requests() > 0 or not fs.is_file(dir .. "/ran")) and fs.hrtime_ms() < deadline do fs.sleep_ms(20) end
+    T.same({ requests(), fs.is_file(dir .. "/ran") }, { 0, true }, "it ran, and left nothing behind")
+    -- One that died before its end leaves its request: gone a day later
+    fs.write_file(studio .. "/run-ab12.json", "{}")
+    fs.write_file(studio .. "/run-ab13.json", "{}")
+    fs.touch(studio .. "/run-ab12.json", os.time() - 90000)
+    T.same(S.studio(t, "schedules/run", { id = "0:late" }):json().status, "ran")
+    T.same({ fs.is_file(studio .. "/run-ab12.json"), fs.is_file(studio .. "/run-ab13.json") }, { false, true })
+  end)
+end)
+
 T.test("schedules/run: a second Run now of a task that may overlap is skipped too; the scheduler isn't in the way", function()
   with_tasks(function(t, task, run, ran, dir)
     T.same(task("clean-up").running, false)
@@ -377,6 +435,14 @@ T.test("schedules: runs of `lynlua schedule:run`, a task that is gone, and a fol
     local keys = ActivityStore.task_keys(Schedule.tasks())
     store:run_ended(store:run_started(keys[1]), "ran", 1.239, nil, keys)
     T.same({ store:runs()[other], store:runs()[keys[1]].last.durationMs }, { nil, 1.24 })
+
+    -- Of two runs of a task the one that started last counts, whichever ends last
+    local first = store:run_started(keys[1])
+    fs.sleep_ms(3)
+    local second = store:run_started(keys[1])
+    store:run_ended(second, "failed", 1, "the later one", keys)
+    store:run_ended(first, "ran", 9, nil, keys)
+    T.same(store:runs()[keys[1]].last.error, "the later one")
 
     -- A result file that isn't one is passed over
     fs.write_file(dir .. "/.lyn-cache/studio/schedule.json", '{"' .. keys[1] .. '":{"at":5},"' .. keys[2] .. '":"x"}')
@@ -555,6 +621,12 @@ T.test("mail: nothing is kept in production, elsewhere, when Studio isn't used a
     Mailer.send(message())
     T.same(count(), 1)
     S.with_env({ APP_ENV = "production" }, function()
+      local on = dir .. "/.lyn-cache/studio/on.json"
+      local kept = fs.read_file(on)
+      fs.write_file(on, "{}")
+      ActivityStore.new(dir .. "/.lyn-cache"):renew()
+      T.same(fs.read_file(on), "{}", "nor is it said that Studio is in use")
+      fs.write_file(on, kept)
       Mailer.send(message())
       store:renew()
       T.same(ActivityStore.keeping(), nil)

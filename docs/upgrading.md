@@ -292,6 +292,8 @@ Studio, the Admin Console, the project layout and `lyn.json` are now the same in
 | `app:admin({ prefix = ... })` raises unless it is a path on this site | next | Correct it |
 | `CronExpression:next_run_date` looks four years ahead (it was one), so the 29th of February is found | next | Nothing |
 | A task whose expression can't be read fails by itself; it ended the scheduler. A transaction that a task leaves open is rolled back before the next one | next | Nothing |
+| SMTP: a server that hangs up after it took a mail is no failure any more. The queue sent such a mail again | next | Nothing |
+| `Auth.impersonatable_accounts` gives what the configured `id_column` holds as `id`, also when the table has another column named `id`, and leaves out rows without one | next | Nothing |
 | Without a database, an event's id is a time in milliseconds (it was seconds, so a page could miss the second event of one) | next | Nothing |
 | With `ComponentRegistry.debug(true)`, only pages you open on this computer, at `localhost` or a loopback address, come with source maps, and no cache may keep them. Everybody got them, and they hold your `.lynl` files whole | next | Nothing |
 

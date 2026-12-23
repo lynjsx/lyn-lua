@@ -272,6 +272,9 @@ local function demo_of(lua, opts)
 end
 
 T.test("a demo's code gets no files, programs, environment, FFI or bytecode", function()
+  -- (a function that works, as a component can have it in its source)
+  local BYTECODE = string.dump(function() return 1 end):gsub(".", function(c) return ("\\%03d"):format(c:byte()) end)
+  T.contains(demo_of("local x = load('return 5')()"), ">5</p>", "text is fine")
   S.with_env({ LYN_DEMO_SECRET = "top-secret" }, function()
     for what, code in pairs({
       io = "local x = type(io)", execute = "local x = type(os.execute)", getenv = "local x = type(os.getenv)",
@@ -280,7 +283,8 @@ T.test("a demo's code gets no files, programs, environment, FFI or bytecode", fu
       dofile = "local x = type(dofile)", module = "local x = type(package)", setfenv = "local x = type(setfenv)",
       getfenv = "local x = type(getfenv)",
       fs = "local x = pcall(function() return require('lyn.util.fs').read_file('/etc/passwd') end) and 'got' or 'nil'",
-      bytecode = "local x = load('\\27LJ\\2') and 'got' or 'nil'",
+      bytecode = "local x = load(\"" .. BYTECODE .. "\") and 'got' or 'nil'",
+      bytecode_text = "local x = loadstring(\"" .. BYTECODE .. "\") and 'got' or 'nil'",
     }) do
       T.contains(demo_of(code), ">nil</p>", what)
     end
@@ -312,6 +316,21 @@ T.test("while a demo's code runs, the operating system opens nothing for it", fu
     .. "  return <b onClick={function() n = n + 1; on = not on end}>{label}{on and <i>{math.floor(n / 2)}</i>}{children}</b>\nend",
     'function Demo()\n  if is_allowed("x") then return <p>no</p> end\n  Page.title("Shown")\n  return <Badge text="hello"><u>{number_format(1234.5, 1)}</u></Badge>\nend', "T"),
     "1,234.5")
+end)
+
+T.test("a demo's process gets a few variables, and none of the app's", function()
+  local Process = require("lyn.util.process")
+  local spawn_apart, got = Process.spawn_apart, nil
+  function Process.spawn_apart(argv, opts)
+    got = {}
+    for name in pairs(opts.env) do got[#got + 1] = name end
+    return spawn_apart(argv, opts)
+  end
+  local ok, err = pcall(S.with_env, { APP_KEY = ("k"):rep(32), DATABASE_URL = "x" }, function() demo_of("local x = 1") end)
+  Process.spawn_apart = spawn_apart
+  T.ok(ok, err)
+  local allowed = { HOME = true, TMPDIR = true, LANG = true, LC_ALL = true, TZ = true, LD_LIBRARY_PATH = true, DYLD_LIBRARY_PATH = true }
+  for _, name in ipairs(got) do T.ok(allowed[name], name) end
 end)
 
 T.test("a demo that runs on, prints on or fails is stopped, and says so", function()

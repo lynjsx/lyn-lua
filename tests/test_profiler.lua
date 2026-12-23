@@ -290,6 +290,16 @@ T.test("profiler: which column each ? of a statement belongs to", function()
     { [=[SELECT ?, secret FROM t WHERE x->>'a' = ? AND data ?? 'k' AND e = ?]=], [=[ x e]=] },
     { [=[SELECT '?', "a?", `b?` FROM t WHERE a = $$ ? $$ AND b = $x$ ? $$ $x$ AND c = ? /* ? */ -- ?]=], [=[c]=] },
     { ")) ] END , ? (", "" },
+    -- Several columns at once, by their place where it tells
+    { "SELECT * FROM t WHERE (secret, a) = (?, ?) AND b = ?", "secret a b" },
+    { "SELECT * FROM t WHERE (secret, a) IN ((?, ?), (?, ?)) AND b = ?", "secret a secret a b" },
+    { "SELECT * FROM t WHERE (?, ?) = (secret, a)", "secret+a secret+a" },
+    { "SELECT * FROM t WHERE (a, secret) = (SELECT ?, ? FROM u WHERE n = ?)", "a secret secret+n" },
+    { "SELECT * FROM t WHERE (a) = (?) AND ((secret, a)) = (?, ?)", "a secret+a secret+a" },
+    { "UPDATE t SET (a, secret) = (?, ?), b = ?", "a secret b" },
+    { "SELECT * FROM t WHERE COALESCE(secret, '') = ? AND COALESCE(secret, a) = LOWER(?) AND ? = COALESCE(a, secret)", "secret secret+a a+secret" },
+    { "UPDATE t SET tags = ARRAY[?, ?], secret = ARRAY[?]", "tags tags secret" },
+    { "INSERT INTO t (a, secret) WITH u AS (SELECT ?) SELECT x, ? FROM u", "? secret" },
   }) do
     local sql, expected = case[1], case[2]
     -- (an unread one says "?" for each: the count is that of the names expected)
@@ -308,6 +318,18 @@ T.test("profiler: which column each ? of a statement belongs to", function()
   T.eq(columns("-- nobody ends this", 0), "")
   T.eq(columns("SELECT 1 /* nor this ?", 0), "")
   T.eq(columns("SELECT 'nor this ?", 1), "")
+
+  -- One with more names than are kept, and those that would take for ever
+  local names = {}
+  for i = 1, 30 do names[i] = "c" .. i end
+  T.contains(columns("SELECT 1 WHERE f(" .. table.concat(names, ", ") .. ", secret) = ?", 1), "c20+?")
+  T.contains(columns("SELECT 1 WHERE ? = " .. table.concat(names, " + ") .. " + secret", 1), "c20+?")
+  local since = os.clock()
+  for _, sql in ipairs({ ("? + "):rep(20000) .. ("f(a,b,c,d,e,f)+"):rep(5000), (("("):rep(400) .. "a,b,?" .. (")"):rep(400) .. "="):rep(200),
+    "(a,b) IN (" .. ("(?,?),"):rep(20000) .. "(?,?))", ("CASE WHEN ? THEN "):rep(11000) }) do
+    Placeholders.columns(sql, select(2, sql:gsub("%?", "")))
+  end
+  T.ok(os.clock() - since < 5, os.clock() - since)
 
   local many = Placeholders.columns("INSERT INTO t (a, secret) VALUES " .. ("(?, ?),"):rep(5000) .. "(1, 2) -- '" .. ("x"):rep(50000), 10000)
   T.same({ #many, many[9999][1], many[10000][1] }, { 10000, "a", "secret" })
@@ -363,4 +385,19 @@ T.test("profiler: the password of an address in a body, a header, an answer and 
     T.contains(entry.response.preview, '@cache.example","cc":"bob@x.example')
     T.contains(entry.error, "@cache.example")
   end)
+end)
+
+T.test("profiler: a statement of megabytes isn't kept whole, nor half of a secret in it", function()
+  local profiler = Profiler.new(nil)
+  local function kept(sql)
+    local request = Request.new({ method = "POST", uri = "/", headers = { ["Content-Type"] = "application/json" }, body = '{"password":"hunter2-secret"}' })
+    profiler:record(request, Response.html("ok"), {}, { { sql = sql, bindings = {} } }, 1)
+    return profiler:entries()[1].queries[1].sql
+  end
+  local text = kept("SELECT '" .. ("é"):rep(1000000) .. "'")
+  T.ok(#text <= 100003 and str.utf8_valid(text), #text)
+  T.eq(text:sub(-3), "…")
+  text = kept(("x"):rep(100000 - 7) .. "hunter2-secret and more")
+  T.ok(not text:find("hunt", 1, true), text:sub(-40))
+  T.eq(kept("SELECT 'hunter2-secret'"), "SELECT '" .. MASK .. "'")
 end)

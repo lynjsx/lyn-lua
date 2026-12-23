@@ -188,6 +188,14 @@ T.test("a process apart: its output, errors and end; and the limits on time, out
   -- One that closes its output, or leaves a child behind that holds it, isn't waited for longer
   T.same({ run("io.stdout:close() io.stderr:close() while true do end", { seconds = 0.5, bytes = 1000 }) }, { nil, "time" })
   T.ok(fs.hrtime_ms() - since < 10000)
+  -- What a process that is stopped has started ends with it
+  local marks = fs.mkdtemp("lyn-children")
+  local _, why, dir = apart(("os.execute('(sleep 1; echo x > %s/late) & echo $! > %s/pid') while true do end"):format(marks, marks), { seconds = 0.4, bytes = 1000 })
+  fs.rm_rf(dir)
+  T.same({ why, fs.read_file(marks .. "/pid") ~= nil }, { "time", true })
+  fs.sleep_ms(1300)
+  T.same(fs.is_file(marks .. "/late"), false)
+  fs.rm_rf(marks)
   T.contains(T.err(function() Process.spawn_apart({ "/no/such/program" }, { pipes = true }) end), "Could not start /no/such/program")
   -- (fast, and long before the time is over, also on a slow computer)
   T.same({ run("local all, ffi = {}, require('ffi') for i = 1, 64 do all[i] = ffi.new('char[?]', 16777216) ffi.fill(all[i], 16777216, 1) end "

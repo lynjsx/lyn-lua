@@ -78,14 +78,25 @@ local function forget_ended()
   end
 end
 
+-- What runs that never came to their end have left of themselves
+local function sweep(dir)
+  for _, name in ipairs(fs.list_dir(dir)) do
+    local file = name:find("^run%-%x+%.json$") and fs.join(dir, name)
+    local st = file and fs.stat(file)
+    if st and st.mtime < os.time() - 86400 then fs.remove(file) end
+  end
+end
+
 -- Runs the task and waits for its end, but not for longer than wait_ms
 function M.run(project, id, wait_ms)
   forget_ended()
   -- The id goes in a file and the result comes back in it: a name can have characters a command line can't
   local dir = fs.join(project:cache_path(), "studio")
   if not fs.own_folder(dir) then return failed("The task didn't run: the folder " .. dir .. " can't be written to") end
+  sweep(dir)
   local file = fs.join(dir, "run-" .. crypto.random_hex(12) .. ".json")
-  local written, why = fs.write_new_file(file, json.encode({ id = id }), fs.PRIVATE_FILE_MODE)
+  local till = fs.hrtime_ms() + wait_ms
+  local written, why = fs.write_new_file(file, json.encode({ id = id, ["until"] = till }), fs.PRIVATE_FILE_MODE)
   if not written then return failed("The task didn't run: " .. why) end
   io.stdout:flush() -- (what the task prints goes to the server's log, after what is there)
   local started, pid = pcall(Process.spawn, { Process.luajit(), command(), "schedule:run", "--dir=" .. project.root, "--studio=" .. file })
@@ -93,15 +104,17 @@ function M.run(project, id, wait_ms)
     fs.remove(file)
     return failed("The task didn't run: " .. Mask.message(pid))
   end
-  local till, code = fs.hrtime_ms() + wait_ms, nil
+  local code
   repeat
     code = Process.exited(pid)
     if not code then fs.sleep_ms(10) end
   until code or fs.hrtime_ms() > till
   local result = json.decode(fs.read_file(file) or "", { null_value = json.null })
-  fs.remove(file) -- and a process that goes on finds out that nobody waits for its result
+  local ended = type(result) == "table" and result.status
+  -- (one that goes on may not have read it yet, when the app is slow to start: it deletes the file itself)
+  if code or ended then fs.remove(file) end
   if not code then left[pid] = true end
-  if type(result) == "table" and result.status then return result end
+  if ended then return result end
   if not code then return { ok = true, status = "running", durationMs = json.null, error = json.null } end
   return failed("The task ended its process (" .. (code > 128 and "signal " .. code - 128 or "exit code " .. code) .. ")")
 end
@@ -109,8 +122,10 @@ end
 -- What the process of run() does, after app/boot.lua has registered the tasks
 function M.child(project, file)
   local request = json.decode(fs.read_file(file) or "")
-  local id = type(request) == "table" and request.id
+  request = type(request) == "table" and request or {}
+  local id = request.id
   local function answer(result)
+    if fs.hrtime_ms() > (tonumber(request["until"]) or 0) then return fs.remove(file) end -- nobody waits for it
     local f = io.open(file, "r+b") -- (not made again when Studio has stopped waiting and deleted it)
     if not f then return end
     local text = json.encode(result)
