@@ -10,7 +10,8 @@
 --     and a folder copied to a server would go on collecting mail there;
 --   * the process is one of the `lynlua` commands that serve or work (keep_in()), not a test run.
 --
--- Keeping never changes what the app does: every failure here is silent, and no lock is waited for longer than 100 ms.
+-- Keeping never changes what the app does: every failure here is silent, and no lock is waited for longer than half
+-- a second.
 local Env = require("lyn.config.env")
 local Mask = require("lyn.dev.mask")
 local Text = require("lyn.dev.text")
@@ -25,7 +26,7 @@ M.__index = M
 local SECONDS = 86400
 local MAILS, MAIL_BYTES, BODY_BYTES = 50, 8 * 1024 * 1024, 256 * 1024
 local ITEMS = 100 -- addresses, headers and attachments of a mail
-local LOCK_MS = 100
+local LOCK_MS = 500 -- enough on a busy computer too; a task isn't held up for longer
 local DIED = "The task's process ended before it finished"
 
 function M.new(cache_dir)

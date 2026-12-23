@@ -455,6 +455,34 @@ T.test("schedules/run: a second Run now of a task that may overlap is skipped to
   end)
 end)
 
+T.test("schedules: a run is noted when another process has the lock for a moment, and not waited for long", function()
+  S.with_project({}, function(dir)
+    local store = ActivityStore.new(dir)
+    store:renew()
+    local key, sleep = ("a"):rep(40), fs.sleep_ms
+    local function ended(status, held_ms)
+      local held = assert(fs.flock_try(dir .. "/studio/schedule.lock"))
+      local began = fs.hrtime_ms()
+      fs.sleep_ms = function(ms)
+        sleep(ms)
+        if held and fs.hrtime_ms() - began >= held_ms then
+          fs.flock_unlock(held)
+          held = nil
+        end
+      end
+      local ok, err = pcall(store.run_ended, store, store:run_started(key), status, 1, nil, { key })
+      fs.sleep_ms = sleep
+      if held then fs.flock_unlock(held) end
+      T.ok(ok, err)
+      return fs.hrtime_ms() - began
+    end
+    ended("ran", 200) -- (as on a busy computer)
+    T.same(store:runs()[key].last.status, "ran")
+    T.ok(ended("failed", 60000) < 2000, "half a second at most")
+    T.same(store:runs()[key].last.status, "ran", "(then what it did isn't noted)")
+  end)
+end)
+
 T.test("schedules: runs of `lynlua schedule:run`, a task that is gone, and a folder that can't be written", function()
   with_tasks(function(t, task, run, _, dir, app)
     S.studio(t, "schedules"):assert_ok() -- (Studio is in use)
