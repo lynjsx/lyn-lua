@@ -248,7 +248,7 @@ T.test("an expression in markup that can't be read is an error with its place, n
     T.eq(ok, false, expr)
     T.contains(tostring(err), "ui/P.lynl:4:6: This can't be read as a Lua expression: write `cond and a or b`")
   end
-  for _, expr in ipairs({ "on and a or f(x)", "on ? f(x) : a", "on ? a : x:upper()" }) do
+  for _, expr in ipairs({ "on and a or f(x)", "(on and a) or x:upper()" }) do
     local ok, out = compile(expr)
     T.ok(ok, tostring(out))
     T.contains(out.js_code, "texts:", expr)

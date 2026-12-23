@@ -301,7 +301,7 @@ Studio, the Admin Console, the project layout and `lyn.json` are now the same in
 | An app that doesn't start, and a migration that fails, end the command with one line that names the file and exit code 1, without a stack | next | Nothing |
 | `queue:retry` without a number or `--all` is an error; `queue:failed` prints `[]` when there are none (it was `{}`) | next | Nothing |
 | `Message:header("Cc", ...)`, `Bcc`, `To`, `Reply-To`, `From` and `Subject` do what `:cc()`, `:bcc()` and the others do. A `Bcc` was shown to everyone and not delivered. A header name with a space or a colon raises | next | Nothing |
-| `Outbound` and `validate_url` refuse `http://localhost./` and `http://127.0.0.1./` as they refuse the names without the dot | next | Nothing |
+| `Outbound.validate_url` refuses `http://localhost./` as it refuses `http://localhost/` (the call itself was refused before, after the name was looked up) | next | Nothing |
 | The rules `integer` and `numeric` refuse text with a line break or a tab in it | next | Nothing |
 | A page takes the number of the last live event before it reads its values. An event between the two was lost | next | Nothing |
 | What an error tells (its message, file, source, stack, SQL and headers) goes only to a browser on this computer, by the rule of Lyn Studio, whatever `debug` says; passwords in it are hidden. Others get a plain `500` | next | Read the terminal, or open the page on the computer that runs the server. [The error page](hot-reloading.md#ignition-style-dev-error-page-lyndeverror_page) |

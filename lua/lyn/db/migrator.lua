@@ -42,11 +42,13 @@ end
 local function named(file, fn, ...)
   local ok, a, b = pcall(fn, ...)
   if ok then return a, b end
-  if type(a) == "table" then
-    if type(a.message) == "string" then a.message = file .. ": " .. a.message end
-    error(a, 0)
+  local function with_file(message)
+    local at_line = message:match("^[^\n:]*" .. file:gsub("%p", "%%%0") .. "(:%d+: .*)$") -- (after a path that Lua may shorten)
+    return at_line and file .. at_line or file .. ": " .. message
   end
-  error(file .. ": " .. tostring(a), 0)
+  if type(a) ~= "table" then error(with_file(tostring(a)), 0) end
+  if type(a.message) == "string" then a.message = with_file(a.message) end
+  error(a, 0)
 end
 
 local function load_migration(path)
