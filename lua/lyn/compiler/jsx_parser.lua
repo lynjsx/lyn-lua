@@ -120,7 +120,6 @@ local function looks_like_jsx_start(src, pos)
   return after == "" or after == " " or after == "\t" or after == "\r" or after == "\n" or after == ">" or after == "/"
 end
 
--- Read a braced { ... } expression inside JSX, recursively extracting any nested JSX inside it!
 local function create_extractor(src, path)
   local len = #src
   local nodes = {}
@@ -128,47 +127,6 @@ local function create_extractor(src, path)
 
   local parse_jsx_element
   local extract_segment
-
-  local function read_braced_expr(start_brace)
-    -- start_brace points to '{'
-    local i = start_brace + 1
-    local depth = 1
-    while i <= len and depth > 0 do
-      local ch = src:sub(i, i)
-      if ch == "'" or ch == '"' then
-        i = scan_quoted_string(src, i)
-      elseif ch == "-" and src:sub(i, i + 1) == "--" then
-        local lb = scan_long_bracket(src, i + 2)
-        if lb then
-          i = lb
-        else
-          local nl = src:find("\n", i + 2, true)
-          i = nl and (nl + 1) or (len + 1)
-        end
-      elseif ch == "/" and src:sub(i, i + 1) == "/*" then
-        local close = src:find("*/", i + 2, true)
-        if not close then
-          CompileError.raise("Unterminated JSX comment", src, i, path)
-        end
-        i = close + 2
-      elseif ch == "[" and src:match("^%[=*%[", i) then
-        i = scan_long_bracket(src, i)
-      elseif ch == "{" then
-        depth = depth + 1
-        i = i + 1
-      elseif ch == "}" then
-        depth = depth - 1
-        if depth == 0 then
-          local raw_expr = src:sub(start_brace + 1, i - 1)
-          return raw_expr, start_brace + 1, i + 1
-        end
-        i = i + 1
-      else
-        i = i + 1
-      end
-    end
-    CompileError.raise("Unterminated '{' expression in JSX", src, start_brace, path)
-  end
 
   -- {name -- a comment after it
   --  }: what follows the code where it is put would be in the comment
@@ -179,18 +137,21 @@ local function create_extractor(src, path)
     return last and code:sub(1, last.e) or code
   end
 
-  local function parse_expr_with_nested_jsx(raw_expr, base_offset)
-    if is_empty_or_comment_expr(raw_expr) then
-      return { kind = "comment", code = "", offset = base_offset, jsx = {} }
+  -- The { ... } that starts at start_brace, and the place after it. Read in one go with the markup in it: only there
+  -- it is known that the ' of <p>don't</p> is text
+  local function read_braced_expr(start_brace)
+    local base_offset = start_brace + 1
+    local sub_code, sub_nodes, close = extract_segment(src:sub(base_offset), base_offset, start_brace)
+    if is_empty_or_comment_expr(src:sub(base_offset, close - 1)) then
+      return { kind = "comment", code = "", offset = base_offset, jsx = {} }, close + 1
     end
-    local sub_code, sub_nodes = extract_segment(raw_expr, base_offset)
     return {
       kind = "expr",
       code = str.trim(without_last_comment(sub_code)),
       raw_code = sub_code,
       offset = base_offset,
       jsx = sub_nodes,
-    }
+    }, close + 1
   end
 
   parse_jsx_element = function(start_pos)
@@ -231,8 +192,7 @@ local function create_extractor(src, path)
           break
         elseif ch == "{" then
           -- Spread attribute check
-          local raw_expr = read_braced_expr(i)
-          if str.trim(raw_expr):sub(1, 3) == "..." then
+          if src:find("^{%s*%.%.%.", i) then
             CompileError.raise("JSX spread attributes ({...props}) are not supported", src, i, path)
           end
           CompileError.raise("Unexpected '{' in JSX opening tag <" .. tag .. ">", src, i, path)
@@ -278,8 +238,7 @@ local function create_extractor(src, path)
               }
               i = vend + 1
             elseif vch == "{" then
-              local raw_expr, expr_off, next_i = read_braced_expr(i)
-              local parsed = parse_expr_with_nested_jsx(raw_expr, expr_off)
+              local parsed, next_i = read_braced_expr(i)
               if parsed.kind == "comment" or parsed.code == "" then
                 CompileError.raise("Empty expression in attribute '" .. attr_name .. "'", src, i, path)
               end
@@ -384,8 +343,7 @@ local function create_extractor(src, path)
           end
         elseif ch == "{" then
           flush_text()
-          local raw_expr, expr_off, next_i = read_braced_expr(i)
-          local parsed = parse_expr_with_nested_jsx(raw_expr, expr_off)
+          local parsed, next_i = read_braced_expr(i)
           if parsed.kind ~= "comment" then
             children[#children + 1] = parsed
           end
@@ -426,13 +384,15 @@ local function create_extractor(src, path)
     return node, i
   end
 
-  extract_segment = function(segment, base_offset)
+  -- With `brace`, the segment is what follows that `{`: the segment ends at its `}`, whose place is the third result
+  extract_segment = function(segment, base_offset, brace)
     local slen = #segment
     local out = {}
     local seg_nodes = {}
     local i = 1
     local last_tok = ""
     local last_tok_is_kw = false
+    local depth = 0
 
     local function can_start_jsx()
       if last_tok_is_kw then
@@ -447,6 +407,13 @@ local function create_extractor(src, path)
         local _, ws_end = segment:find("^[ \t\r\n]+", i)
         out[#out + 1] = segment:sub(i, ws_end)
         i = ws_end + 1
+      elseif brace and ch == "}" and depth == 0 then
+        return table.concat(out), seg_nodes, base_offset + i - 1
+      elseif brace and ch == "/" and segment:sub(i, i + 1) == "/*" then
+        local _, close = segment:find("*/", i + 2, true)
+        if not close then CompileError.raise("Unterminated JSX comment", src, base_offset + i - 1, path) end
+        out[#out + 1] = segment:sub(i, close)
+        i = close + 1
       elseif ch == "-" and segment:sub(i, i + 1) == "--" then
         local lb = scan_long_bracket(segment, i + 2)
         if lb then
@@ -511,6 +478,7 @@ local function create_extractor(src, path)
           last_tok_is_kw = false
           i = i + 2
         else
+          if ch == "{" then depth = depth + 1 elseif ch == "}" then depth = depth - 1 end
           out[#out + 1] = ch
           last_tok = ch
           last_tok_is_kw = false
@@ -518,6 +486,7 @@ local function create_extractor(src, path)
         end
       end
     end
+    if brace then CompileError.raise("Unterminated '{' expression in JSX", src, brace, path) end
     return table.concat(out), seg_nodes
   end
 

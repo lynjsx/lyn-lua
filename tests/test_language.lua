@@ -79,12 +79,13 @@ require "zero"
 local text = here
       </p>
       <input pattern="\d+" />
+      {double(1) == 2 and <i>it's {/* don't } */}"</i>}
       <button onClick={function() answer = double(2); own = secret(1) end}>{answer}{own}</button>
     </main>
   )
 end
 ]==] })
-  for _, part in ipairs({ "<b>5|none</b><b>8|x</b>", "require &quot;zero&quot; local text = here</p>", [[pattern="\d+"]] }) do
+  for _, part in ipairs({ "<b>5|none</b><b>8|x</b>", "<i>it&#039;s &quot;</i>", "require &quot;zero&quot; local text = here</p>", [[pattern="\d+"]] }) do
     T.ok(out:find(part, 1, true), part .. " in " .. out)
   end
 end)
