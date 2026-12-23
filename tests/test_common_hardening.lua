@@ -597,6 +597,15 @@ T.test("H-29 uploads: extension from content, names sanitized", function()
   T.eq(UploadedFile.fake("d.pdf", "%PDF-1.7 ..."):safe_extension(), "pdf")
   T.eq(UploadedFile.sanitize_name("../../.ev\1il\r\n.txt"), "evil.txt")
   T.eq(UploadedFile.sanitize_name("..."), "upload.bin")
+  T.eq(UploadedFile.sanitize_name("a\n/b\\c.txt"), "c.txt")
+  -- A name of 400,000 characters costs no time: each of these took minutes when the time grew with its square
+  local started = os.clock()
+  for _, long in ipairs({ ("a"):rep(400000), ("."):rep(400000) .. "a", ("/"):rep(400000) .. "a", "a" .. (" "):rep(400000) .. "b" }) do
+    local _, files = UploadedFile.parse_multipart("multipart/form-data; boundary=XX",
+      '--XX\r\nContent-Disposition: form-data; name="f"; filename="' .. long .. '"\r\n\r\nx\r\n--XX--\r\n')
+    T.ok(#files.f.name <= 200)
+  end
+  T.ok(os.clock() - started < 5, "long file names took " .. (os.clock() - started) .. " s")
   Lyn.Storage.reset()
   Lyn.Storage.fake("local")
   local rel = png:store("avatars")
