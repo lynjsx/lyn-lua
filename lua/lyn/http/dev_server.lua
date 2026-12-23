@@ -132,6 +132,7 @@ M.HEADER_TIMEOUT_MS = 10000   -- the whole request head
 M.BODY_IDLE_TIMEOUT_MS = 10000 -- between two pieces of a body
 M.REQUEST_TIMEOUT_MS = 60000  -- the whole request
 M.WRITE_IDLE_TIMEOUT_MS = 10000 -- a response whose reader takes nothing
+M.MAX_MISSED = 1000           -- events a Live stream begins with
 M.MAX_COPIES = 4              -- requests answered apart at a time (answer_apart)
 
 -- Only one of these may be sent; the others are lists and are joined.
@@ -517,15 +518,19 @@ function M:dispatch_request(cfd, req)
       self:write(cfd, full_response():to_http_bytes(false), true)
       return
     end
-    local since = str.decimal(req.query.since) or str.decimal(req:header("last-event-id")) or 0
-    -- (all that was missed: the stream goes on with what is new)
+    -- (a stream that is opened again repeats its address and says in the header how far it came)
+    local since = math.max(str.decimal(req.query.since) or 0, str.decimal(req:header("last-event-id")) or 0)
+    -- All that was missed: the stream goes on with what is new. A page that missed more than this gets the first of it
+    -- and no stream: it asks for the rest bit by bit, and the server has time for the others in between.
     local res_data = Live.since(channels, since, 50)
-    local more = res_data
-    while #more.events >= 50 do
-      more = Live.since(channels, more.cursor, 50)
+    local more, from = res_data, since
+    while #more.events >= 50 and #res_data.events < self.MAX_MISSED and more.cursor ~= from do
+      from = more.cursor
+      more = Live.since(channels, from, 50)
       for _, ev in ipairs(more.events) do res_data.events[#res_data.events + 1] = ev end
       res_data.cursor = more.cursor
     end
+    local too_many = #more.events >= 50
     local chunks = {
       "HTTP/1.1 200 OK\r\n",
       "Content-Type: text/event-stream; charset=utf-8\r\n",
@@ -542,7 +547,7 @@ function M:dispatch_request(cfd, req)
         chunks[#chunks + 1] = "id: " .. tostring(ev.id) .. "\ndata: " .. json.encode(ev) .. "\n\n"
       end
     end
-    if self:write(cfd, table.concat(chunks)) then
+    if self:write(cfd, table.concat(chunks), too_many) and not too_many then
       self.live_sse_clients[cfd] = { fd = cfd, channels = ch_set, names = channels, req = req, ip = req.ip, last_ping_ms = fs.hrtime_ms() }
     end
     return

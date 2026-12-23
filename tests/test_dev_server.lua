@@ -110,6 +110,18 @@ T.test("Live events reach the pages that read their channel, also what they miss
     for i = 1, 120 do Live.publish("news", { title = "missed " .. i .. "!" }) end
     local missed = t.says(t.ask("GET /_lyn/live?channels=news", SSE, "Last-Event-ID: " .. last), "missed 120!")
     T.eq(select(2, missed:gsub("missed %d+!", "")), 120)
+    -- One that missed more than a stream begins with gets the first of them and no stream: it asks for the rest
+    t.server.MAX_MISSED = 100
+    local cut = t.ask("GET /_lyn/live?channels=news&since=1", SSE, "Last-Event-ID: " .. last)
+    t.says(cut, "missed 100!")
+    t.step()
+    local first_part = cut.read(1)
+    T.eq(cut.closed, true)
+    T.eq(select(2, first_part:gsub("missed %d+!", "")), 100)
+    local ids = {}
+    for id in first_part:gmatch("id: (%d+)") do ids[#ids + 1] = id end
+    local rest = t.says(t.ask("GET /_lyn/live?channels=news&since=" .. ids[#ids]), "missed 120!")
+    T.eq(select(2, rest:gsub("missed %d+!", "")), 20)
     -- How many channels, and whose
     local many = {}
     for i = 1, 33 do many[i] = "c" .. i end
