@@ -191,3 +191,23 @@ T.test("the app starts with a mistake in its schedule, and `lynlua schedule:list
   T.contains(out, "Scheduled task 'wrong' failed: '25:00' isn't a time of the day")
   T.same(run("migrate"), 0)
 end)
+
+T.test("the next run is the first minute that is due, also where the clocks change", function()
+  local Cron = require("lyn.schedule.cron_expression")
+  -- 2026: the days around the changes in New York (8 March, 1 November) and on Lord Howe (half an hour, 5 April, 4 October)
+  for zone, starts in pairs({ ["America/New_York"] = { 1772841600, 1793404800 }, ["Australia/Lord_Howe"] = { 1775217600, 1790942400 } }) do
+    Cron.with_zone(zone, function()
+      for _, expression in ipairs({ "30 2 * * *", "45 1 * * *", "15 2 * * 7", "*/20 1-2 * * *" }) do
+        local cron = Cron.parse(expression)
+        for _, from in ipairs(starts) do
+          for _ = 1, 3 do
+            local minute = from + 60
+            while not cron:is_due(minute) do minute = minute + 60 end
+            T.eq(cron:next_run_date(from), minute, zone .. " " .. expression)
+            from = minute
+          end
+        end
+      end
+    end)
+  end
+end)
