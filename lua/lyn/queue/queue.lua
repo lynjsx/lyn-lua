@@ -25,6 +25,7 @@ local FAILED_JOB_COLUMNS = {
 
 function M.ensure_tables(connection)
   connection = connection or "default"
+  Db.look_for_replaced_file(connection)
   if tables_ready[connection] then return true end
   if not Db.has(connection) then return false end
   local stmts = {

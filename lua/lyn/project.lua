@@ -795,6 +795,9 @@ function M:freeze()
   return {}
 end
 
+-- Whether the source files are looked at no more
+function M:is_frozen() return self._frozen end
+
 function M:clear()
   self._frozen = false
   self._compiled = {}

@@ -9,6 +9,7 @@ local M = {}
 local configs = {}        -- name -> { dsn, wal, opts }
 local connections = {}    -- name -> driver instance
 local tx_depth = {}       -- name -> int
+local not_looked = {}     -- name -> driver instance whose file may have been replaced (look_for_replaced_files)
 local commit_hooks = {}   -- name -> list of { level, fn }
 local change_listeners = {} -- fn(name_or_nil): told when a connection is (re)connected, dropped or reset (B4)
 local query_log_enabled = false
@@ -90,12 +91,24 @@ end
 
 -- Before a request, a job or the scheduler's tasks: a database whose file was replaced (deleted and migrated anew, or a
 -- backup put in its place) is opened again by the next query. The open file is the old one, and what is written to it
--- would be lost. As long as no other file is there, the old one stays open.
+-- would be lost. As long as no other file is there, the old one stays open. (The disk is asked at that query: a request
+-- that uses no database doesn't look.)
 function M.look_for_replaced_files()
   for name, conn in pairs(connections) do
-    local file = conn.file_id and not M.in_transaction(name) and fs.stat(conn.path)
-    if file and file.id ~= conn.file_id then let_go(name) end
+    if conn.file_id and not M.in_transaction(name) then not_looked[name] = conn end
   end
+end
+
+-- What a module remembers of a database's tables (on_change) is for the file that was open: it calls this before it
+-- relies on that. M.connection does it for every query.
+function M.look_for_replaced_file(name)
+  name = named(name)
+  local conn = not_looked[name]
+  if not conn then return end
+  not_looked[name] = nil
+  if conn ~= connections[name] or M.in_transaction(name) then return end
+  local file = fs.stat(conn.path)
+  if file and file.id ~= conn.file_id then let_go(name) end
 end
 
 function M.connect(dsn_or_conn, opts)
@@ -174,6 +187,7 @@ end
 
 function M.connection(name)
   name = named(name)
+  if not_looked[name] then M.look_for_replaced_file(name) end
   if connections[name] then return connections[name] end
   if lost[name] then error("The database failed in this transaction, which can't go on", 0) end
   if configs[name] then
@@ -564,7 +578,7 @@ function M.disconnect(name)
     end
     configs = {}
     tx_depth, lost = {}, {}
-    commit_hooks = {}
+    commit_hooks, not_looked = {}, {}
     notify_change(nil)
   end
 end

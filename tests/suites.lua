@@ -18,6 +18,7 @@ return {
   "test_demo_sandbox",
   "test_profiler",
   "test_generators",
+  "test_requests_without_work",
   "test_dev_server",
   "test_app_http",
   "test_db_retry",

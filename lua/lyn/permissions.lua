@@ -28,6 +28,7 @@ local function remember_tables(conn) tables_ready[conn] = not Db.in_transaction(
 -- Whether there are roles to read. Reading never makes the tables: the first change does.
 local function has_roles()
   if not Db.has(connection) then return false end
+  Db.look_for_replaced_file(connection)
   if not tables_ready[connection] then
     local row = Db.select_one("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN ('"
       .. table.concat(TABLES, "', '") .. "')", nil, connection)
@@ -54,6 +55,7 @@ function M.is_connected() return Db.has(connection) end
 function M.ensure_tables(conn)
   conn = conn or connection
   if not Db.has(conn) then return false end
+  Db.look_for_replaced_file(conn)
   if tables_ready[conn] then return true end
   local stmts = {
     [[CREATE TABLE IF NOT EXISTS lyn_permission_objects (

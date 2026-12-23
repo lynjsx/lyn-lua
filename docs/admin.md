@@ -265,7 +265,7 @@ Lyn Lua discovers **Permission Objects** across your entire codebase automatical
 ### Exact SSR + Browser Enforcement Parity
 
 - **During SSR**: Unauthorized elements carrying `permission="..."` are **stripped completely** from the HTML before it leaves the server, and the `permission=` attribute is **never** leaked into the DOM!
-- **In the Browser**: Lyn Lua injects `<meta name="lyn-permissions" content='["tasks.create","tasks.move"]'>` for the signed-in user (automatically refreshed on SPA navigation!). Both `is_allowed("...")` and `isAllowed("...")` read this list and match exact keys, wildcards (`*`, `tasks.*`, `tasks:*`), and pipe-separated OR expressions.
+- **In the Browser**: Lyn Lua injects `<meta name="lyn-permissions" content='["tasks.create","tasks.move"]'>` for the signed-in user into pages whose browser code asks for a permission (automatically refreshed on SPA navigation!). Both `is_allowed("...")` and `isAllowed("...")` read this list and match exact keys, wildcards (`*`, `tasks.*`, `tasks:*`), and pipe-separated OR expressions.
 - **On the Server**: Never rely on UI hiding alone! Always pair `<button permission="tasks.delete">` with `-- @permission('tasks.delete')` on the server function so direct `POST /_lyn/rpc` or `curl` calls are enforced with HTTP `401` / `403`!
 
 ### Managing Roles, User Groups & Inspector Live (`/_lyn/admin#rbac/roles`)

@@ -45,6 +45,9 @@ local function coerce_param(val, pinfo)
   return val, true
 end
 
+-- Whether the page's browser code reads the list of permissions: others don't ask the database for it
+local function asks_for_permissions(js) return js:find("is_allowed", 1, true) ~= nil end
+
 -- Render a matched page route (or NotFound fallback) into an HTTP Response
 function M.render(project, route, route_params, req, opts)
   opts = opts or {}
@@ -146,7 +149,7 @@ function M.render(project, route, route_params, req, opts)
     if csrf and csrf ~= "" then
       metas[#metas + 1] = '<meta name="csrf-token" content="' .. Html.escape(csrf) .. '">'
     end
-    if Permissions.is_active() then
+    if asks_for_permissions(comp_js) and Permissions.is_active() then
       local eff = Permissions.effective_permissions()
       metas[#metas + 1] = '<meta name="lyn-permissions" content="' .. Html.escape(json.encode(json.array(eff))) .. '">'
     end
@@ -224,7 +227,7 @@ function M.render_component(component_fqn, props, opts)
   if opts.hot then
     metas[#metas + 1] = '<meta name="lyn-hmr" content="' .. Html.escape(opts.hmr_path or "/_lyn/hmr") .. '">'
   end
-  if Permissions.is_active() then
+  if asks_for_permissions(comp_js) and Permissions.is_active() then
     metas[#metas + 1] = '<meta name="lyn-permissions" content="' .. Html.escape(json.encode(json.array(Permissions.effective_permissions()))) .. '">'
   end
   if snap.head and snap.head ~= "" then metas[#metas + 1] = snap.head end

@@ -887,14 +887,14 @@ T.test("ui/crud: tables with other keys than a number called id", function()
       local function rows() return t:rpc(list, { "", key, "asc", 1, 15 }):assert_ok():json().result.items end
       t:get(route):assert_ok()
       T.same(t:rpc(save, { row, false }):assert_ok():json().result, true, tbl)
-      T.contains(t:rpc(save, { changed, "no such row" }):json().error, "This row is gone")
+      T.contains(t:rpc(save, { changed, "no such row" }):json().error, "Not saved: there is no #")
       t:get(route):assert_ok()
       local at = rows()[1][key]
       T.same(t:rpc(save, { changed, at }):assert_ok():json().result, true)
       T.same(#rows(), 1)
       for name, value in pairs(changed) do T.same(rows()[1][name], value, tbl .. "." .. name) end
-      T.same(t:rpc(delete, { "no such row" }):json().result, false)
-      T.same(t:rpc(delete, { { "x" } }):json().result, false)
+      T.contains(t:rpc(delete, { "no such row" }):json().error, "Not deleted: there is no #no such row any more")
+      T.contains(t:rpc(delete, { { "x" } }):json().error, "Not deleted: which row?")
       T.same(#rows(), 1)
       T.same(t:rpc(delete, { rows()[1][key] }):json().result, true)
       T.same(rows(), {})

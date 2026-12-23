@@ -172,6 +172,8 @@ Every file under `public/` is served at the same path (`public/img/logo.svg` is 
 
 Keep secrets out of `public/` anyway, and remember `public/` is copied as-is: anything you put there is public.
 
+With `lynlua serve --freeze` (or after `project:freeze()`), a page's own address (`/about`) is looked for in `public/` once and not again. Restart the app when you add a file at the address of a page.
+
 ### `app/boot.lua`
 
 ```lua

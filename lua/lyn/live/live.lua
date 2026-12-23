@@ -51,6 +51,7 @@ end
 
 function M.ensure_table(conn)
   conn = conn or connection
+  Db.look_for_replaced_file(conn)
   if tables_ready[conn] then return true end
   if not Db.has(conn) then return false end
   Db.execute([[

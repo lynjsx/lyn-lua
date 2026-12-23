@@ -95,6 +95,7 @@ function M.new(project, opts)
     _admin = nil,
     _profiler = nil,
     _live_sse_push = false,
+    _not_static = {}, -- addresses of pages and endpoints, for which public/ has no file (_answered_by)
   }, M)
 end
 
@@ -235,6 +236,14 @@ function M:serve_static(path)
     ["Content-Type"] = MIME_TYPES[ext] or "application/octet-stream",
     ["Cache-Control"] = self._hmr and "no-cache" or "public, max-age=3600",
   }, data)
+end
+
+-- public/ was asked first and has no file at this address. Once the project is frozen (`serve --freeze`), that is asked
+-- once for each address a route names in full (/about, not /posts/7): such a file comes with a deploy, not in between.
+function M:_answered_by(route, req)
+  if self.project:is_frozen() and route.path == req.path and (req.method == "GET" or req.method == "HEAD") then
+    self._not_static[req.path] = true
+  end
 end
 
 function M:handle_live(req)
@@ -463,7 +472,7 @@ function M:_handle(req_or_method, uri, headers, body)
 
       -- 7. Static files from public/
       if r.method == "GET" or r.method == "HEAD" then
-        local st_res = self:serve_static(r.path)
+        local st_res = not self._not_static[r.path] and self:serve_static(r.path)
         if st_res then
           route_info = { kind = "static", pattern = r.path, handler = "public" }
           return st_res
@@ -484,6 +493,7 @@ function M:_handle(req_or_method, uri, headers, body)
       local ep, ep_params, allowed_methods = rt:match_endpoint(r.method, r.path)
       if ep then
         r.route_params = ep_params
+        self:_answered_by(ep, r)
         route_info = { kind = "endpoint", pattern = ep.path, handler = ep.fn }
         return Endpoints.dispatch(ep, ep_params, r)
       elseif allowed_methods then
@@ -495,6 +505,7 @@ function M:_handle(req_or_method, uri, headers, body)
         local page_route, page_params = rt:match_page(r.path)
         if page_route then
           r.route_params = page_params
+          self:_answered_by(page_route, r)
           route_info = { kind = "page", pattern = page_route.path, handler = page_route.component }
           return Pages.render(self.project, page_route, page_params, r, {
             hot = self._hmr ~= nil,
