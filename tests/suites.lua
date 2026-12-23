@@ -5,6 +5,7 @@ return {
   "test_parity",
   "test_runtime_http_routing",
   "test_db_and_orm",
+  "test_bulk_writes",
   "test_auth_oauth_rbac_validation",
   "test_storage_mail_queue_schedule_live_mesh",
   "test_studio_admin_hmr_dev",
