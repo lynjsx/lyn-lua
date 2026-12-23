@@ -42,7 +42,7 @@ M.__index = M
 M.PREFIX = "/_lyn/studio"
 M.HEADER = "X-Lyn-Studio"
 M.HOSTS_ENV = "LYN_STUDIO_HOSTS"
-M.QUERY_SECONDS = 30 -- how long a read of the SQL Runner may take: the dev server answers nobody else meanwhile
+M.QUERY_SECONDS = 30 -- how long a statement of the SQL Runner may take: the dev server answers nobody else meanwhile
 
 local PAGE_HEADERS = {
   ["Content-Type"] = "text/html; charset=utf-8",
@@ -457,7 +457,10 @@ actions["db/query"] = { mutation, function(_, req)
     if found then return { type = "select", rows = shown(found), count = found.count, durationMs = rounded_ms(started) } end
     if not allow_write then return failed("Not run, because this database has no read-only mode" .. WRITES, 403) end
   end
-  local affected = Db.statement(sql, nil, conn)
+  local on = Db.connection(conn)
+  local function write() return Db.statement(sql, nil, conn) end
+  local affected
+  if on.limited then affected = on:limited(M.QUERY_SECONDS, write) else affected = write() end -- (or a driver of the app's own)
   return { type = "statement", affected = tonumber(affected) or 0, durationMs = rounded_ms(started) }
 end }
 

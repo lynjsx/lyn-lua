@@ -266,6 +266,7 @@ end
 -- The time limit is SQLite calling back into Lua, which stops the whole program when it happens in compiled code
 jit.off(M.limited, true)
 jit.off(M.read, true)
+jit.off(M.exec, true)
 
 function M:execute(sql, bindings)
   assert(self.handle ~= nil, "SQLite connection is closed")

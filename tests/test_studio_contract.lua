@@ -647,17 +647,24 @@ T.test("Studio with a database driver of the app's own", function()
   end)
 end)
 
-T.test("db/query: a read that takes too long is stopped, and the connection still writes", function()
+T.test("db/query: a statement that takes too long is stopped, and the connection still writes", function()
   with_database(function(t)
     local seconds = Studio.QUERY_SECONDS
     Studio.QUERY_SECONDS = 0.2
     local ok, err = pcall(function()
       local r = S.studio(t, "db/query", { sql = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT count(*) FROM n" })
       T.same(r.status, 500)
+      Db.statement("CREATE TABLE later (id INTEGER)")
+      for _, begin in ipairs({ "", "BEGIN; " }) do
+        r = S.studio(t, "db/query", { allowWrite = true, sql = begin .. "INSERT INTO later WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT i FROM n WHERE i < 0" })
+        T.same(r.status, 500)
+        T.contains(r:json().error, "took longer than 0.2 seconds")
+        T.eq(Db.in_transaction(), false)
+      end
     end)
     Studio.QUERY_SECONDS = seconds
     if not ok then error(err, 0) end
-    Db.statement("CREATE TABLE later (id INTEGER)")
+    Db.statement("INSERT INTO later VALUES (1)")
   end)
 end)
 
