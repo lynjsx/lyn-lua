@@ -70,5 +70,12 @@ T.test("emptying the trash deletes only the rows in it", function()
   T.eq(Row.only_trashed():force_delete(), 1)
   T.eq(Db.table("bulk_rows"):count(), 3, "the others stay")
   T.eq(Row.where("kind", "a"):force_delete(), 2, "without only_trashed: in the trash or not")
+  -- An OR stays inside the scope: "a OR b AND deleted_at IS NOT NULL" would take rows that aren't in the trash
+  Db.table("bulk_rows"):insert({ kind = "c" })
+  Db.table("bulk_rows"):insert({ kind = "d", deleted_at = "2026-01-01 00:00:00" })
+  local function either(q) return q:where("kind", "c"):or_where("kind", "d") end
+  T.eq(either(Row.query()):count(), 1, "the deleted row stays out of an OR")
+  T.eq(either(Row.only_trashed()):force_delete(), 1)
+  T.eq(Db.table("bulk_rows"):where("kind", "c"):count(), 1, "the one that isn't in the trash is still there")
   Db.reset()
 end)

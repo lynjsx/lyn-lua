@@ -154,6 +154,15 @@ function M:or_where(...)
   return self:_where(select("#", ...), col_or_fn, op_or_val, val, "OR")
 end
 
+-- The same conditions as one group in brackets, so that what is added next holds for all of them: "a OR b AND deleted_at IS
+-- NULL" also finds deleted rows with a. For the model's own scope.
+function M:together()
+  if not self.has_or then return self end
+  local q = clone_query(self)
+  q.wheres = { { kind = "nested", boolean = "AND", wheres = q.wheres } }
+  return q
+end
+
 function M:where_in(column, values, boolean, is_not)
   local q = clone_query(self)
   boolean = norm_boolean(boolean)

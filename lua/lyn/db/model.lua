@@ -256,9 +256,9 @@ function ModelQuery:scoped_q()
   local q = self.q
   if self.cls._soft_deletes then
     if self.trashed_mode == "without" then
-      q = q:where_null(self.cls._deleted_at)
+      q = q:together():where_null(self.cls._deleted_at)
     elseif self.trashed_mode == "only" then
-      q = q:where_not_null(self.cls._deleted_at)
+      q = q:together():where_not_null(self.cls._deleted_at)
     end
   end
   return q
