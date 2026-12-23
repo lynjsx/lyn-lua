@@ -79,7 +79,8 @@ local FIXTURES = {
   { "tostring floats", 'return { tostring(0.1 + 0.2), tostring(1 / 3), tostring(1e15), tostring(1e100), tostring(2 ^ 53), tostring(1e-5) }' },
   { "tostring integers", 'return { tostring(10 / 2), tostring(-42), tostring(99999999999999), tostring(123456789012346) }' },
   { "tostring infinities", 'return { tostring(1 / 0), tostring(-1 / 0) }' },
-  { "tostring -0", 'return tostring(-0.0)' },
+  -- (not written -0.0: LuaJIT builds that keep whole numbers as integers, as Ubuntu's on ARM64, read that as 0)
+  { "tostring -0", 'return tostring(-1 / math.huge)' },
   { "concat numbers", 'return 1 .. 2 .. "|" .. 0.1 + 0.2 .. "|" .. 1e15' },
   { "tonumber decimal", 'return { tonumber("  10  "), tonumber("1e2"), tonumber(".5"), tonumber("5."), tonumber("10abc"), tonumber(""), tonumber(true) }' },
   { "tonumber hex and binary", 'return { tonumber("0x1p4"), tonumber("-0x10"), tonumber("0x1.8"), tonumber("0b101") }' },
