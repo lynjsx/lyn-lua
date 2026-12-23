@@ -32,7 +32,7 @@ Your Editor saves ui/pages/index.lynl
 
 | File You Save | What `Hmr` Detects | Browser Behavior | Client State Preserved? |
 | --- | --- | --- | --- |
-| `ui/pages/*.lynl` or `ui/components/*.lynl` | `code` hash changes | Re-fetches current page, swaps body & component scripts, re-hydrates islands | Yes (for matching variable names and value shapes, plus `context()` and scroll position) |
+| `ui/pages/*.lynl` or `ui/components/*.lynl` (`.llua` files too) | `code` hash changes | Re-fetches current page, swaps body & component scripts, re-hydrates islands | Yes (for matching variable names and value shapes, plus `context()` and scroll position) |
 | `public/*.css` | Only `css` hash changes | Appends `?lyn-hmr=<timestamp>` to same-origin `<link rel="stylesheet">` tags | Yes (100% — zero page fetch, DOM untouched) |
 | `ui/pages/foo.lynl` with syntax/JSX error | Server returns HTTP `500` `ErrorPage` | Displays Ignition-style dark error overlay with exact `.lynl` line | Restored cleanly on next valid save |
 | `runtime/dist/*.js` (framework dev) | `code` hash changes | Swaps updated page cleanly | Yes |

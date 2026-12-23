@@ -135,6 +135,7 @@ Let's examine each generated file so nothing feels magical.
   "sources": ["ui"],
   "pages": "ui/pages",
   "components": "ui/components",
+  "extension": "lynl",
   "public": "public",
   "cache": ".lyn-cache",
   "navigation": "spa",

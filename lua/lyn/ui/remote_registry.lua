@@ -9,7 +9,7 @@
 -- only when they are http(s).
 local Outbound = require("lyn.http.outbound")
 local UiKit = require("lyn.ui.ui_kit")
-local Version = require("lyn.version")
+local SourceFile = require("lyn.compiler.source_file")
 local crypto = require("lyn.util.crypto")
 local fs = require("lyn.util.fs")
 local json = require("lyn.util.json")
@@ -29,7 +29,7 @@ M.COMMIT_SECONDS = 60 -- which commit a branch is at
 -- decide what these files say: settings and lock files with the old name mean the new one.
 local RENAMED_REPOS = { ["lyn-framework/components"] = M.DEFAULT_REPO }
 
-local EXT, BUNDLE_EXT = Version.EXTENSION, ".lyn-ui.json"
+local BUNDLE_EXT = ".lyn-ui.json"
 
 local fetcher = nil
 local commits = {} -- "owner/repo@branch" -> { sha, time }
@@ -79,7 +79,7 @@ local function is_path(file)
 end
 
 local function is_bundle(file) return str.ends_with(file, BUNDLE_EXT) end
-local function is_component(file) return is_path(file) and (str.ends_with(file, EXT) or is_bundle(file)) end
+local function is_component(file) return is_path(file) and (SourceFile.is(file) or is_bundle(file)) end
 local function is_asset(file) return is_component(file) or (is_path(file) and str.ends_with(file, ".md")) end
 
 local function is_image(file)
@@ -87,7 +87,7 @@ local function is_image(file)
   return ext == "svg" or ext == "png" or ext == "jpg" or ext == "jpeg" or ext == "webp"
 end
 
-local function base_name(file) return fs.basename(file, is_bundle(file) and BUNDLE_EXT or EXT) end
+local function base_name(file) return is_bundle(file) and fs.basename(file, BUNDLE_EXT) or SourceFile.name(file) end
 
 local function text(v, max)
   if type(v) == "number" then v = tostring(v) end
@@ -407,7 +407,7 @@ function M.install(project, opts)
   opts = opts or {}
   local file = type(opts.file) == "string" and opts.file:gsub("^/+", "") or ""
   if not is_component(file) then
-    fail("Only " .. EXT .. " or " .. BUNDLE_EXT .. " component files can be installed: '" .. str.log_safe(file, 200) .. "'")
+    fail("Only ." .. table.concat(SourceFile.EXTENSIONS, ", .") .. " or " .. BUNDLE_EXT .. " component files can be installed: '" .. str.log_safe(file, 200) .. "'")
   end
   local commit = opts.commit ~= "" and opts.commit or nil
   if commit and not is_commit(commit) then fail("Not a commit SHA: '" .. str.log_safe(commit, 80) .. "'") end
@@ -437,6 +437,9 @@ function M.install(project, opts)
   local held = fs.flock_lock(fs.join(project.cache_dir, "lyn-ui.flock")) -- two installs at once: both are in the file
   local ok, err = pcall(function()
     local lock = read_lock(lock_path)
+    for _, ext in ipairs(SourceFile.EXTENSIONS) do -- (the file may have been renamed since)
+      lock.components[SourceFile.without_extension(project:display(done.path)) .. "." .. ext] = nil
+    end
     lock.components[project:display(done.path)] = entry
     if not fs.write_atomic(lock_path, json.encode(lock, { pretty = true }) .. "\n") then
       fail("Installed " .. done.path .. ", but could not write " .. lock_path)
@@ -452,7 +455,9 @@ end
 function M.verify_lock(project)
   local problems = {}
   for rel, entry in pairs(read_lock(fs.join(project.root, M.LOCK_FILE)).components) do
-    local raw = fs.read_file(fs.join(project.root, rel))
+    local path = fs.join(project.root, rel)
+    if not fs.is_file(path) and SourceFile.is(path) then path = SourceFile.target(fs.dirname(path), SourceFile.name(path)) end -- (renamed)
+    local raw = fs.read_file(path)
     if not raw then
       problems[rel] = "missing"
     elseif crypto.sha256(raw) ~= entry.sha256 then

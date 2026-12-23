@@ -226,7 +226,7 @@ function M:_schema(req, raw_peer)
     ok = true,
     title = self:title(),
     prefix = self.prefix,
-    framework = PortInfo.framework(),
+    framework = PortInfo.framework(self.project),
     features = PortInfo.admin_features(),
     text = PortInfo.admin_text(),
     rpcPath = self.rpc_path,

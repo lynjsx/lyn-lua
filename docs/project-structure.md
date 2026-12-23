@@ -29,6 +29,19 @@ Other folders under `ui/` are yours: `ui/api/` for JSON endpoints, `ui/billing/`
 `.lynl` file under a source folder belongs to the project. A module in `app/` is loaded with its path from the
 project's folder: `require("app.models.product")` is `app/models/product.lua`.
 
+## File extensions
+
+A source file ends in `.lynl` or in `.llua`: `Card.lynl` and `Card.llua` are the same kind of file. Use the one you
+like, or both in one project; components, pages, layouts and hot reloading work across them. To switch, rename the
+files: nothing in them changes, and addresses stay the same (`ui/pages/about.llua` is still `/about`).
+
+`"extension"` in lyn.json says which one the generators write (`lynlua make`, `make:crud`, `ui:add`, Studio's UI kit).
+`lynlua new my-app --ext=llua` starts an app with it. A component can't be in two files, so having both `Card.lynl` and
+`Card.llua` declare `Card` is an error that names both files, and so are two layouts or two 404 pages in one folder; the
+generators refuse or, with `--force`, replace the file that is there, whichever extension it has.
+
+Every Lyn port has two extensions: its own `.lyn…` one, and `l` with the language's (`.lphp`, `.lpy`, `.lrs`).
+
 ## lyn.json
 
 ```json
@@ -37,6 +50,7 @@ project's folder: `require("app.models.product")` is `app/models/product.lua`.
   "sources": ["ui"],
   "pages": "ui/pages",
   "components": "ui/components",
+  "extension": "lynl",
   "public": "public",
   "cache": ".lyn-cache",
   "navigation": "spa",
@@ -56,6 +70,7 @@ easy to find and change. Paths are relative to the folder lyn.json is in (absolu
 | `sources` | The source folders. Lua has no namespaces, so a list (`["ui"]`) is all it needs; of an object, as other ports write it (`{"ui": "App\\Ui"}`), the keys are the folders | `["ui"]` |
 | `pages` | The pages folder; `false` for none (`-- @route` endpoints still work) | `pages` in the first source folder |
 | `components` | The components folder: where `lynlua make`, `ui:add`, Studio's UI kit and the Remote Library put components | `components` in the first source folder |
+| `extension` | What the generators name source files: `"lynl"` or `"llua"`. Files of both are always read | `"lynl"` |
 | `public` | Static files, served as they are (never dotfiles) | `public` |
 | `cache` | Compiled files, the profiler's requests, rate limits, the file cache, and in development the mails and task runs that Studio shows (`studio/`) | `.lyn-cache` |
 | `navigation` | `"spa"`: links load the next page in the background and keep shared layouts alive; `"mpa"`: every link loads a whole page | `"spa"` |

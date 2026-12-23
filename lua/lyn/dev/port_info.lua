@@ -27,13 +27,14 @@ M.ADMIN_FEATURES = { "groups", "login", "devLogin", "rbac", "rbac.inspect", "doc
 function M.studio_features() return json.array({ unpack(M.STUDIO_FEATURES) }) end
 function M.admin_features() return json.array({ unpack(M.ADMIN_FEATURES) }) end
 
-function M.framework()
+-- fileExt: what the project's generators write
+function M.framework(project)
   return {
     name = "Lyn Lua",
     id = Version.FRAMEWORK,
     lang = "lua",
     version = Version.VERSION,
-    fileExt = Version.EXTENSION,
+    fileExt = project and "." .. project.extension or Version.EXTENSION,
     runtime = "LuaJIT",
     runtimeVersion = (Version.runtime_version():gsub("^LuaJIT%s+", "")),
     componentsRepo = require("lyn.ui.remote_registry").DEFAULT_REPO,

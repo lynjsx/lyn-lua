@@ -26,12 +26,12 @@ local Scaffold = require("lyn.ui.scaffold")
 local Schema = require("lyn.db.schema")
 local ServiceAuth = require("lyn.service.service_auth")
 local SharedUi = require("lyn.dev.shared_ui")
+local SourceFile = require("lyn.compiler.source_file")
 local SqlGuard = require("lyn.dev.sql_guard")
 local TaskRuns = require("lyn.dev.task_runs")
 local Text = require("lyn.dev.text")
 local ToolHost = require("lyn.http.tool_host")
 local UiKit = require("lyn.ui.ui_kit")
-local Version = require("lyn.version")
 local fs = require("lyn.util.fs")
 local json = require("lyn.util.json")
 local str = require("lyn.util.str")
@@ -239,7 +239,7 @@ actions["overview"] = { read, function(self)
     lastCompile = or_null(self.project.last_compile_info),
     refreshMs = refresh_ms,
     env = json.array(Env.partly_masked()),
-    framework = PortInfo.framework(),
+    framework = PortInfo.framework(self.project),
     features = PortInfo.studio_features(),
     text = PortInfo.studio_text(),
   }
@@ -702,6 +702,8 @@ end }
 -- UI kit and generators
 -- ---------------------------------------------------------------------------------------------------------------
 
+local SOURCES = "." .. table.concat(SourceFile.EXTENSIONS, " or .")
+
 -- What lyn.ui.* answers: { ok = false, error } is an error here
 local function done(result)
   if not result.ok then error(result.error, 0) end
@@ -733,7 +735,7 @@ actions["ui/remote"] = { studio_call, function(self, req)
   local shown_dir, namespace, dir = self:_components()
   for _, item in ipairs(found.items) do
     local name = RemoteRegistry.installed_name(item)
-    item.installed = name ~= nil and fs.is_file(fs.join(dir, name .. Version.EXTENSION))
+    item.installed = name ~= nil and UiKit.is_there(dir, name)
   end
   found.componentsDir, found.componentsNamespace = shown_dir, namespace
   return found
@@ -755,7 +757,7 @@ actions["ui/remote/demo"] = { frame, function(_, req)
   local ok, html = pcall(function()
     local component = RemoteRegistry.preview(repo, query(req, "branch"), file)
     local shows = RemoteRegistry.preview(repo, component.commit, demo)
-    return RemoteDemo.render(component.source, shows.source, fs.basename(file, Version.EXTENSION) .. " Demo")
+    return RemoteDemo.render(component.source, shows.source, SourceFile.name(file) .. " Demo")
   end)
   if not ok then return Response.text(Mask.message(html), 500, RemoteDemo.HEADERS) end
   return Response.html(html, 200, RemoteDemo.HEADERS)
@@ -799,11 +801,11 @@ actions["ui/export"] = { mutation, function(self, req)
   local opts = {}
   for _, key in ipairs({ "name", "version", "author", "description" }) do opts[key] = str.trim(body:text(key)) end
   if file == "" or file:find("..", 1, true) then
-    return failed("Valid project " .. Version.EXTENSION .. " file is required", 400)
+    return failed("Valid project " .. SOURCES .. " file is required", 400)
   end
   self.project:refresh()
   if not UiKit.source_file(self.project, file) then
-    return failed("Only " .. Version.EXTENSION .. " files inside configured project sources can be exported", 404)
+    return failed("Only " .. SOURCES .. " files inside configured project sources can be exported", 404)
   end
   return { ok = true, bundle = done(UiKit.export_bundle(self.project, file, opts)).bundle }
 end }

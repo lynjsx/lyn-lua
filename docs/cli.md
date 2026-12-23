@@ -20,7 +20,7 @@ Boolean flags (`--no-hot`, `--force`, `--virtual`, `--auth`, `--minimal`, `--api
 | --- | --- | --- |
 | `lynlua version` / `--version` | General | Print Lyn Lua and LuaJIT version |
 | `lynlua help` / `--help` / `-h` | General | Show command summary |
-| `lynlua new <dir>` | Scaffolding | Create a new app (`--minimal`, `--api`, `--saas`) in the [standard layout](project-structure.md) |
+| `lynlua new <dir>` | Scaffolding | Create a new app (`--minimal`, `--api`, `--saas`) in the [standard layout](project-structure.md); `--ext=llua` names its source files `.llua` |
 | `lynlua serve [dir]` | Dev Server | Start non-blocking HTTP + SSE HMR server, Studio, and Admin |
 | `lynlua check [dir]` | Diagnostics | Static-check all `.lynl` files (syntax, JSX, Lua) |
 | `lynlua list [dir]` | Introspection | List all pages, HTTP endpoints, and RPC functions |
@@ -58,7 +58,7 @@ Boolean flags (`--no-hot`, `--force`, `--virtual`, `--auth`, `--minimal`, `--api
 
 ### Project Creation & Serving
 
-#### `lynlua new <dir> [--minimal|--api|--saas]`
+#### `lynlua new <dir> [--minimal|--api|--saas] [--ext=llua]`
 
 Creates a new project folder in the layout every Lyn port has: `lyn.json` with every key, `.env` with a random `APP_KEY`, a `.gitignore` that keeps secrets, SQLite files, `storage/` and the cache out of git, `app/boot.lua`, a test, and the pages of the chosen preset ([Project structure](project-structure.md#what-lynlua-new-writes)). The folder may exist when it is empty (or has only `.git`, `.gitignore`, `README.md` and `LICENSE`); otherwise nothing is written.
 

@@ -303,6 +303,8 @@ Studio, the Admin Console, the project layout and `lyn.json` are now the same in
 | Markup in a `local function` outside a component, or in a table, is compiled. Some of it rendered nothing | next | Look at pages that have such markup |
 | What a visitor typed before the page's JavaScript ran stays in fields the browser re-renders, and `<textarea value={...}>` keeps a line break at the start of its text; `value={true}` is `1` there | next | Nothing |
 | A redirect's `Location` goes out in ASCII: `Response.redirect("/č")` sends `/%C4%8D` | next | A test that compares the header sent over a connection expects the encoded address |
+| Files named `.llua` under a source folder are source files, as `.lynl` files are ([File extensions](project-structure.md#file-extensions)) | next | Move or rename a `.llua` file that isn't one |
+| Two layouts or two 404 pages in one folder are an error that names both files. One of them was used | next | Remove the other |
 | While the database with the accounts can't be read, the Admin Console answers `503`. In development it could take the app for one without accounts and let anyone at this computer in | next | Nothing |
 | Roles, groups, `can_view_job` and the console take a user's id from the configured `id_column` everywhere | next | Nothing, unless your accounts have both an `id` and another `id_column`: check their roles in Access Control |
 | With `ComponentRegistry.debug(true)`, only pages you open on this computer, at `localhost` or a loopback address, come with source maps, and no cache may keep them. Everybody got them, and they hold your `.lynl` files whole | next | Nothing |

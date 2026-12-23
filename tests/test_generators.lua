@@ -104,9 +104,9 @@ T.test("a bundle is made only of the project's own source files", function()
   S.with_project({ ["ui/components/Badge.lynl"] = "function Badge()\n  return <b>x</b>\nend\n", ["app/boot.lua"] = "return function() end\n" }, function(dir, project)
     T.eq(UiKit.export_bundle(project, "ui/components/Badge.lynl").bundle.name, "Badge")
     for _, path in ipairs({ "app/boot.lua", "../x.lynl", "ui/components/None.lynl", dir .. "/lyn.json", "", "/etc/passwd" }) do
-      T.contains(UiKit.export_bundle(project, path).error, "Only .lynl files inside configured project sources")
+      T.contains(UiKit.export_bundle(project, path).error, "Only .lynl and .llua files inside configured project sources")
     end
-    T.contains(UiKit.export_bundle(project, nil).error, "Only .lynl files")
+    T.contains(UiKit.export_bundle(project, nil).error, "Only .lynl and .llua files")
   end)
 end)
 

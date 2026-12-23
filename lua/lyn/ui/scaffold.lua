@@ -2,13 +2,12 @@
 -- lyn.json names. (`lynlua new` is lyn.cli.new_app.)
 local Db = require("lyn.db.db")
 local Schema = require("lyn.db.schema")
-local Version = require("lyn.version")
+local SourceFile = require("lyn.compiler.source_file")
 local fs = require("lyn.util.fs")
 local str = require("lyn.util.str")
 
 local M = {}
 
-local EXT = Version.EXTENSION
 local TEMPLATES = fs.join(fs.dirname((debug.getinfo(1, "S").source:gsub("^@", ""))), "templates")
 
 local function fail(msg) error(msg, 0) end
@@ -262,7 +261,7 @@ function M.generate_crud(project, opts)
     if not project.pages_dir then fail('This app has no pages folder ("pages": false in lyn.json)') end
     -- A file of one of these names is not a page of its own
     local file = (plural == "Layout" or plural == "NotFound" or plural == "Index") and plural .. "Page" or plural
-    local path = fs.join(project.pages_dir, file .. EXT)
+    local path = SourceFile.target(project.pages_dir, file, project.extension)
     project:add_file(path, page_source(singular, plural, tbl, fields, key, opts), { overwrite = opts.force == true, what = "CRUD page" })
     local component = project:module_prefix_for(path) .. "." .. plural .. "Page"
     local route = project:routes():for_component(component)
@@ -312,7 +311,7 @@ function M.make_component(project, name, force)
       if not part:find("^[%w_-]+$") then fail("'" .. str.log_safe(part, 80) .. "' is not a valid name: use letters, digits and underscores") end
       dir = folder_in(dir, part)
     end
-    local path = fs.join(dir, component .. EXT)
+    local path = SourceFile.target(dir, component, project.extension)
     write_file(path, string.format([[
 function %s(title)
   title = title or "%s"

@@ -1,7 +1,7 @@
 -- The UI kit: components that are copied into a project (lynlua ui:list, ui:add), and portable .lyn-ui.json bundles
 -- made from a project's own (ui:export, ui:install). A component is copied, not required: the project owns it from
 -- then on.
-local Version = require("lyn.version")
+local SourceFile = require("lyn.compiler.source_file")
 local fs = require("lyn.util.fs")
 local json = require("lyn.util.json")
 local str = require("lyn.util.str")
@@ -9,8 +9,6 @@ local str = require("lyn.util.str")
 local M = {}
 
 M.SCHEMA = "lyn-ui/v1"
-
-local EXT = Version.EXTENSION
 
 local CATALOG = {
   { name = "DataTable", category = "Data", tags = { "table", "data", "search", "sort" },
@@ -41,13 +39,16 @@ function M.target(project)
   return dir, (project:display(dir):gsub("[/\\]+", "."))
 end
 
+-- Whether the components folder has this component, with either extension
+function M.is_there(dir, name) return fs.is_file(SourceFile.target(dir, name)) end
+
 function M.catalog(project)
   local dir = project and M.target(project)
   local out = json.array({})
   for i, item in ipairs(CATALOG) do
     out[i] = {
       name = item.name, version = "1.0.0", category = item.category, description = item.description,
-      tags = json.array({ unpack(item.tags) }), installed = dir ~= nil and fs.is_file(fs.join(dir, item.name .. EXT)),
+      tags = json.array({ unpack(item.tags) }), installed = dir ~= nil and M.is_there(dir, item.name),
     }
   end
   return out
@@ -81,7 +82,7 @@ local function write(project, name, source, force, requires)
     error(str.log_safe(file, 100) .. " is larger than 200,000 bytes, the most a component to install may have", 0)
   end
   local dir, namespace = M.target(project)
-  local path = fs.join(dir, file .. EXT)
+  local path = SourceFile.target(dir, file, project.extension)
   project:refresh()
   local have, missing = {}, {}
   for _, c in pairs(project:components()) do have[c.name] = true end
@@ -108,7 +109,7 @@ function M.add(project, name, force)
       local names = str.map(CATALOG, function(c) return c.name end)
       error("Unknown UI component '" .. str.log_safe(name, 100) .. "'. Available: " .. table.concat(names, ", "), 0)
     end
-    return write(project, item.name, assert(fs.read_file(fs.join(KIT_DIR, item.name .. EXT))), force)
+    return write(project, item.name, assert(fs.read_file(fs.join(KIT_DIR, item.name .. ".lynl"))), force)
   end)
 end
 
@@ -135,7 +136,7 @@ function M.export_bundle(project, file_path, opts)
     local path = M.source_file(project, file_path)
     local source = path and fs.read_file(path)
     if not source then
-      error("Only " .. EXT .. " files inside configured project sources can be exported: "
+      error("Only ." .. table.concat(SourceFile.EXTENSIONS, " and .") .. " files inside configured project sources can be exported: "
         .. str.log_safe(tostring(file_path or ""), 300), 0)
     end
     project:compile_source(path, source)
@@ -155,7 +156,7 @@ function M.export_bundle(project, file_path, opts)
       end
     end
     if #names == 0 then error("No Lyn components found in " .. here, 0) end
-    local name = field("name", fs.basename(path, EXT))
+    local name = field("name", SourceFile.name(path))
     name = M.component_name(name) or error("Invalid component name: '" .. str.log_safe(name, 100) .. "'", 0)
     return { bundle = {
       schema = M.SCHEMA, name = name, version = field("version", "1.0.0"),

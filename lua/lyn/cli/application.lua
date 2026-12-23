@@ -194,7 +194,7 @@ function M:run(argv)
   if cmd == "help" or cmd == "--help" or cmd == "-h" then
     self.out("Lyn Lua v" .. Version.VERSION .. " — Full-stack LuaJIT + JSX framework\n")
     self.out("Commands:")
-    self.out("  new <dir> [--minimal|--api|--saas]   Scaffold a new Lyn Lua app")
+    self.out("  new <dir> [--minimal|--api|--saas]   Scaffold a new Lyn Lua app (--ext=llua: its files are named .llua)")
     self.out("  compile <file.lynl>                Compile a single .lynl file and inspect output")
     self.out("  build [dir] [--out=dist]             Compile all .lynl files; --out writes a folder to deploy")
     self.out("  serve [dir] [--host=127.0.0.1] [--port=8080] [--no-hot] [--split [--replicas=1]] [--service=name]")
@@ -218,10 +218,10 @@ function M:run(argv)
 
   if cmd == "new" then
     local target = pos[1]
-    if not target or target == "" then self.err("Usage: lynlua new <dir> [--minimal|--api|--saas]"); return 1 end
+    if not target or target == "" then self.err("Usage: lynlua new <dir> [--minimal|--api|--saas] [--ext=llua]"); return 1 end
     local dir = str.starts_with(target, "/") and target or fs.join(self.cwd, target)
     local preset = flags.preset or (flags.api and "api") or (flags.saas and "saas") or (flags.minimal and "minimal")
-    local res = require("lyn.cli.new_app").create(dir, { preset = preset or "default" })
+    local res = require("lyn.cli.new_app").create(dir, { preset = preset or "default", extension = flags.ext })
     if not res.ok then self.err(res.error); return 1 end
     self.out("Created " .. res.name .. " (" .. res.preset .. ") in " .. res.dir .. "\n")
     self.out("  cd " .. target .. "\n  lynlua serve      http://127.0.0.1:8080, with Lyn Studio at /_lyn/studio"

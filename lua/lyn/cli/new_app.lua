@@ -1,4 +1,5 @@
 -- `lynlua new`: writes a new app in the layout every Lyn port has (docs/project-structure.md).
+local SourceFile = require("lyn.compiler.source_file")
 local crypto = require("lyn.util.crypto")
 local fs = require("lyn.util.fs")
 local json = require("lyn.util.json")
@@ -21,12 +22,13 @@ function M.app_name(dir, default)
 end
 
 -- Every key written out, so it is easy to find and change
-function M.lyn_json(name)
+function M.lyn_json(name, extension)
   return string.format([[{
   "name": %s,
   "sources": ["ui"],
   "pages": "ui/pages",
   "components": "ui/components",
+  "extension": %s,
   "public": "public",
   "cache": ".lyn-cache",
   "navigation": "spa",
@@ -35,7 +37,7 @@ function M.lyn_json(name)
   "migrations": "database/migrations",
   "port": 8080
 }
-]], json.encode(name))
+]], json.encode(name), json.encode(extension or SourceFile.EXTENSIONS[1]))
 end
 
 local GITIGNORE = [[
@@ -406,7 +408,6 @@ local USERS = migration("users", [[
 
 local function files_of(preset, name)
   local files = {
-    ["lyn.json"] = M.lyn_json(name),
     [".env"] = dotenv(name),
     [".gitignore"] = GITIGNORE,
   }
@@ -471,6 +472,11 @@ function M.create(dir, opts)
     return { ok = false, error = "Unknown starter preset '" .. str.log_safe(preset, 50) .. "'. Valid presets: "
       .. table.concat(M.PRESETS, ", ") }
   end
+  local extension = opts.extension or SourceFile.EXTENSIONS[1]
+  if not str.contains_value(SourceFile.EXTENSIONS, extension) then
+    return { ok = false, error = "Unknown extension '" .. str.log_safe(tostring(extension), 50) .. "': Lyn's source files end in ."
+      .. table.concat(SourceFile.EXTENSIONS, " or .") }
+  end
   dir = fs.normalize(dir)
   if fs.exists(dir) and not fs.is_dir(dir) then
     return { ok = false, error = "'" .. dir .. "' is a file" }
@@ -479,7 +485,14 @@ function M.create(dir, opts)
     if not KEPT[entry] then return { ok = false, error = "Directory '" .. dir .. "' already exists and is not empty." } end
   end
   local name = M.app_name(fs.realpath(dir) or dir, preset == "api" and "Lyn API" or "Lyn App")
-  local files = files_of(preset, name)
+  local files = { ["lyn.json"] = M.lyn_json(name, extension) }
+  for path, text in pairs(files_of(preset, name)) do
+    if SourceFile.is(path) then
+      path = SourceFile.without_extension(path) .. "." .. extension
+      text = text:gsub("index%.lynl", "index." .. extension) -- (the page tells which file it is)
+    end
+    files[path] = text
+  end
   for _, folder in ipairs(DIRS) do
     local used = false
     for path in pairs(files) do used = used or str.starts_with(path, folder .. "/") end

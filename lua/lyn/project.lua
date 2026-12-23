@@ -6,6 +6,7 @@ local str = require("lyn.util.str")
 local crypto = require("lyn.util.crypto")
 local FileCompiler = require("lyn.compiler.file_compiler")
 local CompileError = require("lyn.compiler.compile_error")
+local SourceFile = require("lyn.compiler.source_file")
 local RouteTable = require("lyn.routing.route_table")
 local ComponentRegistry = require("lyn.runtime.component_registry")
 local ServerRegistry = require("lyn.runtime.server_registry")
@@ -47,6 +48,7 @@ local function open_project(base_path, cfg_path)
     database_file = c.database,
     migrations_dir = c.migrations,
     navigation = c.navigation,
+    extension = c.extension, -- of the files the generators write, without the dot
     bootstrap_file = c.bootstrap,
     last_compile_info = nil,
     _booted = false,
@@ -167,9 +169,7 @@ function M:boot()
 end
 
 function M:module_prefix_for(abs_path)
-  local rel = self:display(abs_path)
-  local no_ext = rel:gsub("%.lynl$", ""):gsub("%.lyn$", "")
-  return (no_ext:gsub("[/\\]+", "."))
+  return (SourceFile.without_extension(self:display(abs_path)):gsub("[/\\]+", "."))
 end
 
 function M:discover_files()
@@ -177,8 +177,8 @@ function M:discover_files()
   local seen = {}
   for src_dir in pairs(self.sources) do
     if fs.is_dir(src_dir) then
-      for _, f in ipairs(fs.walk(src_dir, { extensions = { lynl = true } })) do
-        if not seen[f] then
+      for _, f in ipairs(fs.walk(src_dir, { extensions = SourceFile.SET })) do
+        if not seen[f] and SourceFile.is(f) then
           seen[f] = true
           found[#found + 1] = f
         end
@@ -208,6 +208,8 @@ function M:compile_file(abs_path, names)
   local compiled_dir = fs.join(self.cache_dir, "compiled")
   fs.mkdir_p(compiled_dir)
   local slug = prefix:gsub("[^A-Za-z0-9_]", "_")
+  -- (Card.lynl and Card.llua: two files, also while one is renamed to the other)
+  if SourceFile.extension(abs_path) ~= SourceFile.EXTENSIONS[1] then slug = slug .. "." .. (SourceFile.extension(abs_path) or "lua") end
   local hash8 = crypto.sha256(src):sub(1, 10)
   local out_path = fs.join(compiled_dir, slug .. "." .. hash8 .. ".lua")
   fs.write_atomic(out_path, compiled.lua_code)
@@ -278,8 +280,7 @@ end
 
 -- Convert page file relative path under pages_dir to URL path (e.g. Products/Show.lynl -> /products/show/{param})
 local function page_url_for(rel_under_pages, params)
-  local no_ext = rel_under_pages:gsub("%.lynl$", "")
-  local segs = str.split(no_ext, "/")
+  local segs = str.split(SourceFile.without_extension(rel_under_pages), "/")
   local parts = {}
   for i, seg in ipairs(segs) do
     local slug = str.snake_case(seg):gsub("_", "-")
@@ -340,15 +341,25 @@ function M:rebuild_routes()
   -- Pass 1: find Layout.lynl / layout.lynl and NotFound.lynl / not_found.lynl
   if self.pages_dir and fs.is_dir(self.pages_dir) then
     local pages_real = fs.realpath(self.pages_dir) or self.pages_dir
+    local only = {} -- "layouts <folder>" -> the file
     for _, abs in ipairs(self._files) do
       local comp = self._compiled[abs]
       if comp then
         local abs_real = fs.realpath(abs) or abs
         if str.starts_with(abs_real, pages_real .. "/") then
           local rel = abs_real:sub(#pages_real + 2)
-          local base_low = fs.basename(rel, ".lynl"):lower()
+          local base_low = SourceFile.name(rel):lower()
           local dir_key = fs.dirname(rel)
           if dir_key == "." then dir_key = "" end
+          -- A folder has one layout and one 404 page: which of two files counted would be a matter of their names
+          local kind = base_low == "layout" and "layouts" or (base_low == "notfound" or base_low == "not_found") and "404 pages"
+          local place = kind and kind .. " " .. dir_key
+          if place and only[place] then
+            self:add_problem("Two " .. kind .. " are in " .. fs.dirname(comp.path) .. ": " .. only[place] .. " and " .. comp.path
+              .. ". A folder has one: remove the other", comp.path)
+          elseif place then
+            only[place] = comp.path
+          end
           if base_low == "layout" and comp.components[1] then
             layouts_by_dir[dir_key] = comp.components[1].fqn
           elseif (base_low == "notfound" or base_low == "not_found") and comp.components[1] then
@@ -400,7 +411,7 @@ function M:rebuild_routes()
       local abs_real = fs.realpath(abs) or abs
       local in_pages = pages_real and str.starts_with(abs_real, pages_real .. "/")
       local rel = in_pages and abs_real:sub(#pages_real + 2) or nil
-      local base_low = rel and fs.basename(rel, ".lynl"):lower() or ""
+      local base_low = rel and SourceFile.name(rel):lower() or ""
 
       -- Register explicit @route endpoints
       for _, r in ipairs(comp.routes) do
@@ -436,7 +447,7 @@ function M:rebuild_routes()
           end
         end
         if not had_explicit then
-          local expected = str.pascal_case(fs.basename(rel, ".lynl")):lower()
+          local expected = str.pascal_case(SourceFile.name(rel)):lower()
           local main_c = nil
           for _, c in ipairs(comp.components) do
             if c.name ~= "Layout" and c.name:lower() == expected then main_c = c; break end
@@ -669,8 +680,10 @@ function M:refresh(force)
   -- Remove deleted files from cache
   local current_set = {}
   for _, abs in ipairs(files) do current_set[abs] = true end
-  for abs in pairs(self._compiled) do
+  for abs, compiled in pairs(self._compiled) do
     if not current_set[abs] then
+      fs.remove(compiled.cache_path)
+      self._compiled_to_src[compiled.cache_path] = nil
       self._compiled[abs] = nil
       self._mtimes[abs] = nil
       self._loaded_chunks[abs] = nil

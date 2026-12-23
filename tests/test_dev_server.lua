@@ -212,7 +212,7 @@ T.test("a redirect's address goes out in ASCII, one line, on this site", functio
         local headers = answer:match("^(.-)\r\n\r\n")
         T.eq(select(2, headers:gsub("\nLocation: ", "")), 1, path)
         T.eq(headers:match("\nLocation: ([^\r\n]*)\r"), sent, path .. " " .. asked)
-        T.eq(headers:find("X-Evil: *1") or headers:find("\n[^%w]"), nil, headers)
+        T.eq(headers:find("\nX-Evil", 1, true) or headers:find("\n[^%w]"), nil, headers)
         -- (any other header keeps whole characters)
         if path == "/api/go" and asked == "/%C4%8D%C4%8A" then T.contains(headers, "X-Next: /čĊ") end
       end

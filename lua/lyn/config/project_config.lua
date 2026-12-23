@@ -1,6 +1,7 @@
 -- lyn.json, the file every Lyn port shares (docs/project-structure.md): reads its keys, and what older lyn-lua
 -- projects wrote for them. One wrong value is named and its default used; the other keys still count.
 local CompileError = require("lyn.compiler.compile_error")
+local SourceFile = require("lyn.compiler.source_file")
 local fs = require("lyn.util.fs")
 local json = require("lyn.util.json")
 local str = require("lyn.util.str")
@@ -58,6 +59,8 @@ local KEYS = {
   name = { is_text, "is the app's name, a string" },
   pages = { function(v) return v == false or is_text(v) end, "is a folder path, or false for none" },
   components = { is_text, FOLDER },
+  extension = { function(v) return str.contains_value(SourceFile.EXTENSIONS, v) end,
+    'is "' .. table.concat(SourceFile.EXTENSIONS, '" or "') .. '"' },
   public = { is_text, FOLDER },
   cache = { is_text, FOLDER },
   migrations = { is_text, FOLDER },
@@ -66,7 +69,7 @@ local KEYS = {
   port = { is_port, "is a port number (1-65535)" },
   env = { function(v) return v == false or is_text(v) end, "is the path of the .env file, or false for none" },
 }
-local KEY_ORDER = { "name", "pages", "components", "public", "cache", "navigation", "database", "migrations", "port", "env" }
+local KEY_ORDER = { "name", "pages", "components", "extension", "public", "cache", "navigation", "database", "migrations", "port", "env" }
 
 local function line_of(raw, key)
   local at = raw:find('"' .. key .. '"%s*:')
@@ -158,7 +161,8 @@ function M.resolve(root, path)
     parsed = M.parse(raw, path)
   end
   local v = parsed.values
-  local out = { values = v, problems = parsed.problems, name = v.name, navigation = v.navigation or "spa", port = v.port }
+  local out = { values = v, problems = parsed.problems, name = v.name, navigation = v.navigation or "spa", port = v.port,
+    extension = v.extension or SourceFile.EXTENSIONS[1] }
 
   local sources = {}
   for i, dir in ipairs(v.sources or { "ui" }) do sources[i] = absolute(root, dir) end

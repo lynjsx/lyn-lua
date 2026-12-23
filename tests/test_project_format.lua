@@ -212,12 +212,12 @@ T.test("lynlua new: the layout of every port, for each preset; the app checks, r
     for _, entry in ipairs(fs.list_dir(dir .. "/ui")) do T.ok(entry == "pages" or entry == "components" or entry == "api", entry) end
     local text = assert(fs.read_file(dir .. "/lyn.json"))
     local at = 0
-    for _, key in ipairs({ "name", "sources", "pages", "components", "public", "cache", "navigation", "bootstrap", "database", "migrations", "port" }) do
+    for _, key in ipairs({ "name", "sources", "pages", "components", "extension", "public", "cache", "navigation", "bootstrap", "database", "migrations", "port" }) do
       local found = text:find('"' .. key .. '": ', at + 1, true)
       T.ok(found, preset .. ": " .. key .. ", in the same order everywhere")
       at = found
     end
-    T.same(json.decode(text), { name = name, sources = { "ui" }, pages = "ui/pages", components = "ui/components", public = "public", cache = ".lyn-cache", navigation = "spa", bootstrap = "app/boot.lua",
+    T.same(json.decode(text), { name = name, sources = { "ui" }, pages = "ui/pages", components = "ui/components", extension = "lynl", public = "public", cache = ".lyn-cache", navigation = "spa", bootstrap = "app/boot.lua",
       database = "database/app.sqlite", migrations = "database/migrations", port = 8080 })
     local env = assert(fs.read_file(dir .. "/.env"))
     for _, line in ipairs({ 'APP_NAME="' .. name .. '"\n', "APP_ENV=local\n" }) do T.contains(env, line) end

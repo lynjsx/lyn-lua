@@ -6,6 +6,7 @@
 local str = require("lyn.util.str")
 local fs = require("lyn.util.fs")
 local JsxParser = require("lyn.compiler.jsx_parser")
+local SourceFile = require("lyn.compiler.source_file")
 
 local M = {}
 
@@ -139,7 +140,7 @@ end
 
 -- The globals the text of a project's file defines
 local function globals_of_text(abs, text)
-  if abs:sub(-5) == ".lynl" then return globals_of_lynl(text) end
+  if SourceFile.is(abs) then return globals_of_lynl(text) end
   -- A Lua file: what its bytecode sets, or (when it doesn't load) what its text looks like it defines
   return globals_set_by(text, "=" .. abs) or globals_of_lynl(text)
 end
@@ -180,13 +181,13 @@ function M.project_globals(file, open)
     root = file and fs.dirname(file) or nil
     if not root then return set end
     for _, name in ipairs(fs.is_dir(root) and fs.list_dir(root) or {}) do
-      if name:sub(-5) == ".lynl" then add(fs.join(root, name)) end
+      if SourceFile.is(name) then add(fs.join(root, name)) end
     end
-    in_project = function(path) return fs.dirname(path) == root and path:sub(-5) == ".lynl" end
+    in_project = function(path) return fs.dirname(path) == root and SourceFile.is(path) end
   else
-    for _, abs in ipairs(fs.walk(root, { extensions = { lynl = true, lua = true }, max_files = 3000 })) do add(abs) end
+    for _, abs in ipairs(fs.walk(root, { extensions = str.merge({ lua = true }, SourceFile.SET), max_files = 3000 })) do add(abs) end
     in_project = function(path)
-      return path:sub(1, #root + 1) == root .. "/" and (path:sub(-5) == ".lynl" or path:sub(-4) == ".lua")
+      return path:sub(1, #root + 1) == root .. "/" and (SourceFile.is(path) or path:sub(-4) == ".lua")
     end
   end
   -- (open files that aren't on disk yet)
