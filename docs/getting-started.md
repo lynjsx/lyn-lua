@@ -69,7 +69,7 @@ Verify the Lyn Lua CLI works from your checkout of `lyn-lua`:
 Expected output:
 
 ```text
-lyn-lua 0.8.0 (LuaJIT 2.1.1741730670)
+lyn-lua 0.8.1 (LuaJIT 2.1.1741730670)
 ```
 
 Tip: You can add `lyn-lua/bin` to your `PATH` (for example `export PATH="/path/to/lyn-lua/bin:$PATH"`) so you can type `lynlua` from any directory. Throughout these docs we show `./bin/lynlua` so commands work immediately from the repository root.
