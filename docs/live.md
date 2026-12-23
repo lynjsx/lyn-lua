@@ -146,7 +146,7 @@ function transfer(to_id, cents)
 end
 ```
 
-Outside a transaction, `Live.publish` sends at once and returns the event (with its `id`). Inside one, the return value has `pending = true` and no `id`, so don't rely on it there.
+This holds for a transaction on any of the app's databases, not only for the one that stores the events. Outside a transaction, `Live.publish` sends at once and returns the event (with its `id`, a time in milliseconds that only grows). Inside one, the return value has `pending = true` and no `id`, so don't rely on it there.
 
 ### What Table Events Contain
 

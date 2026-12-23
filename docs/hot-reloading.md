@@ -47,8 +47,9 @@ If you save a `.lynl` file with an unclosed JSX tag, Lua syntax mistake, or runt
 
 - **Mapped `.lynl` source snippet**: Maps compiled `.lyn-cache/compiled/*.lua` file paths back to your original `.lynl` source file via `project:source_of_compiled()` and highlights the exact offending line with ±8 lines of surrounding context.
 - **Stack trace & SQL queries**: Displays every Lua stack frame alongside the SQL queries executed during the failing request (with milliseconds and row counts).
-- **Redacted request headers**: Automatically masks `Cookie`, `Authorization`, `X-CSRF-TOKEN`, `X-API-KEY`, and `Proxy-Authorization` as `••••••••` so you can safely share screenshots in class or team chats.
+- **Without secrets**: `Cookie`, `Authorization` and every other header with a secret's name, the values of `?token=` and the like in addresses, passwords in database addresses and the values of secret settings in `.env` show as `••••••••`, in the message, the source, the stack and the SQL too. Read a screenshot once before you share it all the same: your own data can be in it.
 - **JSON-aware errors**: If the failing request expects JSON (`Accept: application/json`), `ErrorPage.render` returns structured HTTP `500` JSON (`{ error, exception, file, line }`) instead of HTML.
+- **For you only**: the details are for a browser on this computer, by the same rule as Lyn Studio. With `lynlua serve --host=0.0.0.0` or a tunnel, everybody else gets a `500` page that says "Something went wrong" (JSON for server functions and endpoints), also with `ServerRegistry.configure({ debug = true })`. The terminal has every error.
 
 ## Programmatic Setup & CLI Inspection
 

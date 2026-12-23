@@ -1,5 +1,5 @@
--- The one place that takes secrets out of the messages of errors before Lyn Studio or the Admin Console shows or keeps
--- them: a driver's message can repeat the address it was given, password included.
+-- The one place that takes secrets out of the messages of errors before a page shows them (Lyn Studio, the Admin
+-- Console, the development error page) or Studio keeps them: a driver's message can repeat the address it was given, password included.
 local Env = require("lyn.config.env")
 local Text = require("lyn.dev.text")
 local fs = require("lyn.util.fs")
@@ -93,6 +93,36 @@ function M.secrets(message)
   message = str.utf8_sanitize(tostring(message))
   for _, secret in ipairs(settings()) do message = str.replace_all(message, secret, M.TEXT) end
   return fields(M.addresses(message))
+end
+
+-- The value of a request or response header, or TEXT for one that carries a secret
+function M.header(name, value)
+  name = tostring(name):gsub("-", "_"):lower()
+  if name == "cookie" or name == "set_cookie" or Env.is_secret_key(name) then return M.TEXT end
+  return M.secrets(M.url(value))
+end
+
+-- An address without the values of secret names in its query: /reset?token=. In an address in it too:
+-- /login?next=/reset?token=. is_secret: which names are secret, as Env.is_secret_key unless given.
+function M.url(url, is_secret)
+  is_secret = is_secret or Env.is_secret_key
+  return (tostring(url):gsub("([?&;])([^=&;?#%s]+)=([^&;#%s]+)", function(sign, name, value)
+    if is_secret(str.url_decode(name)) or M.holds_secret(value, is_secret) then return sign .. name .. "=" .. M.TEXT end
+  end))
+end
+
+-- Whether a value of a query is an address with a secret in its own query, however often it is encoded
+function M.holds_secret(value, is_secret)
+  is_secret = is_secret or Env.is_secret_key
+  for _ = 1, 4 do
+    for name in value:gmatch("[?&;]([^=&;?#%s]+)=[^&;#%s]") do
+      if is_secret(str.url_decode(name)) then return true end
+    end
+    local plain = str.raw_url_decode(value)
+    if plain == value then return false end
+    value = plain
+  end
+  return true -- (encoded more often than any program does: what it says isn't known)
 end
 
 -- What secrets() leaves of a message, at most 1,000 characters of it

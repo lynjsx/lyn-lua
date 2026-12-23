@@ -11,6 +11,7 @@ local Discovery = require("lyn.admin.discovery")
 local Env = require("lyn.config.env")
 local JsonBody = require("lyn.http.json_body")
 local LocalVisitor = require("lyn.http.local_visitor")
+local ErrorPage = require("lyn.dev.error_page")
 local Mask = require("lyn.dev.mask")
 local PortInfo = require("lyn.dev.port_info")
 local Response = require("lyn.http.response")
@@ -241,8 +242,9 @@ function M:_schema(req, raw_peer)
   })
 end
 
-function M:_error_text(err)
-  return (self.allow_loopback_dev or ServerRegistry.is_debug()) and Mask.message(err) or "Internal Server Error"
+-- What an unexpected error says is for the developer at this computer, not for each administrator
+function M:_error_text(err, req)
+  return ErrorPage.is_allowed(req, self.allow_loopback_dev) and Mask.message(err) or "Internal Server Error"
 end
 
 -- What a handler answered: { status, body }
@@ -257,7 +259,7 @@ local function answered(result)
 end
 
 -- What it failed with
-function M:_failed(err, id)
+function M:_failed(err, id, req)
   if ValidationError.is_validation_error(err) then
     return 422, { ok = false, status = 422, error = Mask.message(err.message), errors = err.errors }
   end
@@ -265,7 +267,7 @@ function M:_failed(err, id)
     local mapped = ServerRegistry.map_exception(err)
     if not RpcError.is_error(mapped) then
       ServerRegistry.report(err, "admin invoke " .. id)
-      return 500, { ok = false, status = 500, error = self:_error_text(err) }
+      return 500, { ok = false, status = 500, error = self:_error_text(err, req) }
     end
     err = mapped
   end
@@ -294,7 +296,7 @@ function M:_invoke(req)
     return Attributes.call_for_rpc(sym.meta, req, function() return target.fn(unpack(bound, 1, n)) end, sym.fqn)
   end)
   local status, answer
-  if ok then status, answer = answered(result) else status, answer = self:_failed(result, id) end
+  if ok then status, answer = answered(result) else status, answer = self:_failed(result, id, req) end
   answer.durationMs = math.floor((fs.hrtime_ms() - started) * 100) / 100
   return Response.json(answer, status)
 end
@@ -327,7 +329,7 @@ function M:_answer(fn, req, raw_peer, action)
   if RpcError.is_error(res) then return refuse(res.status, Mask.message(res.message)) end
   if ValidationError.is_validation_error(res) then return refuse(422, Mask.message(res.message)) end
   ServerRegistry.report(res, "admin api " .. action)
-  return refuse(500, self:_error_text(res))
+  return refuse(500, self:_error_text(res, req))
 end
 
 local function page(req, render)

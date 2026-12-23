@@ -25,11 +25,6 @@ local MASK = "••••••••"
 M.MASK = MASK
 local MAX_BODY, MAX_PREVIEW, MAX_TEXT, MAX_SQL = 4096, 512, 1024, 100000
 
-local SENSITIVE_HEADERS = {
-  cookie = true, ["set-cookie"] = true, authorization = true,
-  ["x-csrf-token"] = true, ["x-api-key"] = true, ["proxy-authorization"] = true,
-}
-
 local SENSITIVE_KEYS = {
   "password", "passwd", "pwd", "passphrase", "secret", "token", "apikey", "privatekey", "credential", "authorization",
   "creditcard", "cardnumber", "cvv",
@@ -108,7 +103,10 @@ end
 -- (strings: what is remembered goes from them too, "wrong password hunter2")
 -- (and the password of an address, "redis://app:hunter2@cache")
 function Secrets:string(value)
-  return Mask.addresses(cut(next(self.values) and self:forget(value) or value, MAX_TEXT))
+  value = Mask.addresses(cut(next(self.values) and self:forget(value) or value, MAX_TEXT))
+  -- "next": "/reset?token=", and the same encoded once more
+  local shown = Mask.url(value, is_sensitive_key)
+  return shown == value and Mask.holds_secret(value, is_sensitive_key) and MASK or shown
 end
 
 function Secrets:table(tbl, depth)
@@ -212,7 +210,7 @@ end
 function Secrets:text(text)
   text = Mask.addresses(mask_json(self:forget(tostring(text))), true)
   text = text:gsub("([^=&?;%s\"<>]+)=([^&;%s\"<>]+)", function(key, value)
-    if is_sensitive_key(str.url_decode(key)) then return key .. "=" .. MASK end
+    if is_sensitive_key(str.url_decode(key)) or Mask.holds_secret(value, is_sensitive_key) then return key .. "=" .. MASK end
   end)
   text = mask_parts(text)
   for _, attr in ipairs({ "value", "content" }) do
@@ -227,8 +225,8 @@ end
 function Secrets:headers(headers)
   local out = {}
   for name, value in pairs(headers or {}) do
-    local secret = SENSITIVE_HEADERS[tostring(name):lower()] or is_sensitive_key(name)
-    out[name] = secret and MASK or self:text(value) -- Referer and Location have URLs
+    -- (Referer and Location have URLs)
+    out[name] = (is_sensitive_key(name) or Mask.header(name, "") ~= "") and MASK or self:text(value)
   end
   return json.object(out)
 end

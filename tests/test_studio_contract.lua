@@ -288,7 +288,7 @@ T.test("overview still opens when the database file can't be", function()
       S.studio(t, action):assert_ok()
     end
     local roles = S.admin(t, "rbac")
-    T.same({ roles.status, #roles:json().error > 0 }, { 500, true }, "not an empty list of roles")
+    T.same({ roles.status, #roles:json().error > 0 }, { 503, true }, "not an empty list of roles")
     -- It is asked again: a database that is back is used
     fs.rm_rf(fs.join(dir, "folder.sqlite"))
     d = S.studio(t, "overview"):json()

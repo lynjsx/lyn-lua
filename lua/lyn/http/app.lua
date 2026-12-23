@@ -329,8 +329,21 @@ local function plain_500(req, kind)
   return Response.html("<!doctype html><html><head><meta charset=\"utf-8\"><title>Server Error</title></head><body><h1>500 — Something went wrong</h1></body></html>", 500, { ["Cache-Control"] = "no-store" })
 end
 
+-- The answer to an unexpected error, which the terminal (or the app's error_reporter) has too: the error page for the
+-- developer at this computer, a page that says nothing for everybody else
+function M:_answer_error(err, req, kind, where, traceback)
+  ServerRegistry.report(err, where)
+  local ErrorPage = require("lyn.dev.error_page")
+  local json_answer = kind == "endpoint" or kind == "rpc"
+  if ErrorPage.is_allowed(req, self._hmr ~= nil) then
+    return ErrorPage.render(err, self.project, req, require("lyn.db.db").query_log(), traceback, json_answer)
+  end
+  if self._hmr or ServerRegistry.is_debug() then return ErrorPage.plain(json_answer or (req and req:expects_json())) end
+  return plain_500(req, kind)
+end
+
 -- Core request dispatcher: accepts Request object OR (method, uri, headers, body). Always returns a Response: an
--- error outside the app's own pipeline (session store, Studio, Admin) is reported and answered with a plain 500.
+-- error outside the app's own pipeline (session store, Studio, Admin) is reported and answered with a 500.
 function M:handle(...)
   return require("lyn.permissions").for_request(self.handle_request, self, ...)
 end
@@ -338,22 +351,27 @@ end
 function M:handle_request(req_or_method, uri, headers, body)
   local Db = require("lyn.db.db")
   local open = Db.open_transactions()
-  local ok, res, req = pcall(self._handle, self, req_or_method, uri, headers, body)
+  local traceback
+  local ok, res, req = xpcall(self._handle, function(e)
+    traceback = debug.traceback(tostring(e), 2)
+    return e
+  end, self, req_or_method, uri, headers, body)
   local left = Db.rollback_leftover(open)
   if #left > 0 then
     ServerRegistry.report("a transaction was left open and has been rolled back (" .. table.concat(left, ", ") .. ")",
       "request handling")
   end
   if ok then return guard_maps(guard_caching(res, req), req) end
-  ServerRegistry.report(res, "request handling")
   local r = type(req_or_method) == "table" and req_or_method.is_lyn_request and req_or_method or nil
-  return plain_500(r)
+  return self:_answer_error(res, r, nil, "request handling", traceback)
 end
 
 function M:_handle(req_or_method, uri, headers, body)
   local req = (type(req_or_method) == "table" and req_or_method.is_lyn_request)
     and req_or_method
     or Request.new({ method = req_or_method, uri = uri, headers = headers, body = body })
+
+  req.dev_server = self._hmr ~= nil -- (for the answers of server functions, see lyn.dev.error_page)
 
   -- Session request lifecycle
   local Session = require("lyn.auth.session")
@@ -504,15 +522,7 @@ function M:_handle(req_or_method, uri, headers, body)
   local err_msg = nil
   if not ok then
     err_msg = tostring(res)
-    -- The dev error page shows source, SQL and headers: with hot reloading on, only to this machine.
-    if ServerRegistry.is_debug() or (self._hmr and LocalVisitor.is_local_request(req)) then
-      local ErrorPage = require("lyn.dev.error_page")
-      res = ErrorPage.render(res, self.project, req, Db.query_log(), err_traceback,
-        route_info.kind == "endpoint" or route_info.kind == "rpc")
-    else
-      ServerRegistry.report(res, req.method .. " " .. req.path)
-      res = plain_500(req, route_info.kind)
-    end
+    res = self:_answer_error(res, req, route_info.kind, req.method .. " " .. req.path, err_traceback)
   end
 
   -- A file from public/ is the same for everyone and cacheable: it never carries a session cookie.

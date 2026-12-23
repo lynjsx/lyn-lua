@@ -170,7 +170,7 @@ T.test("Live over a hub: the pages get its address and a token for their channel
     Lyn.Db.connect("sqlite::memory:")
     Lyn.Live.publish("news", { title = "hello" })
     stream = t:request("GET", "/_lyn/live?channels=news&stream=1").body
-    T.contains(stream, "id: 1\ndata: {")
+    T.ok(stream:find("id: %d+\ndata: {"), stream)
     T.contains(stream, "hello")
   end)
 end)

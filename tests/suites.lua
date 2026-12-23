@@ -45,7 +45,7 @@ return {
   "test_schedule_work",
   "test_live_events",
   "test_accounts",
-  "test_error_lines",
+  "test_error_lines", "test_error_details",
   "test_middleware",
   "test_smtp_tls",
   "test_split",

@@ -126,6 +126,13 @@ T.test("profiler: addresses, headers and cookies", function()
       t:get("/", { Referer = from }):assert_ok()
       T.contains(entry(SECRET).headers.referer, MASK)
     end
+    -- An address in an address, however it is encoded
+    for _, next_page in ipairs({ "/x?reset_token=" .. url, str.url_encode("/x?reset_token=" .. url), str.url_encode(str.url_encode("/x?a=1&reset_token=" .. url)) }) do
+      t:get("/?next=" .. next_page, { Referer = "http://localhost:8000/?back=" .. next_page }):assert_ok()
+      e = entry(SECRET)
+      T.same({ e.uri, e.headers.referer }, { "/?next=" .. MASK, "http://localhost:8000/?back=" .. MASK })
+      T.contains(e.params.query.next, MASK)
+    end
     t:get("/", { Referer = "http://other.example" }):assert_ok()
     T.eq(entry().headers.referer, "http://other.example")
     t:get("/api/go/Value-of-9")

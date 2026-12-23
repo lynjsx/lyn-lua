@@ -291,10 +291,18 @@ Studio, the Admin Console, the project layout and `lyn.json` are now the same in
 | `auto_load = true` on an `action`, `form`, `import` or `custom` panel is ignored | next | Give what reads one of the types that read |
 | `app:admin({ prefix = ... })` raises unless it is a path on this site | next | Correct it |
 | `CronExpression:next_run_date` looks four years ahead (it was one), so the 29th of February is found | next | Nothing |
-| A task whose expression can't be read fails by itself; it ended the scheduler. A transaction that a task leaves open is rolled back before the next one | next | Nothing |
+| A task with a mistake in its cron expression, its time or its time zone doesn't run, and nothing else stops: `schedule:list`, the scheduler and Studio say what is wrong with it. `Schedule.call(...):cron("...")` raised for some of them, and some ran at a time nobody meant. A transaction that a task leaves open is rolled back before the next one | next | Run `lynlua schedule:list` once and look for `Never runs` |
+| Weekday `7` in a cron expression is Sunday, as `0` is | next | Nothing |
 | SMTP: a server that hangs up after it took a mail is no failure any more. The queue sent such a mail again | next | Nothing |
 | `Auth.impersonatable_accounts` gives what the configured `id_column` holds as `id`, also when the table has another column named `id`, and leaves out rows without one | next | Nothing |
-| Without a database, an event's id is a time in milliseconds (it was seconds, so a page could miss the second event of one) | next | Nothing |
+| The id of a live event is a time in milliseconds, or one more than the id before it (it was 1, 2, 3 in a database). Ids still only grow | next | Don't count events by their ids |
+| `Live.publish` inside a transaction sends the event after the `COMMIT`, and not at all after a `ROLLBACK`, also when the event is stored in another database than the one you write to | next | Nothing |
+| A page takes the number of the last live event before it reads its values. An event between the two was lost | next | Nothing |
+| What an error tells (its message, file, source, stack, SQL and headers) goes only to a browser on this computer, by the rule of Lyn Studio, whatever `debug` says; passwords in it are hidden. Others get a plain `500` | next | Read the terminal, or open the page on the computer that runs the server. [The error page](hot-reloading.md#ignition-style-dev-error-page-lyndeverror_page) |
+| An error in markup names the line it is on, also in an attribute, a loop or a tag over several lines. It named the first line of the `return` | next | Nothing |
+| Markup in a `local function` outside a component, or in a table, is compiled. Some of it rendered nothing | next | Look at pages that have such markup |
+| While the database with the accounts can't be read, the Admin Console answers `503`. In development it could take the app for one without accounts and let anyone at this computer in | next | Nothing |
+| Roles, groups, `can_view_job` and the console take a user's id from the configured `id_column` everywhere | next | Nothing, unless your accounts have both an `id` and another `id_column`: check their roles in Access Control |
 | With `ComponentRegistry.debug(true)`, only pages you open on this computer, at `localhost` or a loopback address, come with source maps, and no cache may keep them. Everybody got them, and they hold your `.lynl` files whole | next | Nothing |
 
 ### Reactive `if`s
