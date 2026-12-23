@@ -29,6 +29,9 @@ jobs:
           # Ubuntu's packaged LuaJIT 2.1 snapshot: the oldest build we claim to support
           - os: ubuntu-latest
             luajit: distro
+          # The same on ARM64, where the filter of system calls that keeps a component's demo in has other numbers
+          - os: ubuntu-24.04-arm
+            luajit: distro
           # The LuaJIT v2.1 rolling branch, built from source at the commit in LUAJIT_V21_COMMIT below: the newest
           - os: ubuntu-latest
             luajit: v2.1
