@@ -636,6 +636,53 @@ T.test("H-47 a worker whose lease ran out can't end or requeue the job another w
   T.eq(Queue.progress(id).status, "running")
 end)
 
+T.test("H-47 a job that another worker takes between the look and the claim isn't taken twice", function()
+  make_app()
+  local select_one = Db.select_one
+  local function claims(others) -- what reserve() gets when others(job) runs right after it saw a job
+    Db.select_one = function(...)
+      local job = select_one(...)
+      if job then others(job) end
+      return job
+    end
+    local ok, job = pcall(Queue.reserve, "default", 60)
+    Db.select_one = select_one
+    T.ok(ok, job)
+    return job and job.id
+  end
+  local function take(job) Db.execute("UPDATE _lyn_jobs SET attempts = attempts + 1, reserved_until = ? WHERE id = ?", { os.time() + 60, job.id }) end
+  local function attempts() return Db.select("SELECT id, attempts FROM _lyn_jobs ORDER BY id") end
+  local function fresh(n)
+    Db.connect("sqlite::memory:")
+    for _ = 1, n do Queue.dispatch("slow", {}) end
+  end
+
+  fresh(1) -- the only one
+  T.eq(claims(take), nil)
+  T.same(attempts(), { { id = 1, attempts = 1 } })
+  fresh(3) -- the first: the next one is taken instead
+  local first = true
+  T.eq(claims(function(job) if first then first = false; take(job) end end), 2)
+  T.same(attempts(), { { id = 1, attempts = 1 }, { id = 2, attempts = 1 }, { id = 3, attempts = 0 } })
+  fresh(3) -- every time
+  T.eq(claims(take), nil)
+  T.same(attempts(), { { id = 1, attempts = 1 }, { id = 2, attempts = 1 }, { id = 3, attempts = 1 } })
+  fresh(1) -- one whose worker died, taken over by another
+  Db.execute("UPDATE _lyn_jobs SET attempts = 1, reserved_until = ?", { os.time() - 1 })
+  T.eq(claims(take), nil)
+  T.same(attempts(), { { id = 1, attempts = 2 } })
+  T.eq(claims(function() end), nil)
+  Db.execute("UPDATE _lyn_jobs SET reserved_until = ?", { os.time() })
+  T.eq(claims(function() end), 1, "a lease that ends now is over")
+  fresh(1) -- put off, or gone
+  T.eq(claims(function() Db.execute("UPDATE _lyn_jobs SET available_at = ?", { os.time() + 60 }) end), nil)
+  fresh(1)
+  T.eq(claims(function() Db.execute("DELETE FROM _lyn_jobs") end), nil)
+  fresh(101) -- others are always faster: it gives up, and the worker looks again later
+  T.eq(claims(take), nil)
+  T.eq(Queue.reserve("default", 60).id, 101)
+end)
+
 T.test("H-47 a job that kills its worker is given up after max_attempts", function()
   make_app()
   Db.connect("sqlite::memory:")

@@ -240,18 +240,23 @@ function M.reserve(queue, lease_seconds, connection)
   local job = nil
 
   Db.transaction(function()
-    job = Db.select_one([[
-      SELECT * FROM _lyn_jobs
-      WHERE queue = ? AND available_at <= ? AND (reserved_until IS NULL OR reserved_until <= ?)
-      ORDER BY priority DESC, available_at ASC, id ASC
-      LIMIT 1
-    ]], { queue, now, now }, connection)
-    if not job then return end
-    Db.execute(
-      "UPDATE _lyn_jobs SET attempts = attempts + 1, reserved_at = ?, reserved_until = ? WHERE id = ?",
-      { now, now + lease_seconds, job.id },
-      connection
-    )
+    local taken = false
+    for _ = 1, 100 do
+      job = Db.select_one([[
+        SELECT * FROM _lyn_jobs
+        WHERE queue = ? AND available_at <= ? AND (reserved_until IS NULL OR reserved_until <= ?)
+        ORDER BY priority DESC, available_at ASC, id ASC
+        LIMIT 1
+      ]], { queue, now, now }, connection)
+      if not job then return end
+      -- (only while it is still free: another worker may have taken it since, and then the next one is looked for)
+      taken = Db.execute([[
+        UPDATE _lyn_jobs SET attempts = attempts + 1, reserved_at = ?, reserved_until = ?
+        WHERE id = ? AND available_at <= ? AND (reserved_until IS NULL OR reserved_until <= ?)
+      ]], { now, now + lease_seconds, job.id, now, now }, connection) == 1
+      if taken then break end
+    end
+    if not taken then job = nil; return end
     job.attempts = (job.attempts or 0) + 1
     job.reserved_at = now
     job.reserved_until = now + lease_seconds
