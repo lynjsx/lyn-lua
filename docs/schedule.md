@@ -187,7 +187,7 @@ When you chain `:without_overlapping()`, `Schedule.run_due()` hashes the task na
 ## Common Mistakes & Troubleshooting
 
 - **Heavy slow work directly inside `Schedule.call(...)`**: Because `Schedule.run_due()` runs tasks sequentially in one invocation, prefer `Schedule.job("heavy_task", payload)` so the scheduler finishes in milliseconds and your `queue:work` workers process heavy tasks with retries and progress tracking!
-- **A task never runs**: `lynlua schedule:list` and Lyn Studio say `Never runs` and why when its cron expression, its time (`daily("25:00")`) or its time zone can't be read. The other tasks go on. An expression has 5 fields, not 6: seconds aren't part of it.
+- **A task never runs**: `lynlua schedule:list` and Lyn Studio say `Never runs` and why when its cron expression, its time (`daily("25:00")`) or its time zone can't be read. The other tasks go on. Small container images often come without time zone files, and then no zone but `UTC` is known: install the `tzdata` package. An expression has 5 fields, not 6: seconds aren't part of it.
 - **A task runs an hour early or late**: the server's zone isn't the one your times are written in (cloud servers usually run in UTC). Set `Schedule.timezone(...)` or `LYN_SCHEDULE_TZ`.
 - **A task with both day fields runs more often than expected**: day-of-month and day-of-week are ORed (see [the day rule](#time-zone-daylight-saving-and-the-day-rule)).
 - **Tasks appear in `schedule:list` but never run**: Verify your system cron is invoking `./bin/lynlua schedule:run --dir=/abs/path/to/app` every minute and that `app/boot.lua` is referenced in `lyn.json`.

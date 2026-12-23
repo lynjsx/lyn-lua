@@ -54,7 +54,7 @@ local function when(task)
   if not ok then return nil, expression end
   local tz = task.tz or M.timezone()
   if tz ~= nil and tz ~= "" and not CronExpression.is_zone(tz) then
-    return nil, "'" .. tostring(tz) .. "' isn't a time zone this computer knows (such as Europe/Prague)"
+    return nil, "'" .. tostring(tz) .. "' isn't a time zone this computer knows (such as Europe/Prague, from the system's tzdata package)"
   end
   return expression, tz
 end
