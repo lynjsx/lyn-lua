@@ -515,10 +515,10 @@ T.test("invoke: what goes wrong, in the shape the page shows", function()
 
     -- An administrator elsewhere learns no more of it than a visitor does
     Lyn.ServerRegistry.configure({ exception_mapper = function() return nil end })
-    app:admin({ guard = function() return true end, allow_loopback_dev = true, hosts = { "localhost" } })
+    app:admin({ guard = function() return true end, allowed_hosts = { "localhost" } })
     T.contains(invoke(t, "registered:broken"):json().error, "secret detail")
     T.same(invoke(t, "registered:broken", nil, { ["X-Forwarded-For"] = "192.0.2.7" }):json().error, "Internal Server Error")
-    app:admin({ guard = function() return true end })
+    app._hmr = nil -- without hot reloading
     Lyn.ServerRegistry.configure({ debug = false, exception_mapper = function() return nil end })
     T.same(invoke(t, "registered:broken"):json().error, "Internal Server Error", "nothing of it outside development")
   end)

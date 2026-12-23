@@ -244,7 +244,7 @@ end
 
 -- What an unexpected error says is for the developer at this computer, not for each administrator
 function M:_error_text(err, req)
-  return ErrorPage.is_allowed(req, self.allow_loopback_dev) and Mask.message(err) or "Internal Server Error"
+  return ErrorPage.is_allowed(req, self:_in_development()) and Mask.message(err) or "Internal Server Error"
 end
 
 -- What a handler answered: { status, body }
