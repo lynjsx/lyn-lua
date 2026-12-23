@@ -1076,6 +1076,7 @@ T.test("messages: no password of an address, field or setting is in them, and no
     ['{"id":7,"url":"app:S3cr/et@1@cache"}'] = '{"id":7,"url":"' .. X .. '@cache"}',
     [":secret@cache"] = X .. "@cache",
     ['{"id":7,"url":":S3cr@cache"}'] = '{"id":7,"url":"' .. X .. '@cache"}',
+    ['":S3cr@cache"'] = '"' .. X .. '@cache"',
     ["dsn=':S3cr@cache'"] = "dsn='" .. X .. "@cache'",
     ['{\\"id\\":7,\\"to\\":\\"ann@x.example\\"}'] = '{\\"id\\":7,\\"to\\":\\"ann@x.example\\"}',
     ["corp\\:S3cr@cache"] = X .. "@cache",

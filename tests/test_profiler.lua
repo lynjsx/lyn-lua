@@ -318,6 +318,9 @@ T.test("profiler: which column each ? of a statement belongs to", function()
     { "SELECT * FROM t WHERE secret IS NOT DISTINCT FROM ? AND SUBSTRING(secret FROM ? FOR 2) = b", "secret b+secret" },
     { "SELECT * FROM t WHERE ? = (SELECT secret FROM u WHERE id = ? LIMIT 1) AND a = ?::text", "secret id a" },
     { "SELECT ARRAY[?], b FROM t WHERE secret && ARRAY[?] AND ARRAY[?, 1] = a AND secret = ANY(ARRAY[?])", " secret a secret" },
+    { "SELECT * FROM t WHERE a = ? :: secret AND CASE secret WHEN 1 THEN b END = ?", "a b" },
+    { "SELECT * FROM t WHERE ? = (SELECT * FROM u WHERE n = ?) AND a IN (SELECT u.* FROM u) AND a = 2 * ?", "? n a" },
+    { "SELECT * FROM t WHERE (SELECT a, secret FROM u) = (?, ?)", "a+secret a+secret" },
     { "UPDATE t SET a = ARRAY[?], secret = ARRAY[b, ?]", "a secret+b" },
     { "SELECT * FROM t WHERE CASE secret WHEN ? THEN 1 WHEN ? THEN ? ELSE ? END = b", "b+secret b+secret b b" },
     { "SELECT * FROM t WHERE CASE ? WHEN 1 THEN 2 WHEN secret THEN a END = b", "b+secret" },
@@ -329,6 +332,7 @@ T.test("profiler: which column each ? of a statement belongs to", function()
     { "INSERT INTO t (a, secret) SELECT u.*, ? FROM u", "?" },
     { "INSERT INTO t (a, secret) SELECT 1, 2 * ? FROM u ON CONFLICT (a) DO UPDATE SET b = ?", "secret b" },
     { "INSERT INTO t (a, secret) (VALUES (?, ?))", "a secret" },
+    { "INSERT INTO t (secret) SELECT 1; SELECT b = ?", "b" },
     -- A table made on the spot: where its values go isn't followed
     { "INSERT INTO t (a, secret) WITH u AS (SELECT ?) SELECT x, ? FROM u", "? secret" },
     { "INSERT INTO t (a, secret) WITH u AS (SELECT ? AS x, ? AS y WHERE n = ?), v AS (SELECT 1) SELECT x, ? FROM u", "?+x ?+y n secret" },

@@ -183,7 +183,7 @@ function Reader:pop(i)
   local top = self:top()
   top.fresh = false
   top.tuple, top.tuple_end = nil, i
-  if closed.is == "(" and closed.part > 1 and not closed.query and not closed.called then
+  if closed.is == "(" and closed.part > 1 and not closed.called then
     top.tuple = closed.parts
     for part = 1, closed.part do
       if not closed.parts[part] then top.tuple = nil break end
@@ -399,7 +399,6 @@ function Reader:token(i)
   if kind == "mark" then
     self.count = self.count + 1
     top.marks[#top.marks + 1] = self.count
-    top.parts[top.part] = false
   elseif kind == "quoted" or kind == "word" then
     return self:word(i, kind == "quoted")
   elseif sign == "(" or sign == "[" then
@@ -415,8 +414,9 @@ function Reader:token(i)
   elseif sign == ";" then
     self:clause("")
     top.into = nil
-  elseif sign == "*" and top.list and BEFORE_STAR[self.upper[i - 1]] then
-    top.list = {} -- SELECT u.*, ?: how many columns come before it isn't known
+  elseif sign == "*" and BEFORE_STAR[self.upper[i - 1]] then
+    if top.list then top.list = {} end -- SELECT u.*, ?: how many columns come before it isn't known
+    self:name(M.UNKNOWN, 0) -- (SELECT * FROM u) = ?
   end
   return i
 end
