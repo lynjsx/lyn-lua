@@ -154,6 +154,15 @@ function M:or_where(...)
   return self:_where(select("#", ...), col_or_fn, op_or_val, val, "OR")
 end
 
+-- The same conditions as one group in brackets, so that what is added next holds for all of them: "a OR b AND deleted_at IS
+-- NULL" also finds deleted rows with a. For the model's own scope.
+function M:together()
+  if not self.has_or then return self end
+  local q = clone_query(self)
+  q.wheres = { { kind = "nested", boolean = "AND", wheres = q.wheres } }
+  return q
+end
+
 function M:where_in(column, values, boolean, is_not)
   local q = clone_query(self)
   boolean = norm_boolean(boolean)
@@ -468,7 +477,18 @@ function M:insert_get_id(data)
   return id
 end
 
+-- An UPDATE or DELETE has only the where conditions: a limit, offset, join or group left out without a word would
+-- change every matching row.
+local function only_wheres(q, method)
+  local part = (#q.joins > 0 and "join") or (#q.groups > 0 and "group_by") or (q.lim ~= nil and "limit") or (q.off ~= nil and "offset")
+  if part then
+    error(method .. "() can't follow " .. part .. "(), which it would leave out: pick the rows first, for example "
+      .. 'local ids = query:pluck("id"), then where_in("id", ids):' .. method .. "()", 3)
+  end
+end
+
 function M:update(data)
+  only_wheres(self, "update")
   if type(data) ~= "table" or next(data) == nil then return 0 end
   local cols = str.keys(data)
   table.sort(cols)
@@ -490,6 +510,7 @@ function M:update(data)
 end
 
 function M:increment(column, amount)
+  only_wheres(self, "increment")
   amount = tonumber(amount) or 1
   local qc = Db.quote_identifier(column, self.conn_name)
   local bindings = { amount }
@@ -504,10 +525,12 @@ function M:increment(column, amount)
 end
 
 function M:decrement(column, amount)
+  only_wheres(self, "decrement")
   return self:increment(column, -(tonumber(amount) or 1))
 end
 
 function M:delete()
+  only_wheres(self, "delete")
   local bindings = {}
   local sql = "DELETE FROM " .. Db.quote_identifier(self.table_name, self.conn_name)
   local wsql = compile_wheres(self.wheres, self.conn_name, bindings)

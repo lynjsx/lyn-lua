@@ -41,6 +41,55 @@ end
     .. '<ul class="&lt;c&gt;" hidden><li>1</li><li>&lt;y&gt;</li>&lt;c&gt;!</ul>')
 end)
 
+T.test("a function's head over several lines, with comments, and page text that starts like Lua", function()
+  local out = main_of({ ["ui/pages/index.lynl"] = [==[
+-- it's a comment above an import
+local json = require("lyn.util.json") -- it's one behind it
+--[[ and "one"
+between them ]]
+local log = require "lyn.util.json"
+
+function Child(
+  n, -- it's five, (really)
+  t --[[ (a "word" ]]
+)
+  n = n or 5
+  return <b>{n}|{t or "none"}</b>
+end
+
+function double(
+  n
+)
+  return n * 2
+end
+
+-- @auth
+function secret(
+  n) return n end
+
+function Index()
+  local answer = state(0)
+  local own = state("")
+  return (
+    <main>
+      {/* it's a "comment */}
+      <Child /><Child n={double(4)} t="x" />
+      <p>
+require "zero"
+local text = here
+      </p>
+      <input pattern="\d+" />
+      {double(1) == 2 and <i>it's {/* don't } */}"</i>}
+      <button onClick={function() answer = double(2); own = secret(1) end}>{answer}{own}</button>
+    </main>
+  )
+end
+]==] })
+  for _, part in ipairs({ "<b>5|none</b><b>8|x</b>", "<i>it&#039;s &quot;</i>", "require &quot;zero&quot; local text = here</p>", [[pattern="\d+"]] }) do
+    T.ok(out:find(part, 1, true), part .. " in " .. out)
+  end
+end)
+
 T.test("a comment after the code in {...}, on the server and in the browser", function()
   local out = main_of({ ["ui/pages/index.lynl"] = [==[
 function label(n)
