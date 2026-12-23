@@ -321,8 +321,9 @@ function ModelQuery:delete()
   return self:scoped_q():delete()
 end
 
+-- In the trash or not; after only_trashed() only the rows in the trash
 function ModelQuery:force_delete()
-  return self.q:delete()
+  return (self.trashed_mode == "only" and self:scoped_q() or self.q):delete()
 end
 
 -- Define a new Model class
