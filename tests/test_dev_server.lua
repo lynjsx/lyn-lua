@@ -106,6 +106,10 @@ T.test("Live events reach the pages that read their channel, also what they miss
     T.eq(got:find("before", 1, true), nil)
     local etag = got:match("ETag: ([^\r]+)")
     T.contains(t.says(t.ask("GET /_lyn/live?channels=news&since=" .. last, "If-None-Match: " .. etag), "HTTP/1.1 "), "304")
+    -- A page that missed many gets them all, each once
+    for i = 1, 120 do Live.publish("news", { title = "missed " .. i .. "!" }) end
+    local missed = t.says(t.ask("GET /_lyn/live?channels=news", SSE, "Last-Event-ID: " .. last), "missed 120!")
+    T.eq(select(2, missed:gsub("missed %d+!", "")), 120)
     -- How many channels, and whose
     local many = {}
     for i = 1, 33 do many[i] = "c" .. i end

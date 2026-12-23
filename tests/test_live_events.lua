@@ -118,7 +118,9 @@ T.test("live events: the numbers go on in a new database, and none is left out",
       cursor = id
     end
     local clock = math.floor(fs.hrtime_ms())
-    T.ok(cursor >= clock - 5000 and cursor <= clock + 5, "from the clock")
+    T.ok(cursor >= clock - 5000, "from the clock")
+    -- (without a database they go on from this process's last one, which a test with a clock of its own may have set ahead)
+    if name then T.ok(cursor <= clock + 5, "no further than the clock") end
     T.same(#heard("news"), 5)
     fs.sleep_ms(10)
     fresh(name and name .. "-new")
