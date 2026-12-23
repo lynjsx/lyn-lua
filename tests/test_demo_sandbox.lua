@@ -188,6 +188,7 @@ T.test("a process apart: its output, errors and end; and the limits on time, out
   -- One that closes its output, or leaves a child behind that holds it, isn't waited for longer
   T.same({ run("io.stdout:close() io.stderr:close() while true do end", { seconds = 0.5, bytes = 1000 }) }, { nil, "time" })
   T.ok(fs.hrtime_ms() - since < 10000)
+  T.contains(T.err(function() Process.spawn_apart({ "/no/such/program" }, { pipes = true }) end), "Could not start /no/such/program")
   -- (fast, and long before the time is over, also on a slow computer)
   T.same({ run("local all, ffi = {}, require('ffi') for i = 1, 64 do all[i] = ffi.new('char[?]', 16777216) ffi.fill(all[i], 16777216, 1) end "
     .. "while true do end", { seconds = 60, bytes = 1000, memory = 268435456 }) }, { nil, "memory" })

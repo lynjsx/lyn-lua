@@ -10,6 +10,7 @@ local Studio = require("lyn.dev.studio")
 local crypto = require("lyn.util.crypto")
 local fs = require("lyn.util.fs")
 local json = require("lyn.util.json")
+local str = require("lyn.util.str")
 local Db, Schema, Queue, Cache, Auth = Lyn.Db, Lyn.Schema, Lyn.Queue, Lyn.Cache, Lyn.Auth
 
 local FILES = {
@@ -1026,4 +1027,45 @@ T.test("the words for pages with nothing on them: their samples are Lua, and do 
     Lyn.Schedule.run_task(1)
     T.ok(cleaned())
   end)
+end)
+
+T.test("messages: no password of an address, field or setting is in them, and nothing else is missing", function()
+  local Mask = require("lyn.dev.mask")
+  local X = Mask.TEXT
+  for message, shown in pairs({
+    -- Addresses, up to the last @ of a word: a password can hold @, / and :
+    ["redis://app:S3cr/et@1@cache:6379 refused"] = "redis://" .. X .. "@cache:6379 refused",
+    ["no answer from (app:S3cr:et@db.example)"] = "no answer from (" .. X .. "@db.example)",
+    ["smtp://key@mail.example"] = "smtp://" .. X .. "@mail.example",
+    ['url="mysql://a:b@h/db", again a:b@h'] = 'url="mysql://' .. X .. '@h/db", again ' .. X .. "@h",
+    -- These have no password
+    ["ann@x.example isn't there"] = "ann@x.example isn't there",
+    ['{"to":"ann@x.example"}'] = '{"to":"ann@x.example"}',
+    ["to:@x"] = "to:@x",
+    ["12:30 @ home"] = "12:30 @ home",
+    ["@"] = "@",
+    -- Fields, in quotes or not
+    ["host=h password=abc user=u"] = "host=h password=" .. X .. " user=u",
+    ["PassWord = 'a b;c' x"] = "PassWord = " .. X .. " x",
+    ['pwd="a b'] = "pwd=" .. X,
+    ["?passwd=a&x=1&password=b"] = "?passwd=" .. X .. "&x=1&password=" .. X,
+    ["(password=abc)"] = "(password=" .. X .. ")",
+    ["password=, password="] = "password=, password=",
+    ["the password is wrong"] = "the password is wrong",
+    [""] = "",
+  }) do
+    T.same(Mask.message(message), shown, message)
+  end
+
+  -- The values of secret settings, as they are and as an address has them; the longer one first
+  S.with_env({ API_KEY = "a%1.b+c d", OTHER_TOKEN = "a%1.b", TINY_SECRET = "abc", APP_NAME = "Shop" }, function()
+    T.same(Mask.message("Shop: a%1.b+c d, a%251.b%2Bc%20d, a%1.b and abc"), "Shop: " .. X .. ", " .. X .. ", " .. X .. " and abc")
+  end)
+  -- Not text, no UTF-8, and too much of it
+  T.same(Mask.message({}):sub(1, 6), "table:")
+  T.same(Mask.message("a\255b"), "a\239\191\189b")
+  local long = Mask.message(("é"):rep(100000) .. " password=abc")
+  T.ok(str.utf8_valid(long) and str.utf8_len(long) <= 1001, str.utf8_len(long))
+  -- In markup, an address ends where its quotes or its tag do
+  T.same(Mask.addresses('<a href="redis://a:b@h">c@d</a>', true), '<a href="redis://' .. X .. '@h">c@d</a>')
 end)

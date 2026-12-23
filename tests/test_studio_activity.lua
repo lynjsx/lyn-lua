@@ -140,10 +140,26 @@ T.test("live: a transport of the app's own, one that fails, and one that keeps i
     T.same(S.studio(t, "live"):json().transport, "custom")
 
     Live.use_transport(nil)
-    Live.use_mercure({ url = "http://127.0.0.1:1/hub", secret = ("k"):rep(32), sender = function() return { status = 200, body = "" } end })
+    Live.use_mercure({ hub_url = "http://127.0.0.1:1/hub", publisher_secret = ("k"):rep(32), sender = function() return { status = 200, body = "" } end })
     send(t, "news", '{"n":12345678901234567}'):assert_ok()
     d = S.studio(t, "live"):json()
     T.same({ d.transport, d.scope, #d.events, d.events[1].payload, d.error }, { "mercure", "process", 1, '{"n":12345678901234567}', json.null })
+
+    -- A hub that isn't there, or doesn't take the event: Studio says why, and publish() goes on as before
+    local Outbound = require("lyn.http.outbound")
+    local request = Outbound.request
+    Live.use_mercure({ hub_url = "http://hub.example/hub", publisher_secret = ("k"):rep(32) })
+    for _, case in ipairs({ { function() error("could not connect to app:S3cr/et@1@hub.example") end, "could not connect" },
+      { function() return nil, "no answer" end, "no answer" }, { function() return { status = 503 } end, "The hub answered HTTP 503" },
+      { function() return { status = 200 } end } }) do
+      Outbound.request = case[1]
+      local ok, answer = pcall(send, t, "news", "1")
+      local published, ev = pcall(Live.publish, "news", { n = 1 })
+      Outbound.request = request
+      T.same({ ok, answer.status, published and ev.channel }, { true, case[2] and 500 or 200, "news" })
+      if case[2] then T.contains(answer:json().error, case[2]) end
+      T.ok(not answer.body:find("S3cr", 1, true), answer.body)
+    end
   end)
 end)
 
@@ -212,7 +228,7 @@ T.test("schedules/run: a task runs in a process of its own, and what became of i
   with_tasks(function(t, task, run, ran, dir)
     local done = run("clean-up")
     T.same({ done.ok, done.status, done.error }, { true, "ran", json.null })
-    T.ok(done.durationMs >= 0 and done.durationMs * 100 == math.floor(done.durationMs * 100 + 0.5), done.durationMs)
+    T.ok(done.durationMs >= 0 and math.abs(done.durationMs * 100 - math.floor(done.durationMs * 100 + 0.5)) < 1e-6, done.durationMs)
     T.same(ran(), "clean-up\n")
     local last = task("clean-up").lastRun
     T.same({ last.status, last.error, last.durationMs }, { "ran", json.null, done.durationMs })
@@ -259,6 +275,21 @@ T.test("schedules/run: nobody is signed in there, and no transaction stays open"
     T.same(tonumber(Db.select_one("SELECT COUNT(*) AS n FROM notes").n), 0)
     Db.statement("INSERT INTO notes VALUES (2)") -- (nothing holds the database)
   end, '{ "bootstrap": "app/boot.lua", "database": "app.sqlite" }')
+end)
+
+T.test("schedules/run: a process that can't be started is a failed run, not an error of Studio", function()
+  with_tasks(function(t, task, run, ran, dir)
+    local Process = require("lyn.util.process")
+    local spawn = Process.spawn
+    Process.spawn = function() error("Could not start luajit (errno 11)") end
+    local ok, answer = pcall(run, "clean-up")
+    Process.spawn = spawn
+    T.same(ok, true)
+    T.same({ answer.ok, answer.status, ran() }, { false, "failed", "" })
+    T.contains(answer.error, "The task didn't run")
+    for _, name in ipairs(fs.list_dir(dir .. "/.lyn-cache/studio")) do T.ok(not name:find("^run%-%x+%.json$"), name) end
+    T.same(run("clean-up").status, "ran")
+  end)
 end)
 
 T.test("schedules/run: what it refuses", function()
