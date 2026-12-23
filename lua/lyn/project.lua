@@ -147,6 +147,27 @@ function M:add_module_paths()
   end
 end
 
+-- fn(), whose errors name the line of the bootstrap file that led to them: "app/boot.lua:7: file is not a database"
+local function naming_line(shown, fn)
+  local pattern = fs.basename(shown):gsub("%p", "%%%0") .. ":(%d+): "
+  local ok, res = xpcall(fn, function(e)
+    local message = type(e) == "table" and e.message or e
+    if type(message) ~= "string" then return e end
+    local line = message:match("^[^\n:]*" .. pattern)
+    if line then
+      message = message:gsub("^[^\n:]*" .. pattern, "") -- (Lua shortens a long path in front)
+    else
+      line = debug.traceback("", 2):match(pattern .. "in ")
+      message = message:gsub("^[^\n:]*lua/lyn/[%w_/]+%.lua:%d+: ", "") -- a place in Lyn's own files says nothing
+    end
+    if line then message = shown .. ":" .. line .. ": " .. message end
+    if type(e) ~= "table" then return message end
+    e.message = message
+    return e
+  end)
+  if not ok then error(res, 0) end
+end
+
 function M:boot()
   if self._booted then return end
   self:load_env()
@@ -154,11 +175,13 @@ function M:boot()
   self:add_module_paths()
   if self.bootstrap_file and fs.is_file(self.bootstrap_file) then
     local chunk, err = loadfile(self.bootstrap_file, "t")
-    if not chunk then error("Bootstrap syntax error (" .. self.bootstrap_file .. "): " .. tostring(err)) end
+    if not chunk then error("Bootstrap syntax error (" .. self:display(self.bootstrap_file) .. "): " .. tostring(err), 0) end
     setfenv(chunk, require("lyn.runtime.helpers").script_scope())
     require("lyn.permissions").for_startup(function()
-      local ret = chunk(self)
-      if type(ret) == "function" then ret(self) end
+      naming_line(self:display(self.bootstrap_file), function()
+        local ret = chunk(self)
+        if type(ret) == "function" then ret(self) end
+      end)
     end)
   end
   -- lyn.json's "database", when the bootstrap connected none: opened (and created) by the first query

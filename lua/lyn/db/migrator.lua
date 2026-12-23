@@ -38,12 +38,23 @@ function M:discover_files()
   return out
 end
 
+-- fn(...), whose error gets the migration's file in front of its message
+local function named(file, fn, ...)
+  local ok, a, b = pcall(fn, ...)
+  if ok then return a, b end
+  if type(a) == "table" then
+    if type(a.message) == "string" then a.message = file .. ": " .. a.message end
+    error(a, 0)
+  end
+  error(file .. ": " .. tostring(a), 0)
+end
+
 local function load_migration(path)
   if path:sub(-4) == ".lua" then
     local chunk, err = loadfile(path, "t")
-    if not chunk then error("Migration syntax error (" .. path .. "): " .. tostring(err)) end
+    if not chunk then error("Migration syntax error: " .. tostring(err), 0) end
     local res = chunk()
-    assert(type(res) == "table" and type(res.up) == "function", "Lua migration must return { up = fn, down = fn }")
+    if type(res) ~= "table" or type(res.up) ~= "function" then error("Lua migration must return { up = fn, down = fn }", 0) end
     return res.up, res.down
   else
     local raw = assert(fs.read_file(path))
@@ -84,12 +95,12 @@ function M:migrate()
   for _, name in ipairs(self:discover_files()) do
     if not ran[name] then
       local full = fs.join(self.directory, name)
-      local up_fn = load_migration(full)
+      local up_fn = named(name, load_migration, full)
       local done_here = Db.transaction(function()
         -- The transaction holds the database's write lock: another process that ran the same migration in the
         -- meantime has written it down by now
         if Db.table(M.TABLE, self.conn_name):where("migration", name):exists() then return false end
-        up_fn(self.conn_name)
+        named(name, up_fn, self.conn_name)
         Db.table(M.TABLE, self.conn_name):insert({
           migration = name,
           batch = batch,
@@ -115,10 +126,10 @@ function M:rollback(steps)
     for _, r in ipairs(rows) do
       local full = fs.join(self.directory, r.migration)
       if fs.is_file(full) then
-        local _, down_fn = load_migration(full)
+        local _, down_fn = named(r.migration, load_migration, full)
         local done_here = Db.transaction(function()
           if Db.table(M.TABLE, self.conn_name):where("id", r.id):delete() == 0 then return false end
-          if type(down_fn) == "function" then down_fn(self.conn_name) end
+          if type(down_fn) == "function" then named(r.migration, down_fn, self.conn_name) end
           return true
         end, { connection = self.conn_name })
         if done_here then rolled_back[#rolled_back + 1] = r.migration end

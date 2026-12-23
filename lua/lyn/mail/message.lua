@@ -169,8 +169,48 @@ function M:attach(filename, content, content_type)
   return self
 end
 
+-- The addresses of a header's text: "a@b.c, "Doe, Ann" <ann@b.c>". A comma in quotes doesn't separate.
+local function split_addresses(text)
+  local out, from, quoted, i = {}, 1, false, 1
+  while i <= #text do
+    local c = text:sub(i, i)
+    if c == "\\" and quoted then
+      i = i + 1
+    elseif c == '"' then
+      quoted = not quoted
+    elseif c == "," and not quoted then
+      out[#out + 1] = text:sub(from, i - 1)
+      from = i + 1
+    end
+    i = i + 1
+  end
+  out[#out + 1] = text:sub(from)
+  local list = {}
+  for _, one in ipairs(out) do
+    one = str.trim(one)
+    if one ~= "" then list[#list + 1] = one end
+  end
+  return list
+end
+
+-- Headers with a method of their own: written as text they would miss that method's work. A Bcc would be seen by
+-- everyone and sent to nobody.
+local OWN_METHOD = {
+  to = function(self, v) return self:to(split_addresses(v)) end,
+  cc = function(self, v) return self:cc(split_addresses(v)) end,
+  bcc = function(self, v) return self:bcc(split_addresses(v)) end,
+  ["reply-to"] = function(self, v) return self:reply_to(v) end,
+  from = function(self, v) return self:from(v) end,
+  subject = function(self, v) return self:subject(v) end,
+}
+
 function M:header(k, v)
-  self._headers[assert_safe_header(k, "header_key")] = assert_safe_header(v, k)
+  local name = str.trim(assert_safe_header(k, "header_key"))
+  if not name:find("^[%w!#$%%&'*+.^_`|~-]+$") then error("Invalid email header name '" .. name .. "'") end
+  v = assert_safe_header(v, name)
+  local own = OWN_METHOD[name:lower()]
+  if own then return own(self, v) end
+  self._headers[name] = v
   return self
 end
 

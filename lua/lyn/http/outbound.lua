@@ -101,7 +101,8 @@ end
 -- Literal check of a URL host (no DNS): blocked names, blocked IP literals and non-canonical numeric hosts.
 -- Kept for compatibility; request() also resolves names and checks every address.
 function M.is_private_ip(host)
-  local h = tostring(host or ""):lower():gsub("^%[", ""):gsub("%]$", "")
+  -- (a name may end with a dot: "localhost." is localhost)
+  local h = tostring(host or ""):lower():gsub("^%[", ""):gsub("%]$", ""):gsub("%.+$", "")
   if h == "" then return true end
   if is_local_name(h) then return true end
   if Security.parse_ip(h) then return M.is_blocked_address(h) end
@@ -135,7 +136,7 @@ function M.parse_url(url)
     if authority:match(":$") then port_s = "" end
   end
   if not host or host == "" then return nil, "URL has no host" end
-  host = host:lower()
+  host = host:lower():gsub("%.$", "") -- "example.com." is example.com, and curl's fixed addresses go by the name
   if not host:find(":", 1, true) and not host:match("^[%w%.%-_]+$") then
     return nil, "Invalid host in URL: " .. host
   end

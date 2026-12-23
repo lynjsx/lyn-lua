@@ -72,6 +72,51 @@ function M.new(opts)
   }, M)
 end
 
+-- The most arguments a command takes, after its name. Those of "folder" take one: the app's folder.
+local FOLDER_COMMANDS = {}
+for name in ([[build cache clear check list serve split:plan hmr ui:list migrate migrate:rollback migrate:status
+  queue:work queue:status queue:failed schedule:list schedule:run schedule:work]]):gmatch("%S+") do FOLDER_COMMANDS[name] = true end
+local ONE_ARGUMENT = {
+  make = "a component's name", ["make:model"] = "a name", ["make:crud"] = "a model or a table", ["make:migration"] = "a name",
+  ["ui:add"] = "a component's name", ["ui:export"] = "a file", ["ui:install"] = "a bundle", ["queue:retry"] = "a job's number",
+}
+-- These would make a name of a path
+local NAME_ONLY = { ["make:model"] = true, ["make:crud"] = true, ["make:migration"] = true, ["ui:add"] = true }
+
+-- What is wrong with a command's arguments, so none is left out silently; nil when nothing is.
+local function wrong_arguments(cmd, pos, flags)
+  local takes = FOLDER_COMMANDS[cmd] and "the app's folder" or ONE_ARGUMENT[cmd]
+  if not takes then return nil end
+  if cmd == "queue:retry" and flags.all and pos[1] then
+    return "queue:retry --all takes no argument: '" .. pos[1] .. "' (the app's folder is --dir=" .. pos[1] .. ")"
+  end
+  if #pos > 1 then
+    return cmd .. " takes one argument, " .. takes .. ": '" .. pos[2] .. "' is one too many"
+      .. (FOLDER_COMMANDS[cmd] and "" or " (the app's folder is --dir=" .. pos[2] .. ")")
+  end
+  if pos[1] and NAME_ONLY[cmd] and (pos[1]:find("[/\\]") or pos[1]:find("^%.+$")) then
+    return cmd .. " takes " .. takes .. ", not a path: '" .. pos[1] .. "' (the app's folder is --dir=" .. pos[1] .. ")"
+  end
+  return nil
+end
+
+function M:_full_path(path)
+  return str.starts_with(path, "/") and path or fs.join(self.cwd, path)
+end
+
+-- fn() starts the app: what goes wrong is one line, not a stack of Lyn's own files. Returns what fn returned, or nil after
+-- saying it.
+function M:_start(fn)
+  local ok, res = pcall(fn)
+  if ok then return res end
+  self.err("The app doesn't start: " .. (type(res) == "table" and tostring(res.message) or tostring(res)))
+  return nil
+end
+
+function M:_boot(project)
+  return self:_start(function() project:boot(); return true end)
+end
+
 function M:_load_project(dir_opt)
   local root = dir_opt or self.cwd
   if not str.starts_with(root, "/") then root = fs.join(self.cwd, root) end
@@ -201,13 +246,14 @@ function M:run(argv)
     self.out("  check [dir]                          Static diagnostics across all .lynl files")
     self.out("  test [file...] [--filter=text]       Run the app's tests/test_*.lua")
     self.out("  list [dir]                           List pages, endpoints, and RPC functions")
-    self.out("  cache [dir] / clear [dir]            Pre-warm or clear .lyn/cache")
+    self.out("  cache [dir] / clear [dir]            Fill or delete the compile cache (.lyn-cache)")
     self.out("  make <Name> | make:model | make:crud | make:migration")
-    self.out("  ui:list | ui:add | ui:export | ui:install")
-    self.out("  migrate | migrate:rollback | migrate:status")
-    self.out("  queue:work | queue:status | queue:failed | queue:retry")
-    self.out("  schedule:list | schedule:run | schedule:work [--once]")
-    self.out("  split:plan | service:keygen | lsp | hmr | version")
+    self.out("  ui:list [dir] | ui:add | ui:export | ui:install")
+    self.out("  migrate [dir] | migrate:rollback [dir] | migrate:status [dir]")
+    self.out("  queue:work [dir] | queue:status [dir] | queue:failed [dir] | queue:retry <id>|--all")
+    self.out("  schedule:list [dir] | schedule:run [dir] | schedule:work [dir] [--once]")
+    self.out("  split:plan [dir] | service:keygen | lsp | hmr [dir] | version")
+    self.out("The app's folder is [dir], or --dir=folder with every command; without it, the current folder.")
     return 0
   end
 
@@ -251,6 +297,9 @@ function M:run(argv)
     -- Before .env is read: a test never runs as production
     for _, name in ipairs({ "APP_ENV", "LYN_ENV" }) do fs.setenv(name, "testing") end
     local Runner = require("lyn.testing.runner")
+    if #pos == 1 and not flags.dir and fs.is_file(fs.join(self:_full_path(pos[1]), "lyn.json")) then
+      flags.dir, pos = pos[1], {} -- another app's folder: its tests, on that app
+    end
     local root = self:_load_project(flags.dir).root
     local files, why = Runner.resolve(root, pos, self.cwd)
     if not files then self.err(why); return 1 end
@@ -270,7 +319,16 @@ function M:run(argv)
     return 0
   end
 
-  local project = self:_load_project(flags.dir or ((cmd == "build" or cmd == "serve" or cmd == "check" or cmd == "list" or cmd == "cache" or cmd == "clear" or cmd == "split:plan" or cmd == "hmr") and pos[1] or nil))
+  local wrong = wrong_arguments(cmd, pos, flags)
+  if wrong then self.err(wrong); return 1 end
+  local folder = flags.dir
+  if FOLDER_COMMANDS[cmd] and pos[1] then
+    if folder then self.err("The app's folder is given twice: '" .. pos[1] .. "' and --dir=" .. tostring(folder)); return 1 end
+    folder = pos[1]
+  end
+  if folder == true or folder == "" then self.err("--dir needs a folder"); return 1 end
+  if folder and not fs.is_dir(self:_full_path(folder)) then self.err("No such folder: " .. folder); return 1 end
+  local project = self:_load_project(folder)
 
   if cmd == "build" or cmd == "cache" then
     local res = project:build()
@@ -344,7 +402,7 @@ function M:run(argv)
   if cmd == "make:crud" then
     local name = pos[1]
     if not name then self.err("Usage: lynlua make:crud <ModelOrTable>"); return 1 end
-    project:boot()
+    if not self:_boot(project) then return 1 end
     local res = Scaffold.generate_crud(project, {
       model = name, fields = flags.fields, virtual = flags.virtual == true,
       auth = flags.auth == true, force = flags.force == true,
@@ -392,16 +450,14 @@ function M:run(argv)
   end
 
   if cmd == "migrate" or cmd == "migrate:rollback" or cmd == "migrate:status" then
-    project:boot()
+    if not self:_boot(project) then return 1 end
     local mdir = project.migrations_dir
     if flags.migrations == true or flags.migrations == "" then self.err("--migrations needs a folder"); return 1 end
     if flags.migrations then mdir = str.starts_with(flags.migrations, "/") and flags.migrations or fs.join(self.cwd, flags.migrations) end
-    if cmd == "migrate" then
-      local ran = Migrator.migrate(mdir)
-      self.out("Migrated " .. #ran .. " file(s)")
-    elseif cmd == "migrate:rollback" then
-      local rolled = Migrator.rollback(mdir)
-      self.out("Rolled back " .. #rolled .. " file(s)")
+    if cmd ~= "migrate:status" then
+      local ok, done = pcall(cmd == "migrate" and Migrator.migrate or Migrator.rollback, mdir)
+      if not ok then self.err(type(done) == "table" and tostring(done.message) or tostring(done)); return 1 end
+      self.out((cmd == "migrate" and "Migrated " or "Rolled back ") .. #done .. " file(s)")
     else
       for _, r in ipairs(Migrator.status(mdir)) do
         self.out(string.format("  [%s] %s (batch %s)", r.status, r.migration, tostring(r.batch or "-")))
@@ -411,7 +467,7 @@ function M:run(argv)
   end
 
   if cmd == "queue:work" or cmd == "queue:status" or cmd == "queue:failed" or cmd == "queue:retry" then
-    project:boot()
+    if not self:_boot(project) then return 1 end
     if cmd == "queue:work" then
       keep_activity(project)
       require("lyn.mail.mailer").ensure_queue_handler() -- (the app only calls Mailer.queue() in another process)
@@ -425,7 +481,9 @@ function M:run(argv)
       if flags.all or pos[1] == "all" then
         self.out("Retried " .. Queue.retry_all() .. " job(s)")
       else
-        local nid = Queue.retry(tonumber(pos[1]) or 0)
+        local id = pos[1] and pos[1]:match("^%d+$")
+        if not id then self.err("Usage: lynlua queue:retry <id> or --all (the numbers are in queue:failed)"); return 1 end
+        local nid = Queue.retry(tonumber(id))
         self.out(nid and ("Re-queued as job #" .. nid) or "Failed job not found")
       end
     end
@@ -434,7 +492,7 @@ function M:run(argv)
 
   if cmd == "schedule:list" or cmd == "schedule:run" or cmd == "schedule:work" then
     Schedule.use_lock_directory(fs.join(project:cache_path(), "schedule-locks"))
-    project:boot()
+    if not self:_boot(project) then return 1 end
     if cmd ~= "schedule:list" then keep_activity(project) end
     if type(flags.studio) == "string" then -- Run now in Lyn Studio: this one task
       require("lyn.dev.task_runs").child(project, flags.studio)
@@ -483,7 +541,8 @@ function M:run(argv)
 
   if cmd == "serve" then
     if flags.freeze then flags["no-hot"] = true end
-    local app = App.new(project)
+    local app = self:_start(function() return App.new(project) end)
+    if not app then return 1 end
     if flags.freeze then
       -- Compiled once, here: later changes to the files are not looked at
       local problems = project:freeze()
