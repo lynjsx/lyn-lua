@@ -258,7 +258,7 @@ function M.element(tag, attrs, children)
       raw_inner = (v == nil or v == false) and "" or tostring(v)
       attr_buf[#attr_buf + 1] = " data-pe-html"
     elseif lower == "textarea" and lk == "value" then
-      textarea_val = (v == nil or v == false) and "" or tostring(v)
+      textarea_val = (v == nil or v == false) and "" or v == true and "1" or v -- (true as the browser writes it)
     elseif lower == "select" and lk == "value" then
       select_val = v
     else
@@ -279,6 +279,7 @@ function M.element(tag, attrs, children)
     inner = raw_inner
   elseif textarea_val ~= nil then
     inner = M.escape(textarea_val)
+    if inner:find("^[\r\n]") then inner = "\n" .. inner end -- browsers leave out the first line break after <textarea>
   else
     local parts = {}
     for i = 1, #children do

@@ -509,6 +509,14 @@ for `3`, say), in text bindings and in list rows alike. LuaJIT's `tostring()` an
 way (`%.14g`: `2^53 + 1` is `9.007199254741e+15` on both sides), so a page doesn't change on load. Text that holds a
 different value (a page cached before a change) is brought up to date.
 
+### Text Typed Before the Page Has Started
+
+What a visitor typed or chose in an `<input>` or a `<textarea>` before the page's JavaScript ran, or what the browser
+filled in after a reload, stays, also in markup the browser re-renders, when the server wrote the field for the value the
+state has. The state doesn't know it until an event reports it: the first handler that runs gets it from
+`e.target.value`, and a re-render of that markup before then shows the state again. A `<select>` shows the state from the
+start. A `<textarea value={text}>` keeps a line break at the start of its text.
+
 ## HTML5 Drag-and-Drop
 
 Lyn Lua compiles `onDragStart`, `onDragOver`, `onDrop`, and `onDragEnd` directly to browser DOM listeners with full access to `e.preventDefault()` and `e.dataTransfer`:
