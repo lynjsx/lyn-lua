@@ -13,8 +13,8 @@ end
 -- At most this many characters of a UTF-8 text, then … when there was more
 function M.cut(text, characters)
   if #text <= characters then return text end
-  local at = 1
-  for _ = 1, characters do
+  local at = math.min(text:find("[\128-\255]") or #text, characters + 1) -- (what is before it has a byte each)
+  for _ = at, characters do
     if at > #text then return text end
     at = text:match("^.[\128-\191]*()", at)
   end
