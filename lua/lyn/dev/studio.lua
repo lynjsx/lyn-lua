@@ -460,7 +460,11 @@ actions["db/query"] = { mutation, function(_, req)
   local on = Db.connection(conn)
   local function write() return Db.statement(sql, nil, conn) end
   local affected
+  local before = Db.open_transactions()
   if on.limited then affected = on:limited(M.QUERY_SECONDS, write) else affected = write() end -- (or a driver of the app's own)
+  if #Db.rollback_leftover(before) > 0 then
+    return failed("This began a transaction and didn't end it, so what it did since then was rolled back", 422)
+  end
   return { type = "statement", affected = tonumber(affected) or 0, durationMs = rounded_ms(started) }
 end }
 

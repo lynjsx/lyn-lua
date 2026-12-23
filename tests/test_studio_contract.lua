@@ -668,6 +668,22 @@ T.test("db/query: a statement that takes too long is stopped, and the connection
   end)
 end)
 
+T.test("db/query: a transaction that isn't ended is rolled back, and the answer says so", function()
+  with_database(function(t)
+    Db.statement("CREATE TABLE kept (id INTEGER)")
+    local function run(sql) return S.studio(t, "db/query", { allowWrite = true, sql = sql }) end
+    for _, sql in ipairs({ "BEGIN", "BEGIN IMMEDIATE; INSERT INTO kept VALUES (7)", "SAVEPOINT s; INSERT INTO kept VALUES (7)" }) do
+      local r = run(sql)
+      T.eq(r.status, 422, sql)
+      T.contains(r:json().error, "rolled back")
+      T.eq(Db.in_transaction(), false)
+    end
+    T.eq(run("BEGIN; INSERT INTO kept VALUES (7); ROLLBACK").status, 200)
+    T.eq(run("BEGIN; INSERT INTO kept VALUES (1); COMMIT").status, 200)
+    T.same(Db.select("SELECT id FROM kept"), { { id = 1 } })
+  end)
+end)
+
 local MIGRATION = 'local Schema = require("lyn.db.schema")\nreturn {\n  up = function() Schema.create("%s", function(t) t:id() end) end,\n'
   .. '  down = function() Schema.drop_if_exists("%s") end,\n}\n'
 
