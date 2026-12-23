@@ -37,7 +37,7 @@ Boolean flags (`--no-hot`, `--force`, `--virtual`, `--auth`, `--minimal`, `--api
 | `lynlua ui:export <file.lynl>` | UI Kit | Export a component as a shareable `lyn-ui/v1` JSON bundle |
 | `lynlua ui:install <bundle.json>` | UI Kit | Install a `lyn-ui/v1` JSON component bundle |
 | `lynlua migrate` | Database | Run all pending `.lua` and `.sql` migrations |
-| `lynlua migrate:status` | Database | Show applied vs pending migrations and batch numbers |
+| `lynlua migrate:status` | Database | Show applied vs pending migrations and batch numbers (changes nothing) |
 | `lynlua migrate:rollback` | Database | Roll back the latest migration batch |
 | `lynlua queue:work` | Queue | Process pending background jobs from SQLite |
 | `lynlua queue:status` | Queue | Print JSON queue counts (`pending`, `reserved`, `delayed`, `failed`) |

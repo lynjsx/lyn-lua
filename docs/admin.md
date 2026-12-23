@@ -150,7 +150,7 @@ A panel that loads by itself does so only when each of its parameters has a defa
 | `fields` | none | Changes to form fields (above) |
 | `columns` | all | The columns of a table (those that look like passwords, hashes or tokens show only when named here), or of an import's template |
 | `confirm`, `danger` | none, `false` | A question before it runs, a red button |
-| `auto_load` | by type | Whether it loads by itself |
+| `auto_load` | by type | `false`: a type that reads (`stats`, `table`, `chart`, `log`, `detail`) waits for a click. The others never load by themselves, whatever this says |
 | `submit_label` | by type | The button's text |
 | `hidden` | `false` | Leaves it out |
 
@@ -168,7 +168,7 @@ A panel that loads by itself does so only when each of its parameters has a defa
 | `require_login` | by itself | `true`: a sign-in also in development |
 | `auto_discover`, `include_all` | `true`, `false` | What is listed (above) |
 | `allowed_hosts` | none | Host names it answers to, together with `LYN_ADMIN_HOSTS` |
-| `prefix` | `/_lyn/admin` | Its address |
+| `prefix` | `/_lyn/admin` | Its address: a path on this site, else `app:admin()` raises |
 
 ---
 
@@ -278,7 +278,7 @@ Open **Access Control** inside `/_lyn/admin` to manage RBAC live without touchin
 
 ### All 7 SQL RBAC Tables (`lyn.permissions`)
 
-`Permissions.ensure_tables()` creates and maintains these 7 normalized tables automatically in SQLite:
+The first role, group or permission object you save makes these 7 tables in SQLite (so does `Permissions.ensure_tables()`). Looking at **Access Control** makes none:
 
 | Table Name | Purpose |
 | --- | --- |

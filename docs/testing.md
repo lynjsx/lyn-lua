@@ -47,7 +47,7 @@ The built-in Lua suites (`tests/suites.lua`) are:
 - `test_common_hardening`, `test_hardening_round2`, `test_hardening_round3` (security regressions)
 - `test_doc_challenge`, `test_reactive_if`, `test_align_bugs`
 - `test_cache`, `test_tokens`, `test_schedule_work`, `test_middleware`, `test_smtp_tls`, `test_split`, `test_app_testing`, `test_build_out`
-- `test_project_format` (the project folder and lyn.json), `test_studio_contract`, `test_studio_graph`, `test_studio_remote`, `test_profiler`, `test_local_visitor`, `test_at_once` (Studio)
+- `test_project_format` (the project folder and lyn.json), `test_studio_contract`, `test_studio_graph`, `test_studio_activity`, `test_studio_connections`, `test_studio_pages` (its pages, in Node; `npm ci --ignore-scripts` adds jsdom), `test_studio_remote`, `test_demo_sandbox`, `test_profiler`, `test_local_visitor`, `test_at_once` (Studio)
 - `test_admin_contract`, `test_admin_access`, `test_admin_rbac` (the Admin Console)
 - `test_language`, `test_calls`, `test_models`, `test_generators`, `test_commands`, `test_dev_server`, `test_app_http`, `test_db_retry`, `test_edges`, `test_lsp_host_checks`
 - `test_docs` (the guides' code compiles and their links lead somewhere)

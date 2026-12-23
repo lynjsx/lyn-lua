@@ -189,12 +189,23 @@ A component that uses others of your app names them under `requires`; the app it
 Lyn Studio's **UI & Generator** tab (`/_lyn/studio`) has a **Remote Library** (`lyn.ui.remote_registry`; default repository `lynjsx/lua-component`, branch `main`):
 
 - It lists the components of any public GitHub repository `owner/repo`: those in its `registry.json`, or, without one, every `.lynl` and `.lyn-ui.json` file, with demos, documentation and pictures in the folders `components/<Category>/<Name>/{component,demo,docs,faq,preview}/`.
-- You can read a component's source and documentation, and run its demo, before you install it. A demo runs in a process of its own, without your files, environment, database or network, for at most 10 seconds, and its page has no access to Studio.
+- You can read a component's source and documentation, and run its demo, before you install it. A demo runs apart from your app, and its page has no access to Studio: see [below](#what-a-demo-can-do-on-your-computer).
 - Every branch is resolved to a commit, and the file is taken from that commit, so what you looked at is what you get. `lyn-ui.lock.json` in the project's folder says which commit and which bytes (`sha256`) each installed component came from: commit it, and `RemoteRegistry.verify_lock(project)` tells you which files changed since.
 - A component that doesn't compile in your app, has the name of a file or component you have, or is larger than 200,000 bytes isn't written.
 - GitHub answers 60 questions an hour without a token. The list is kept for 5 minutes, and Studio says so when the limit is reached.
 
 An installed component is code that runs on your server: read it first, and install only from repositories you trust. From Lua: `RemoteRegistry.install(project, { repo = "owner/repo", file = "components/Badge.lynl", commit = "<40 hex digits>" })`; it raises when something is wrong.
+
+### What a Demo Can Do on Your Computer
+
+A demo is a stranger's Lua code, and it runs on your computer when you click **Demo**: in a process of its own, for at most 10 seconds, 5 MB of output and 1 GB of memory, without your app's environment variables, its database or anything else the server has open. Two layers keep it in:
+
+- Lua: it has the plain parts of the language (`string`, `table`, `math`, ...), but no `io`, `package`, `ffi` or bytecode, and of `os` only the clock. Code gets around such lists sooner or later, so
+- the operating system refuses that process, whatever its code does: opening or changing any file, any connection, starting a program or a process, and signalling another. On macOS its sandbox does, on Linux with an x86-64 or ARM64 processor a filter of system calls (seccomp).
+
+**Where there is neither, a demo isn't run**, and Studio says so: on Linux with another processor, and in containers that allow no such filter. What is left is a hole in the kernel or in macOS's sandbox itself.
+
+The page of a demo is shown in a sandboxed frame with an origin of its own (`Content-Security-Policy: sandbox allow-scripts`), so its JavaScript can't call Studio or your app, but it can reach the web. Look at the **Source** of a component from a repository you don't know before you run its demo, and before you install it: an installed component is part of your app, with all that your app may do.
 
 ## Generating Full CRUD Pages (`make:crud`)
 

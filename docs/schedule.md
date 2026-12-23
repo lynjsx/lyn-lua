@@ -93,7 +93,7 @@ You can also inspect next run times programmatically:
 local CronExpression = require("lyn.schedule.cron_expression")
 local expr = CronExpression.parse("*/15 9-17 * * 1-5")
 local due_now = expr:is_due(os.time())
-local next_ts = expr:next_run_date(os.time()) -- scans up to 1 year ahead
+local next_ts = expr:next_run_date(os.time()) -- nil when it isn't due within four years
 ```
 
 ### Time Zone, Daylight Saving and the Day Rule
@@ -171,6 +171,10 @@ Add a single line to your server's `crontab -e` (or a Kubernetes `CronJob` / sys
 `schedule:work` stays running and does every minute what `schedule:run` does once: handy in development, and in a container without cron. A failing task is reported and the loop goes on; Ctrl-C and `SIGTERM` wait for the tasks that are running.
 
 When tasks take longer than a minute, the ones that became due meanwhile run once, late (up to an hour back). Run it under systemd or your container's restart policy, start **one** of them (two would run every task twice), and restart it after a deploy so it sees the new code.
+
+## In Development: Run Now in Lyn Studio
+
+The dev server doesn't start tasks. [Lyn Studio](studio.md#schedules) → **Activity → Schedules** lists them with their next and last run, and **Run now** runs one in a process of its own, due or not.
 
 ## How `without_overlapping()` Prevents Collisions
 

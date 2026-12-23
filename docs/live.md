@@ -216,6 +216,10 @@ Updates are published as **private** (the hub sends them only to subscribers who
 
 `MercureTransport` signs HS256 publisher and subscriber JWTs in pure Lua (`MercureTransport.sign_jwt` / `verify_jwt`), pushes updates to the hub, and hands browsers a signed subscriber token so `runtime/live.js` upgrades automatically to native `EventSource` SSE — and falls back cleanly to cursor polling if the hub ever restarts!
 
+## Seeing the Events in Development
+
+[Lyn Studio](studio.md#live-hub) → **Activity → Live Hub** lists the channels, how many pages follow each, and the last 50 events, and sends a test event to a channel. With a database it shows the events of every process; without one only those of the server itself.
+
 ## Common Mistakes & Troubleshooting
 
 - **Browser gets `403 Forbidden channel: ...` on `/_lyn/live`**: You subscribed to a channel that was not registered with `Live.watch("table")` or `Live.channel("pattern", guard)` in `app/boot.lua`.

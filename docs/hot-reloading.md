@@ -106,5 +106,5 @@ Inspect the current HMR source and CSS fingerprint JSON directly from the CLI:
 
 ## Next Steps
 
-- Take a complete tour of all 8 tabs in [Lyn Studio (`/_lyn/studio`)](studio.md).
+- Take a complete tour of all 9 tabs in [Lyn Studio (`/_lyn/studio`)](studio.md).
 - Wire up live compiler errors inside your editor with [Editor Support & LSP Server](editors.md).

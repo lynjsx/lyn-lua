@@ -284,6 +284,15 @@ Studio, the Admin Console, the project layout and `lyn.json` are now the same in
 | A `-- comment` after the code in `{...}` compiles, and a tag left open at the end of a file is a compile error that names it | next | Nothing |
 | `Request.new` without `raw_peer` or `ip` makes a request from nobody knows where, which Studio, hot reloading and the console's sign-in without a password refuse. It counted as one from this computer | next | An adapter of your own passes the address that connected as `raw_peer` |
 | `Permissions.save_group`, `save_role`, `assign_role_to_user` and `add_user_to_group` raise for a role or group that isn't there, and change nothing. They kept the unknown id | next | Create roles before the groups that have them |
+| In development, `lynlua serve`, `queue:work`, `schedule:work` and `schedule:run` keep the last 50 mails and each task's last run for Studio, in `.lyn-cache/studio`, for 24 hours after Studio was last used | next | Nothing. Never in production or tests. [What is kept](studio.md#what-is-kept-for-these-pages) |
+| `queue:work` sends queued mail without `Mailer.ensure_queue_handler()` in `app/boot.lua` | next | The call may stay |
+| Opening Access Control, `migrate:status` and Studio's pages make no tables. The first role, group or permission object saved makes the `lyn_*` tables | next | Call `Permissions.ensure_tables()` before reading them with SQL of your own |
+| Only roles and groups that are there give permissions. What was left in the other `lyn_*` tables after you deleted a role with SQL of your own still gave them | next | Nothing |
+| `auto_load = true` on an `action`, `form`, `import` or `custom` panel is ignored | next | Give what reads one of the types that read |
+| `app:admin({ prefix = ... })` raises unless it is a path on this site | next | Correct it |
+| `CronExpression:next_run_date` looks four years ahead (it was one), so the 29th of February is found | next | Nothing |
+| A task whose expression can't be read fails by itself; it ended the scheduler. A transaction that a task leaves open is rolled back before the next one | next | Nothing |
+| Without a database, an event's id is a time in milliseconds (it was seconds, so a page could miss the second event of one) | next | Nothing |
 | With `ComponentRegistry.debug(true)`, only pages you open on this computer, at `localhost` or a loopback address, come with source maps, and no cache may keep them. Everybody got them, and they hold your `.lynl` files whole | next | Nothing |
 
 ### Reactive `if`s

@@ -86,7 +86,7 @@ Lists each task of `Schedule` with its expression, its time zone, when it runs n
 
 ### Sent Mail
 
-Lists the mails that the app handed to its transport, or couldn't, with every recipient, the headers, the text, the names of the attachments, and the HTML as it looks. The links of a mail are listed next to it to be copied: they don't work inside its picture, pictures from the web aren't loaded, and no script runs. It shows what your app gave the mailer: Resend, Postmark and Mailgun [leave out](mail.md#configuring-mail-transports) `cc`, `bcc` and attachments. A transport of your own is `custom` in the list, or what it has as `__name`.
+Lists the mails that the app handed to its transport, or couldn't, with every recipient, the headers, the text, the names of the attachments, and the HTML as it looks. The links of a mail are listed next to it to be copied: they don't work inside its picture, pictures from the web aren't loaded, and no script runs. It shows what your app gave the mailer: Resend, Postmark and Mailgun [leave out](mail.md#encrypting-smtp-tls-and-starttls) `cc`, `bcc` and attachments. A transport of your own is `custom` in the list, or what it has as `__name`.
 
 ### What Is Kept for These Pages
 

@@ -45,6 +45,8 @@ local count = db("page_views", "analytics"):count()
 Db.connect("sqlite::memory:")
 ```
 
+In development, [Lyn Studio](studio.md#3-inspecting-database-tables-migrations--queue-jobs) lets you choose the connection whose tables, rows, SQL and migrations you see. `lynlua migrate` works on the default one.
+
 ### Raw Parameterized SQL & Query Logging
 
 When you need custom SQL (such as SQLite FTS5 full-text search or complex window functions), always pass user inputs via `?` placeholders in the bindings array:

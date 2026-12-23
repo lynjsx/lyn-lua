@@ -77,7 +77,7 @@ end
   - Tokens: `Auth.issue_token(user, { ttl, type, audience })`, `Auth.verify_token(token, { type, audience, leeway })`
   - `lynlua schedule:work` (loop), `lynlua serve --split --replicas=N`, `lynlua build --out=dist` (deployable folder)
   - `--split` Microservices `Mesh` + `ServiceAuth`, OpenResty / Nginx-Lua adapter (`handle_ngx`, `island`)
-  - Instant push-first SSE + poll **HMR** (`/_lyn/hmr`), **Lyn Studio** (`/_lyn/studio`), LSP 3.17 (`lynlua lsp`), `lynlua test` runs `tests/test_*.lua`: `test(name, function(t) t:get/post/rpc/upload/live_events/browser ... end)`, `assert_eq`, `assert_error`
+  - Instant push-first SSE + poll **HMR** (`/_lyn/hmr`), **Lyn Studio** (`/_lyn/studio`: also live events, scheduled tasks with Run now, and sent mail in development), LSP 3.17 (`lynlua lsp`), `lynlua test` runs `tests/test_*.lua`: `test(name, function(t) t:get/post/rpc/upload/live_events/browser ... end)`, `assert_eq`, `assert_error`
 
 ## Secure Defaults
 

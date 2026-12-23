@@ -57,7 +57,7 @@ easy to find and change. Paths are relative to the folder lyn.json is in (absolu
 | `pages` | The pages folder; `false` for none (`-- @route` endpoints still work) | `pages` in the first source folder |
 | `components` | The components folder: where `lynlua make`, `ui:add`, Studio's UI kit and the Remote Library put components | `components` in the first source folder |
 | `public` | Static files, served as they are (never dotfiles) | `public` |
-| `cache` | Compiled files, the profiler's requests, rate limits and the file cache | `.lyn-cache` |
+| `cache` | Compiled files, the profiler's requests, rate limits, the file cache, and in development the mails and task runs that Studio shows (`studio/`) | `.lyn-cache` |
 | `navigation` | `"spa"`: links load the next page in the background and keep shared layouts alive; `"mpa"`: every link loads a whole page | `"spa"` |
 | `bootstrap` | The Lua file every entry point runs first: the database, auth, queues, the schedule, Admin groups | `app/boot.lua` when that file exists |
 | `database` | The default SQLite database: used when the bootstrap connects none. Opened by the first query | none |
