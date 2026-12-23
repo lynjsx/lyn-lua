@@ -435,7 +435,8 @@ T.test("profiler: which column each ? of a statement belongs to", function()
   local renamed, those, brackets = {}, numbered("k%d", 50), numbered("(b%d = ?)", measured and 3000 or 60)
   for k = 1, 50 do renamed[k] = table.concat(numbered("c" .. k .. "x%d", 50), "+") .. " AS k" .. k end
   local found = soon("SELECT " .. table.concat(renamed, ", ") .. " WHERE " .. table.concat(those, "+") .. " = " .. table.concat(brackets, "+"))
-  T.same({ #found, found[#found][#found[#found]] }, { #brackets, "?" })
+  T.eq(#found, #brackets)
+  T.contains(table.concat(found[#found], "+"), "+?", "more names than are kept: not all are known")
 
   local many = Placeholders.columns("INSERT INTO t (a, secret) VALUES " .. ("(?, ?),"):rep(5000) .. "(1, 2) -- '" .. ("x"):rep(50000), 10000)
   T.same({ #many, many[9999][1], many[10000][1] }, { 10000, "a", "secret" })

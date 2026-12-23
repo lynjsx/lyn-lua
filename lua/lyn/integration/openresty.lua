@@ -45,7 +45,7 @@ M.MAX_HEADERS = 100
 local function send(ngx, method, res)
   ngx.status = res.status
   for k, v in pairs(res.headers or {}) do
-    ngx.header[k] = v
+    ngx.header[k] = Response.header_value(k, v)
   end
   if res.cookies and #res.cookies > 0 then
     ngx.header["Set-Cookie"] = res.cookies

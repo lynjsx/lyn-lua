@@ -9,10 +9,18 @@ local fs = require("lyn.util.fs")
 
 local FILES = {
   ["ui/pages/index.lynl"] = "function HomePage()\n  return <h1>Home</h1>\nend\n",
+  ["ui/pages/go.lynl"] = "function GoPage(next)\n  Page.redirect(next)\n  return <p>Go</p>\nend\n",
   ["ui/api/a.lynl"] = [[
 -- @route('GET', '/api/large')
 function api_large()
   return { text = ("x"):rep(6000000) }
+end
+
+-- @route('GET', '/api/go')
+-- @param req request
+function api_go(req)
+  local Response = require("lyn.http.response")
+  return Response.redirect(req:input("next", "/")):with_header("X-Next", req:input("next", "/"))
 end
 ]],
 }
@@ -189,6 +197,26 @@ T.test("broken requests are refused, and the server goes on", function()
     T.contains(reported, "GET /x: ")
     T.contains(reported, "secret detail")
     T.contains(t.says(t.ask("GET /"), "</h1>"), "200 OK")
+  end)
+end)
+
+T.test("a redirect's address goes out in ASCII, one line, on this site", function()
+  serving(function(t)
+    for asked, sent in pairs({
+      ["/%C4%AF/other.example"] = "/%C4%AF/other.example", ["%C4%8D%C4%8A"] = "/", ["/%C4%8D%C4%8A"] = "/%C4%8D%C4%8A",
+      ["/a%0D%0AX-Evil:1"] = "/", ["/%FF?q=%C3%A9"] = "/%FF?q=%C3%A9", ["/x?a=1%26b=2%23c"] = "/x?a=1&b=2#c",
+      ["https://other.example/%C4%8D"] = "/",
+    }) do
+      for _, path in ipairs({ "/go", "/api/go" }) do
+        local answer = t.says(t.ask("GET " .. path .. "?next=" .. asked), "\r\n\r\n")
+        local headers = answer:match("^(.-)\r\n\r\n")
+        T.eq(select(2, headers:gsub("\nLocation: ", "")), 1, path)
+        T.eq(headers:match("\nLocation: ([^\r\n]*)\r"), sent, path .. " " .. asked)
+        T.eq(headers:find("X-Evil: *1") or headers:find("\n[^%w]"), nil, headers)
+        -- (any other header keeps whole characters)
+        if path == "/api/go" and asked == "/%C4%8D%C4%8A" then T.contains(headers, "X-Next: /čĊ") end
+      end
+    end
   end)
 end)
 

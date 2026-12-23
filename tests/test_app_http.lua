@@ -47,6 +47,11 @@ function api_things_post(id, req)
   return { id = req:input("id"), q = req:input("q", "none"), form = req:input("form", "none") }
 end
 
+-- @route('GET', '/api/go')
+function api_go()
+  return require("lyn.http.response").redirect("/č")
+end
+
 -- @route('GET', '/api/stock')
 -- @permission('stock.see')
 function api_stock()
@@ -214,6 +219,9 @@ T.test("OpenResty: a body nginx put in a file, a header without a value, cookies
     T.eq(ngx.status, 413)
     T.err(function() OpenResty.handle_ngx(app, nginx("POST", "/api/things/3", { headers = headers, body_file = file .. "-gone" })) end,
       "cannot read the request body file")
+    ngx = nginx("GET", "/api/go")
+    OpenResty.handle_ngx(app, ngx)
+    T.same({ ngx.status, ngx.header.Location }, { 302, "/%C4%8D" })
     app:use(function(_, next) return next():with_cookie("seen", "1") end)
     ngx = nginx("HEAD", "/")
     OpenResty.handle_ngx(app, ngx)

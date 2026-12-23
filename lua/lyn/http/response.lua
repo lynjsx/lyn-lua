@@ -174,6 +174,16 @@ function M:with_cookie(name_or_str, value, opts)
   return M.new(self.status, str.merge(self.headers, {}), self.body, list)
 end
 
+-- A header's value as it goes out: without CR, LF and NUL (H-08), and a redirect's address in ASCII, every other byte
+-- percent-encoded, so that no program on the way reads /č or /į as something else
+function M.header_value(name, value)
+  value = tostring(value):gsub("[\r\n%z]", "")
+  if tostring(name):lower() == "location" then
+    value = value:gsub("[\128-\255]", function(c) return ("%%%02X"):format(c:byte()) end)
+  end
+  return value
+end
+
 function M:to_http_bytes(is_head)
   local reason = M.STATUS_TEXT[self.status] or (self.status >= 400 and "Error" or "OK")
   local lines = { string.format("HTTP/1.1 %d %s", self.status, reason) }
@@ -181,8 +191,8 @@ function M:to_http_bytes(is_head)
   local keys = str.keys(self.headers)
   table.sort(keys)
   for _, k in ipairs(keys) do
-    -- H-08: CR, LF and NUL never reach the wire; header names must be RFC 7230 tokens.
-    local v = tostring(self.headers[k]):gsub("[\r\n%z]", "")
+    -- (header names must be RFC 7230 tokens)
+    local v = M.header_value(k, self.headers[k])
     if Security.is_token(k) then
       if k:lower() == "content-length" then has_cl = true end
       lines[#lines + 1] = k .. ": " .. v
