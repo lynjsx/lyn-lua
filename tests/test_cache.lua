@@ -198,3 +198,45 @@ end
   t:get("/"):assert_ok():assert_see("<p>1</p>")
   fs.rm_rf(dir)
 end)
+
+-- CI starts one (LYN_TEST_REDIS=host:port in the coverage job); a stand-in answers what we think a Redis answers.
+T.test("a real Redis: what every store must do, only our own keys are flushed, and live events are published", function()
+  local address = os.getenv("LYN_TEST_REDIS")
+  if not address or address == "" then return end
+  quiet(function(errors)
+    local host, port = address:match("^(.*):(%d+)$")
+    local prefix = "lyn-test-" .. fs.getpid() .. "-" .. fs.hrtime_ms() .. "*:" -- (the star is one, not a pattern)
+    local function with(p) Cache.use_redis({ host = host, port = tonumber(port), timeout_ms = 5000, prefix = p }) end
+    with(prefix .. "b:")
+    Cache.put("theirs", 1, 60)
+    with((prefix:gsub("%*", "x")) .. "a:")
+    Cache.put("theirs", 1, 60)
+    with(prefix .. "a:")
+    contract("a real Redis")
+    local big = ("x"):rep(300000)
+    Cache.put("big", big, 60)
+    T.ok(Cache.get("big") == big, "a value in many pieces")
+    T.ok(Cache.flush())
+    T.ok(not Cache.has("big"))
+    for _, p in ipairs({ prefix .. "b:", (prefix:gsub("%*", "x")) .. "a:" }) do
+      with(p)
+      T.eq(Cache.get("theirs"), 1, p)
+      T.ok(Cache.flush())
+    end
+    T.eq(#errors, 0, errors[1])
+
+    local client = require("lyn.util.redis_client").new({ host = host, port = tonumber(port), timeout_ms = 5000 })
+    local replies = {}
+    local transport = require("lyn.live.redis_transport").new({ prefix = prefix, executor = function(...)
+      local reply, why = client:command(...)
+      replies[#replies + 1] = reply
+      return reply, why
+    end })
+    T.eq(transport:publish("orders", { payload = { n = 1 } }).payload.n, 1)
+    T.eq(tonumber(replies[1]), 0, "nobody listens")
+    transport.executor = function() return client:command("PUBLISH", "too few") end
+    local event, why = transport:publish("orders", { payload = 1 })
+    T.eq(event, nil)
+    T.contains(why, "wrong number of arguments")
+  end)
+end)

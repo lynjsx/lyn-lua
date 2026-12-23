@@ -123,10 +123,13 @@ jobs:
       - name: System packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y luajit libsqlite3-dev libssl-dev curl
+          sudo apt-get install -y luajit libsqlite3-dev libssl-dev curl redis-server
+          redis-cli ping
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Tests with coverage
         shell: bash
+        env:
+          LYN_TEST_REDIS: 127.0.0.1:6379 # the Redis that the package starts: what test_cache.lua does with a real one
         run: luajit tests/coverage.lua | tee coverage.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
