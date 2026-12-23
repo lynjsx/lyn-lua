@@ -253,6 +253,11 @@ end)
 -- lyn-php has the same cases, for its SqlPlaceholders
 T.test("profiler: which column each ? of a statement belongs to", function()
   local Placeholders = require("lyn.dev.sql_placeholders")
+  local function numbered(format, count)
+    local out = {}
+    for i = 1, count do out[i] = format:format(i) end
+    return out
+  end
   local function columns(sql, count)
     local out = {}
     for i, names in ipairs(Placeholders.columns(sql, count)) do out[i] = table.concat(names, "+") end
@@ -296,7 +301,6 @@ T.test("profiler: which column each ? of a statement belongs to", function()
     { [=[SELECT * FROM t WHERE CAST(? AS TEXT) = secret]=], [=[secret+TEXT]=] },
     { [=[SELECT ?, secret FROM t WHERE x->>'a' = ? AND data ?? 'k' AND e = ?]=], [=[ x e]=] },
     { [=[SELECT '?', "a?", `b?` FROM t WHERE a = $$ ? $$ AND b = $x$ ? $$ $x$ AND c = ? /* ? */ -- ?]=], [=[c]=] },
-    { ")) ] END , ? (", "" },
     { "INSERT INTO t (a, secret, b) VALUES ('x, (?', ?, NULL), (?, 'it''s', ?)", "secret a b" },
     { "INSERT INTO t (a, secret, b) VALUES (COALESCE(?, 1, 2), LOWER(?), ?)", "a secret b" },
     { "INSERT INTO t (a, b, secret) VALUES (?, -1.5e3, ?),(?,?,?)", "a secret a b secret" },
@@ -345,9 +349,26 @@ T.test("profiler: which column each ? of a statement belongs to", function()
     { "INSERT INTO t (a, secret) WITH u AS (SELECT ? AS x, ? AS y WHERE n = ?), v AS (SELECT 1) SELECT x, ? FROM u", "?+x ?+y n secret" },
     { "INSERT INTO t (a, secret) WITH u (x, secret) AS (VALUES (?, 1)) VALUES (?, ?)", "x+secret+? a secret" },
     { "UPDATE t SET secret = v.x FROM (SELECT ? AS x FROM w WHERE n = ?) v WHERE t.id = ?", "?+x n id" },
-    { "SELECT COUNT(*) FROM (SELECT * FROM t WHERE a = ? AND secret = ?) AS s JOIN unnest(?) AS token ON b = ?", "a secret token b" },
+    { "SELECT COUNT(*) FROM (SELECT * FROM t WHERE a = ? AND secret = ?) AS s JOIN unnest(?) AS token ON b = ?", "a secret ?+token b" },
     { "WITH secrets AS (INSERT INTO t (a, secret) VALUES (?, ?) RETURNING id), d AS (UPDATE t SET a = ?, secret = ? WHERE b = ?) SELECT 1", "a secret a secret b" },
     { "MERGE INTO t USING (SELECT 1 AS b, ?) AS s ON (t.a = s.a) WHEN MATCHED THEN UPDATE SET c = ?", "? c" },
+    -- The key of a secret in JSON, and a function that says what it takes
+    { "SELECT * FROM t WHERE data->>'secret' = ? AND data->>'a' = ? AND b = 'secret'", "data+'secret' data" },
+    { "UPDATE t SET data = json_set(data, '$.secret', ?), b = ? WHERE kind = 'secret' AND c = ?", "data+'$.secret' b c" },
+    { "SELECT * FROM t WHERE (data->>'secret', a) = (?, ?)", "data+'secret'+a data+'secret'+a" },
+    { "SELECT set_secret(?, ?), LOWER(?)", "set_secret set_secret " },
+    { "SELECT '" .. ("secret"):rep(40) .. "' || ?", "" },
+    -- Another name for a column
+    { "WITH u AS (SELECT LOWER(secret) AS s, b AS c FROM t AS b) SELECT * FROM u WHERE s = ? AND C = ?", "s+secret C+b" },
+    { "SELECT x AS y, CAST(b AS y) FROM (SELECT secret AS X FROM t) AS u WHERE y = ? AND b = ?", "y+x+secret b" },
+    { "SELECT " .. table.concat(numbered("c%d AS k", 60), ", ") .. " WHERE k = ?", "k+" .. table.concat(numbered("c%d", 49), "+") .. "+?" },
+    -- A query of all columns: which one it gives isn't said
+    { "SELECT 1 FROM t WHERE (SELECT * FROM u) = ? AND a = ?", "? a" },
+    { "SELECT 1 FROM t WHERE ? IN (SELECT u.* FROM u) AND ? = (SELECT COUNT(*) FROM u)", "? " },
+    { "SELECT 1 FROM t WHERE ? IN (SELECT a, * FROM u) OR ? IN (SELECT DISTINCT * FROM u) OR ? IN (TABLE u) OR 2 * ? = b", "a+? ? ?+TABLE+u b" },
+    -- What a function makes rows of
+    { "UPDATE t SET secret = u.s FROM unnest(?, ?) AS u (id, s) WHERE t.id = u.id AND b = ?", "?+id+s ?+id+s b" },
+    { "SELECT * FROM login(?, LOWER(?)) WHERE a = ?", "? ? a" },
   }) do
     local sql, expected = case[1], case[2]
     -- (an unread one says "?" for each: the count is that of the names expected)
@@ -362,7 +383,16 @@ T.test("profiler: which column each ? of a statement belongs to", function()
   -- Another number of values than placeholders, or a statement too long to be read: nothing is said
   T.eq(columns("SELECT 1 WHERE a = ?", 3), "? ? ?")
   T.eq(columns("UPDATE t SET a = '" .. ("x"):rep(200000) .. "', secret = ?", 1), "?")
-  T.eq(columns("INSERT INTO t (a, secret) VALUES (? END], ?)", 2), "a secret")
+  -- Both can be: a value has the columns of either
+  T.eq(columns("INSERT INTO t (a, secret, b) VALUES ('x\\',\\'', ?, 1) ON CONFLICT DO UPDATE SET c = ?", 2), "b+secret c")
+  -- Words and brackets where they can't be: the statement is wrong, or was misread, and nothing is said
+  for _, sql in ipairs({ ")) ] END , ? (", "SELECT CASE a ? THEN 1 SELECT ? ; ELSE 3 END", "CASE 0 ? ELSE UPDATE THEN USING (THEN",
+    "SELECT CASE a WHEN 1 THEN ? SELECT ? END", "SELECT CASE a WHEN ? THEN 1 FROM t", "CASE [ ? ] THEN INSERT INSERT t (a) THEN",
+    "SELECT 1 WHERE a = ?) OR b = ?", "SELECT 1 WHERE a = (? ; b = ?", "INSERT INTO t (a, b) VALUES (?, ?", "INSERT INTO t (a, b) VALUES (? ; ?)",
+    "SELECT (CASE WHEN a = ?) FROM t" }) do
+    local marks = select(2, sql:gsub("%?", ""))
+    T.eq(columns(sql, marks), str.trim(("? "):rep(marks)), sql)
+  end
   T.eq(columns("INSERT INTO t (a, secret) VALUES ('it''s ?', ?)", 1), "secret")
   T.eq(columns("-- nobody ends this", 0), "")
   T.eq(columns("SELECT 1 /* nor this ?", 0), "")
@@ -401,6 +431,12 @@ T.test("profiler: which column each ? of a statement belongs to", function()
   soon(table.concat(tags, " "))
   soon((("("):rep(400) .. "a,b,?" .. (")"):rep(400) .. "="):rep(measured and 200 or 2))
 
+  -- Fifty names that stand for fifty others each, in thousands of brackets
+  local renamed, those, brackets = {}, numbered("k%d", 50), numbered("(b%d = ?)", measured and 3000 or 60)
+  for k = 1, 50 do renamed[k] = table.concat(numbered("c" .. k .. "x%d", 50), "+") .. " AS k" .. k end
+  local found = soon("SELECT " .. table.concat(renamed, ", ") .. " WHERE " .. table.concat(those, "+") .. " = " .. table.concat(brackets, "+"))
+  T.same({ #found, found[#found][#found[#found]] }, { #brackets, "?" })
+
   local many = Placeholders.columns("INSERT INTO t (a, secret) VALUES " .. ("(?, ?),"):rep(5000) .. "(1, 2) -- '" .. ("x"):rep(50000), 10000)
   T.same({ #many, many[9999][1], many[10000][1] }, { 10000, "a", "secret" })
   for _, part in ipairs({ "it''s ", "\\'" }) do
@@ -420,6 +456,14 @@ T.test("profiler: a long statement takes little memory, and a value of an unknow
     end
     T.same(bindings("INSERT INTO users VALUES (?, ?, ?)", { 7, "Ann", SECRET }), { 7, MASK, MASK })
     T.same(bindings("UPDATE users SET name = ? WHERE ? = token", { "Ann", SECRET }), { "Ann", MASK })
+    for sql, shown in pairs({
+      ["SELECT 1 FROM t WHERE data->>'token' = ? AND name = ?"] = "Ann", ["UPDATE t SET data = json_set(data, '$.password', ?), name = ?"] = "Ann",
+      ["SELECT k FROM (SELECT token AS k FROM t) WHERE k = ? AND name = ?"] = "Ann", ["SELECT set_password(?), ?"] = "Ann",
+      ["SELECT 1 FROM t WHERE (a = ? AND name = ?"] = MASK, ["SELECT 1 FROM t WHERE a = ?) AND name = ?"] = MASK,
+      ["SELECT * FROM login(?) WHERE name = ?"] = "Ann",
+    }) do
+      T.same(bindings(sql, { SECRET, "Ann" }), { MASK, shown }, sql)
+    end
     T.eq(bindings("SELECT * FROM users WHERE (name, token) IN ((?, ?))", { "Ann", SECRET })[2], MASK)
     T.same(bindings("INSERT INTO users (name, password) SELECT ?, ?", { "Ann", SECRET }), { "Ann", MASK })
     T.same(bindings("UPDATE jobs SET target = ?", { "app:S3cr/et@1@cache.example" }), { MASK .. "@cache.example" })

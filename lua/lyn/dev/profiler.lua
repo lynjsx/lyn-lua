@@ -25,19 +25,7 @@ local MASK = "••••••••"
 M.MASK = MASK
 local MAX_BODY, MAX_PREVIEW, MAX_TEXT, MAX_SQL = 4096, 512, 1024, 100000
 
-local SENSITIVE_KEYS = {
-  "password", "passwd", "pwd", "passphrase", "secret", "token", "apikey", "privatekey", "credential", "authorization",
-  "creditcard", "cardnumber", "cvv",
-}
-
-local function is_sensitive_key(k)
-  k = tostring(k or "")
-  local low = k:gsub("[^%w]+", ""):lower() -- apiKey, api_key, api-key
-  for _, word in ipairs(SENSITIVE_KEYS) do
-    if low:find(word, 1, true) then return true end
-  end
-  return (" " .. k:lower() .. " "):find("[^%a]ssn[^%a]") ~= nil -- not className
-end
+local is_sensitive_key = Mask.is_secret_name
 M.is_sensitive_key = is_sensitive_key
 
 -- The first `bytes` of a text, without half a character at the end

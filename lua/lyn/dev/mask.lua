@@ -95,6 +95,21 @@ function M.secrets(message)
   return fields(M.addresses(message))
 end
 
+-- Names of fields, columns and headers whose values are secrets
+local SECRET_NAMES = {
+  "password", "passwd", "pwd", "passphrase", "secret", "token", "apikey", "privatekey", "credential", "authorization",
+  "creditcard", "cardnumber", "cvv",
+}
+
+function M.is_secret_name(k)
+  k = tostring(k or "")
+  local low = k:gsub("[^%w]+", ""):lower() -- apiKey, api_key, api-key
+  for _, word in ipairs(SECRET_NAMES) do
+    if low:find(word, 1, true) then return true end
+  end
+  return (" " .. k:lower() .. " "):find("[^%a]ssn[^%a]") ~= nil -- not className
+end
+
 -- The value of a request or response header, or TEXT for one that carries a secret
 function M.header(name, value)
   name = tostring(name):gsub("-", "_"):lower()

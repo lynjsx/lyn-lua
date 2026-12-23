@@ -2,6 +2,8 @@
 -- the values of sensitive ones. It reads the statement's words, not its grammar: a value belongs to every column of its
 -- expression, on both sides of the = (COALESCE(token, '') = ?). Where it can't tell, it says so (UNKNOWN), and the value
 -- is treated as one that could be a secret.
+local Mask = require("lyn.dev.mask")
+
 local M = {}
 
 -- Stands for a column whose name the statement doesn't tell, as in INSERT INTO users VALUES (?, ?)
@@ -9,6 +11,7 @@ M.UNKNOWN = "?"
 
 local LONGEST = 200000 -- longer statements aren't read: a request must not wait for its profile
 local DEEPEST = 500    -- nor are those with more brackets in one another
+local LONGEST_NAME = 200 -- a longer text isn't looked at for the name of a secret
 local MOST = 50        -- an expression with more columns than this has UNKNOWN for the rest
 
 -- Words that aren't columns. Those that begin another expression: "any" anywhere; "query" only as a part of a query, not
@@ -170,7 +173,7 @@ local function restore(bracket)
 end
 
 function Reader:pop(i)
-  if #self.open == 1 then return end
+  if #self.open == 1 then return end -- (nothing is open: the statement is wrong)
   self:end_of_expression()
   local closed = self:top()
   if closed.kept then
@@ -216,6 +219,7 @@ function Reader:end_of_expression()
   end
   if #top.marks > 0 or top.at then
     local names = top.names
+    if top.tables and top.at then names = with_first(M.UNKNOWN, names) end -- FROM unnest(?, ?) AS new (id, t)
     -- A value of a query that is one of the tables of another: where that puts it isn't followed. MERGE's USING calls its
     -- values what the table does
     local value = top.source ~= nil and top.query and (top.list ~= nil or top.gives)
@@ -251,6 +255,7 @@ end
 function Reader:clause(word)
   self:end_of_expression()
   local top = self:top()
+  self.broken = self.broken or top.is == "CASE"
   top.query = top.query or QUERIES[word] == true
   top.gives = word == "SELECT" or word == "VALUES" or not top.query
   top.list = word == "SELECT" and top.into or nil
@@ -306,6 +311,7 @@ function Reader:rows(i, columns)
     self:push("VALUES", columns)
     i = i + 1
     while self.kinds[i] and not (self:is(i, ")") and #self.open == depth + 1) do i = self:token(i) + 1 end
+    self.broken = self.broken or not self.kinds[i]
     self:pop(i)
     if not self:is(i + 1, ",") then return i end
     i = i + 2
@@ -371,7 +377,11 @@ function Reader:word(i, quoted)
     self:pop(i)
   elseif not does then
     -- (a name before a bracket is a function's, one before a dot a table's, one after :: a type's)
-    if not (self:is(i + 1, "(") or self:is(i + 1, ".") or self:is(i - 1, "::")) then
+    if self:is(i + 1, "(") then
+      if Mask.is_secret_name(self.texts[i]) then self:name(self.texts[i], 0) end -- set_password(?, ?)
+    elseif not (self:is(i + 1, ".") or self:is(i - 1, "::")) then
+      if word == "TABLE" and self:is(i - 1, "(") then self:name(M.UNKNOWN, 0) end -- (TABLE t) = ?
+      if top.query and not top.tables and self:is(i - 1, "AS") then self:alias(self.texts[i], top.names) end
       self:name(self.texts[i], 0)
       top.fresh = false
     end
@@ -391,6 +401,15 @@ function Reader:word(i, quoted)
   return i
 end
 
+-- What another name stands for: SELECT token AS t
+function Reader:alias(name, names)
+  if #names.list == 0 then return end
+  name = name:upper()
+  local all = self.aliases[name] or new_names()
+  self.aliases[name] = all
+  for _, column in ipairs(names.list) do add(all, column, 0) end
+end
+
 local BEFORE_STAR = set(". , SELECT DISTINCT ALL")
 
 -- Reads token i and returns the last one that was read with it
@@ -401,9 +420,13 @@ function Reader:token(i)
     top.marks[#top.marks + 1] = self.count
   elseif kind == "quoted" or kind == "word" then
     return self:word(i, kind == "quoted")
+  elseif kind == "text" then
+    -- The key of a secret in JSON: data->>'token' = ?, json_set(data, '$.token', ?)
+    if self.texts[i] ~= "'" then self:name(self.texts[i], 0) end
   elseif sign == "(" or sign == "[" then
     self:bracket(i)
   elseif sign == ")" or (sign == "]" and top.is == "[") then
+    self.broken = self.broken or #self.open == 1
     self:pop(i)
   elseif sign == "," then
     top.part = top.part + 1
@@ -412,6 +435,7 @@ function Reader:token(i)
       top.item = top.item + 1
     end
   elseif sign == ";" then
+    self.broken = self.broken or #self.open > 1
     self:clause("")
     top.into = nil
   elseif sign == "*" and BEFORE_STAR[self.upper[i - 1]] then
@@ -446,7 +470,7 @@ function Reader:result()
       outer = alike[key]
     end
     surroundings[at] = outer
-    local told, seen = {}, {}
+    local told, seen, i = {}, {}, 1
     for _, names in ipairs({ outer, e.names }) do
       for _, name in ipairs(names.list) do
         local list, item = name:match("^%z(%d+) (%d+)$") -- its name came after the rows
@@ -457,6 +481,19 @@ function Reader:result()
         end
       end
     end
+    -- and the columns that these names stand for
+    while told[i] and next(self.aliases) do
+      local all = self.aliases[told[i]:upper()]
+      for _, name in ipairs(all and all.list or {}) do
+        if #told >= MOST then name = M.UNKNOWN end
+        if not seen[name] then
+          seen[name] = true
+          told[#told + 1] = name
+        end
+        if seen[M.UNKNOWN] and #told >= MOST then i = #told break end -- (full: any more would say the same)
+      end
+      i = i + 1
+    end
     columns[at] = told
   end
   for mark = 1, self.count do out[mark] = columns[self.places[mark]] end
@@ -465,7 +502,7 @@ end
 
 local function read(sql, escapes)
   local reader = setmetatable({ kinds = {}, texts = {}, upper = {}, open = {}, brackets = 0, expressions = {}, alike = {},
-    places = {}, later = {}, count = 0 }, Reader)
+    places = {}, later = {}, aliases = {}, count = 0 }, Reader)
   local at, n, ahead = 1, 0, { at = 0 }
   while at <= #sql do
     local kind, stop, text = token_at(sql, at, escapes, ahead)
@@ -473,7 +510,11 @@ local function read(sql, escapes)
     if kind ~= "skip" then
       n = n + 1
       reader.kinds[n] = kind
-      reader.texts[n] = kind == "text" and "'" or text or sql:sub(at, stop)
+      if kind == "text" then
+        text = stop - at < LONGEST_NAME and sql:sub(at, stop) or ""
+        text = text:sub(1, 1) ~= ":" and Mask.is_secret_name(text) and text or "'"
+      end
+      reader.texts[n] = text or sql:sub(at, stop)
       reader.upper[n] = kind ~= "text" and kind ~= "quoted" and reader.texts[n]:upper()
     end
     at = stop + 1
@@ -481,7 +522,7 @@ local function read(sql, escapes)
   reader:push("")
   local i = 1
   while i <= n do i = reader:token(i) + 1 end
-  while #reader.open > 1 do reader:pop() end
+  if reader.broken or #reader.open > 1 then return nil end
   reader:end_of_expression()
   return reader:result()
 end
@@ -489,11 +530,22 @@ end
 -- The columns of each ? of a statement that got `count` values, in order: { { "name", ... }, ... }. A statement that has
 -- another number of them was misread, or is wrong, and then nothing is said about any of them.
 function M.columns(sql, count)
-  -- Whether \' ends a text depends on the server (in SQLite it does)
-  for _, escapes in ipairs(#sql <= LONGEST and { false, true } or {}) do
+  -- Whether \' ends a text depends on the server (in SQLite it does): where both can be, a value has the columns of either
+  local readings = {}
+  for _, escapes in ipairs(#sql > LONGEST and {} or sql:find("\\'", 1, true) and { false, true } or { false }) do
     local ok, found = pcall(read, sql, escapes)
-    if ok and found and #found == count then return found end
+    if ok and found and #found == count then readings[#readings + 1] = found end
   end
+  if readings[2] then
+    for i, columns in ipairs(readings[2]) do
+      local names = new_names()
+      for _, reading in ipairs({ readings[1][i], columns }) do
+        for _, name in ipairs(reading) do add(names, name, 0) end
+      end
+      readings[1][i] = names.list
+    end
+  end
+  if readings[1] then return readings[1] end
   local unknown = {}
   for i = 1, count do unknown[i] = { M.UNKNOWN } end
   return unknown
