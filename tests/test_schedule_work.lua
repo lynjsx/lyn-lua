@@ -202,7 +202,7 @@ T.test("the next run is the first minute that is due, also where the clocks chan
         for _, from in ipairs(starts) do
           for _ = 1, 3 do
             local minute = from + 60
-            while not cron:is_due(minute) do minute = minute + 60 end
+            while not cron:is_due(minute) and minute < from + 15 * 86400 do minute = minute + 60 end
             T.eq(cron:next_run_date(from), minute, zone .. " " .. expression)
             from = minute
           end
