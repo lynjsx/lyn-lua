@@ -298,6 +298,7 @@ T.test("profiler: which column each ? of a statement belongs to", function()
     { "SELECT * FROM t WHERE (a) = (?) AND ((secret, a)) = (?, ?)", "a secret+a secret+a" },
     { "UPDATE t SET (a, secret) = (?, ?), b = ?", "a secret b" },
     { "SELECT * FROM t WHERE COALESCE(secret, '') = ? AND COALESCE(secret, a) = LOWER(?) AND ? = COALESCE(a, secret)", "secret secret+a a+secret" },
+    { "SELECT * FROM t WHERE COALESCE(a, secret) = (?)", "a+secret" },
     { "UPDATE t SET tags = ARRAY[?, ?], secret = ARRAY[?]", "tags tags secret" },
     { "INSERT INTO t (a, secret) WITH u AS (SELECT ?) SELECT x, ? FROM u", "? secret" },
   }) do
@@ -329,7 +330,8 @@ T.test("profiler: which column each ? of a statement belongs to", function()
     "(a,b) IN (" .. ("(?,?),"):rep(20000) .. "(?,?))", ("CASE WHEN ? THEN "):rep(11000) }) do
     Placeholders.columns(sql, select(2, sql:gsub("%?", "")))
   end
-  T.ok(os.clock() - since < 5, os.clock() - since)
+  -- (much slower while tests/coverage.lua notes each line)
+  T.ok(os.clock() - since < (os.getenv("LYN_COVERAGE_DIR") and 120 or 5), os.clock() - since)
 
   local many = Placeholders.columns("INSERT INTO t (a, secret) VALUES " .. ("(?, ?),"):rep(5000) .. "(1, 2) -- '" .. ("x"):rep(50000), 10000)
   T.same({ #many, many[9999][1], many[10000][1] }, { 10000, "a", "secret" })

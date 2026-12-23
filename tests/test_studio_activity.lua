@@ -381,9 +381,12 @@ T.test("schedules/run: an app that takes longer to start than Studio waits: the 
       for _, name in ipairs(fs.list_dir(studio)) do if name:find("^run%-%x+%.json$") then n = n + 1 end end
       return n
     end
+    local Process = require("lyn.util.process")
+    local spawn, pid = Process.spawn, nil
+    Process.spawn = function(...) pid = spawn(...) return pid end
     TaskRuns.WAIT_ALONE_MS = 100
     local ok, answer = pcall(S.studio, t, "schedules/run", { id = "0:late" })
-    TaskRuns.WAIT_ALONE_MS = wait
+    TaskRuns.WAIT_ALONE_MS, Process.spawn = wait, spawn
     T.ok(ok, answer)
     T.same({ answer:json().status, requests(), fs.is_file(dir .. "/ran") }, { "running", 1, false })
     local deadline = fs.hrtime_ms() + 15000
@@ -394,6 +397,10 @@ T.test("schedules/run: an app that takes longer to start than Studio waits: the 
     fs.write_file(studio .. "/run-ab13.json", "{}")
     fs.touch(studio .. "/run-ab12.json", os.time() - 90000)
     T.same(S.studio(t, "schedules/run", { id = "0:late" }):json().status, "ran")
+    for _ = 1, 3 do -- (asked at the start of a run, when it may not have been over yet)
+      if ffi.C.kill(pid, 0) == 0 then S.studio(t, "schedules/run", { id = "0:late" }) end
+    end
+    T.same(ffi.C.kill(pid, 0), -1, "the system was asked how the first one ended, so it isn't kept as a zombie")
     T.same({ fs.is_file(studio .. "/run-ab12.json"), fs.is_file(studio .. "/run-ab13.json") }, { false, true })
   end)
 end)
