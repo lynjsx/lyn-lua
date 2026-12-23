@@ -330,6 +330,27 @@ T.test("one page from a script, and tokens that were taken back", function()
     T.eq(one:user_revoked_before(7), now - 5)
     one:revoke_user(7, now)
     T.eq(other:user_revoked_before(7), now)
+    -- A file that is damaged, or that this user may not read, doesn't make a token good again
+    local files = {}
+    for _, entry in ipairs(fs.readdir(dir .. "/revoked")) do files[#files + 1] = dir .. "/revoked/" .. entry.name end
+    T.ok(#files >= 2)
+    local function refuses()
+      local fresh = Revocations.new(dir .. "/revoked") -- (a process that remembers nothing)
+      T.eq(fresh:is_revoked("a"), true)
+      T.eq(fresh:user_revoked_before(7), math.huge)
+      T.eq(fresh:is_revoked("c"), false)
+      T.eq(fresh:user_revoked_before(8), nil)
+      fresh:prune()
+    end
+    for _, damage in ipairs({ "", "{", "soon" }) do
+      for _, file in ipairs(files) do fs.write_file(file, damage) end
+      refuses()
+    end
+    for _, file in ipairs(files) do os.execute("chmod 0 '" .. file .. "'") end
+    refuses()
+    -- Taken back anew, it is whole again
+    one:revoke_user(7, now)
+    T.eq(Revocations.new(dir .. "/revoked"):user_revoked_before(7), now)
   end)
 end)
 
