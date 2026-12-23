@@ -145,6 +145,8 @@ db("settings"):upsert(
 db("tasks"):where("status", "archived"):delete()
 ```
 
+`update`, `increment`, `decrement` and `delete` change every row that the `where` conditions match. After `limit`, `offset`, `join` or `group_by` they raise an error and change nothing: pick the ids first (`local ids = query:pluck("id")`), then `where_in("id", ids):delete()`. The same holds for a model's query.
+
 ### How Lyn Lua Prevents SQL Injection
 
 1. **Strict identifier allow-list**: `Db.quote_identifier` validates every table and column name against `^[A-Za-z_][A-Za-z0-9_]*$` (rejecting spaces, semicolons, quotes, or SQL keywords injected into column names) and quotes them cleanly.
