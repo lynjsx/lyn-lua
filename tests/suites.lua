@@ -54,5 +54,6 @@ return {
   "test_split",
   "test_app_testing",
   "test_build_out",
+  "test_upgrade",
   "test_docs",
 }
