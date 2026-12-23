@@ -11,6 +11,7 @@ local str = require("lyn.util.str")
 local crypto = require("lyn.util.crypto")
 local Mask = require("lyn.dev.mask")
 local SqlPlaceholders = require("lyn.dev.sql_placeholders")
+local Text = require("lyn.dev.text")
 
 local M = {}
 M.__index = M
@@ -273,10 +274,14 @@ function Secrets:query(q)
     end
     bindings[i] = secret and MASK or (type(value) == "string" and self:string(value) or value)
   end
+  -- (a statement of megabytes isn't kept whole; the secrets go before the cut, which could leave half of one)
+  local start, more = Text.start(sql, 4 * MAX_SQL + 4096)
+  local kept = Mask.addresses(self:forget(start), true)
+  local shown = Text.cut(kept, MAX_SQL)
+  if more or shown ~= kept then shown = shown .. " (cut at 100,000 characters)" end
   return {
     connection = q.connection or "default",
-    -- (a statement of megabytes isn't kept whole; the known secrets go before the cut, which could leave half of one)
-    sql = Mask.addresses(cut(self:forget(sql:sub(1, MAX_SQL + 4096)), MAX_SQL), true),
+    sql = shown,
     bindings = bindings,
     durationMs = q.durationMs or 0,
     rows = q.rows or 0,

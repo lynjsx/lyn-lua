@@ -275,9 +275,24 @@ T.test("overview still opens when the database file can't be", function()
     fs.write_file(fs.join(dir, "folder.sqlite", "x"), "")
     Db.register("sqlite:" .. fs.join(dir, "folder.sqlite"))
     local d = S.studio(t, "overview"):assert_ok():json()
-    T.same(d.dbConnected, false)
-    T.same(d.tablesCount, 0)
-    T.same(S.studio(t, "db/tables").status, 500)
+    T.same({ d.dbConnected, d.dbDriver, d.tablesCount, d.framework.name }, { false, "sqlite", 0, "Lyn Lua" })
+    -- What needs the database says what is wrong with it, everything else is there
+    for action, body in pairs({ ["db/tables"] = false, ["db/rows?table=x"] = false, migrations = false, queue = false,
+      ["db/query"] = { sql = "SELECT 1" }, ["migrations/run"] = {}, ["migrations/rollback"] = {}, ["queue/work"] = {},
+      ["queue/retry"] = { id = 1 }, ["queue/forget"] = { id = 1 } }) do
+      local answer = S.studio(t, action, body or nil)
+      T.same(answer.status, 500, action)
+      T.ok(#answer:json().error > 0, action)
+    end
+    for _, action in ipairs({ "routes", "graph", "middlewares", "cache", "profiler", "diagnostics", "services", "db/connections" }) do
+      S.studio(t, action):assert_ok()
+    end
+    local roles = S.admin(t, "rbac")
+    T.same({ roles.status, #roles:json().error > 0 }, { 500, true }, "not an empty list of roles")
+    -- It is asked again: a database that is back is used
+    fs.rm_rf(fs.join(dir, "folder.sqlite"))
+    d = S.studio(t, "overview"):json()
+    T.same({ d.dbConnected, d.tablesCount }, { true, 0 })
   end)
 end)
 
@@ -506,6 +521,21 @@ T.test("db/rows: pages, and what isn't a table", function()
     -- Bytes that aren't text, cut to the first 32
     Db.statement("UPDATE items SET data = CAST(? AS BLOB) WHERE id = 1", { ("\255"):rep(1500) })
     T.same(S.studio(t, "db/rows?table=items&perPage=1"):json().items[1].data, "binary, 1,500 bytes: 0x" .. ("ff"):rep(32) .. "...")
+  end)
+end)
+
+T.test("db/query and db/rows: a view whose table is gone, a mistake in the SQL, and two columns of one name", function()
+  with_database(function(t)
+    Db.statement("CREATE TABLE gone (id INTEGER)")
+    Db.statement("CREATE VIEW lost AS SELECT * FROM gone")
+    Db.statement("DROP TABLE gone")
+    -- (tables only are listed, so a view is unknown: not an error, and not an empty table)
+    T.same(#S.studio(t, "db/tables"):assert_ok():json().tables, 0)
+    T.same(S.studio(t, "db/rows?table=lost").status, 404)
+    local answer = S.studio(t, "db/query", { sql = "SELECT nope FROM lyn_nothing" })
+    T.same(answer.status, 500)
+    T.contains(answer:json().error, "no such")
+    T.contains(S.studio(t, "db/query", { sql = "SELECT 1 AS id, 2 AS id" }):assert_ok().body, '"rows":[{"id":2}]')
   end)
 end)
 
@@ -1045,6 +1075,10 @@ T.test("messages: no password of an address, field or setting is in them, and no
     ["{'id':7,'to':'ann@x.example'}"] = "{'id':7,'to':'ann@x.example'}",
     ['{"id":7,"url":"app:S3cr/et@1@cache"}'] = '{"id":7,"url":"' .. X .. '@cache"}',
     [":secret@cache"] = X .. "@cache",
+    ['{"id":7,"url":":S3cr@cache"}'] = '{"id":7,"url":"' .. X .. '@cache"}',
+    ["dsn=':S3cr@cache'"] = "dsn='" .. X .. "@cache'",
+    ['{\\"id\\":7,\\"to\\":\\"ann@x.example\\"}'] = '{\\"id\\":7,\\"to\\":\\"ann@x.example\\"}',
+    ["corp\\:S3cr@cache"] = X .. "@cache",
     ["to:@x"] = "to:@x",
     ["12:30 @ home"] = "12:30 @ home",
     ["@"] = "@",
@@ -1065,6 +1099,12 @@ T.test("messages: no password of an address, field or setting is in them, and no
   S.with_env({ API_KEY = "a%1.b+c d", OTHER_TOKEN = "a%1.b", TINY_SECRET = "abc", APP_NAME = "Shop" }, function()
     T.same(Mask.message("Shop: a%1.b+c d, a%251.b%2Bc%20d, a%1.b and abc"), "Shop: " .. X .. ", " .. X .. ", " .. X .. " and abc")
   end)
+  -- Paths under a name like a secret's: every message with the name of a file has them
+  local dir = fs.mkdtemp("lyn-mask")
+  S.with_env({ AUTH_DIR = dir, SSH_AUTH_SOCK = "/tmp/agent.42", AUTH_FILE = "/no/such/folder" }, function()
+    T.same(Mask.message(dir .. "/app/boot.lua: /tmp/agent.42 /no/such/folder"), dir .. "/app/boot.lua: /tmp/agent.42 " .. X)
+  end)
+  fs.rm_rf(dir)
   -- Not text, no UTF-8, and too much of it
   T.same(Mask.message({}):sub(1, 6), "table:")
   T.same(Mask.message("a\255b"), "a\239\191\189b")

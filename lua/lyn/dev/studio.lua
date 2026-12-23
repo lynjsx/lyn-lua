@@ -215,8 +215,11 @@ actions["overview"] = { read, function(self)
     if status >= 500 or (e.error ~= nil and not json.is_null(e.error)) then errors = errors + 1 end
   end
   -- (a database file that can't be opened is what the Database tab says, not a reason to show nothing here)
-  local connected, tables = false, {}
-  if Db.has_connection() then connected, tables = pcall(Schema.tables) end
+  local connected, tables, driver = false, {}, json.null
+  if Db.has_connection() then
+    connected, tables = pcall(Schema.tables)
+    for _, known in ipairs(Db.list()) do if known.name == "default" then driver = or_null(known.driver) end end
+  end
   local routes = self.project:routes()
   return {
     root = self.project.root,
@@ -229,7 +232,7 @@ actions["overview"] = { read, function(self)
     endpointsCount = #routes.endpoints,
     serverFunctionsCount = #sorted_functions(self.project),
     dbConnected = connected,
-    dbDriver = connected and Db.driver() or json.null,
+    dbDriver = driver,
     tablesCount = connected and #tables or 0,
     recentRequests = #entries,
     recentErrors = errors,

@@ -104,7 +104,11 @@ function M.run_task(index)
   local fd
   if lock then
     fs.mkdir_private(fs.dirname(lock))
-    fd = fs.flock_try(lock)
+    local impossible
+    fd, impossible = fs.flock_try(lock)
+    if impossible then -- (not "it is still running", which would hide it for ever)
+      return { name = task.name, status = "error", error = "Can't open the lock file " .. lock, duration_ms = 0 }
+    end
     if not fd then return { name = task.name, status = "skipped_overlap" } end
   end
   local before = Db.open_transactions()

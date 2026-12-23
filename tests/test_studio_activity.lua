@@ -196,6 +196,12 @@ local TASKS = [[
   end)
   Schedule.call("a \"b\" 'c' $(d) é </script>", function() note("name") end)
   Schedule.call("nothing", function() error() end)
+  Schedule.call("parts", function()
+    local out = io.popen("sleep 20 > /dev/null 2>&1 & echo $!")
+    note("parts " .. out:read("*l"))
+    out:close()
+    os.exit(4)
+  end):without_overlapping()
 ]]
 
 -- fn(t, task(name) = the task of that name (or its position) as the page has it, run(name) = the answer to Run now,
@@ -221,7 +227,7 @@ end
 T.test("schedules: every task as it is registered, also those that can't run", function()
   with_tasks(function(t, task)
     local list = S.studio(t, "schedules"):json()
-    T.same({ list.scope, #list.tasks }, { "shared", 13 })
+    T.same({ list.scope, #list.tasks }, { "shared", 14 })
     local first = list.tasks[1]
     T.same({ first.id, first.name, first.description, first.expression, first.problem, first.running, first.lastRun },
       { "0:clean-up", "clean-up", "Deletes old files", "0 3 * * *", json.null, false, json.null })
@@ -333,7 +339,7 @@ T.test("schedules/run: what it refuses", function()
     T.same(ran(), "")
     -- The app's code and the running server know other tasks: said, not run
     Schedule.call("only here", function() end)
-    local found = S.studio(t, "schedules/run", { id = "13:only here" }):assert_ok():json()
+    local found = S.studio(t, "schedules/run", { id = "14:only here" }):assert_ok():json()
     T.same(found.status, "failed")
     T.contains(found.error, "bootstrap")
   end)
@@ -402,6 +408,22 @@ T.test("schedules/run: an app that takes longer to start than Studio waits: the 
     end
     T.same(ffi.C.kill(pid, 0), -1, "the system was asked how the first one ended, so it isn't kept as a zombie")
     T.same({ fs.is_file(studio .. "/run-ab12.json"), fs.is_file(studio .. "/run-ab13.json") }, { false, true })
+  end)
+end)
+
+T.test("schedules/run: a crash gives the lock back, also when a program that the task started goes on", function()
+  with_tasks(function(_, _, run, ran, dir)
+    local ok, err = pcall(function()
+      for _ = 1, 2 do T.same(run("parts").error, "The task ended its process (exit code 4)") end
+      local lock = fs.join(dir, ".lyn-cache", "schedule-locks", require("lyn.util.crypto").sha256("parts") .. ".lock")
+      T.ok(fs.is_file(lock))
+      -- One that didn't get the lock doesn't give back that of another
+      local held = assert(fs.flock_try(lock))
+      T.same({ run("parts").status, run("parts").status, fs.is_locked(lock) }, { "skipped", "skipped", true })
+      fs.flock_unlock(held)
+    end)
+    for pid in ran():gmatch("parts (%d+)") do ffi.C.kill(tonumber(pid), 15) end
+    if not ok then error(err, 0) end
   end)
 end)
 

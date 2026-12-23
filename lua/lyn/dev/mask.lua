@@ -2,6 +2,7 @@
 -- them: a driver's message can repeat the address it was given, password included.
 local Env = require("lyn.config.env")
 local Text = require("lyn.dev.text")
+local fs = require("lyn.util.fs")
 local str = require("lyn.util.str")
 
 local M = {}
@@ -9,12 +10,20 @@ local M = {}
 M.TEXT = "••••••••"
 local BYTES = 64 * 1024 -- more of a message than this isn't even looked at
 
+-- What a shell sets to a path, not to a secret, whatever the name looks like
+local PATHS = { PWD = true, OLDPWD = true, SSH_AUTH_SOCK = true }
+
+-- Whether a setting is such a path, or a folder: the app's own is in the message of each error in its files
+local function is_path(key, value)
+  return PATHS[key] or value:sub(1, 1) == "/" and not value:find("%z") and fs.is_dir(value)
+end
+
 -- The values of secret settings, as they are and as they are in an address; the longest first
 local function settings()
   local out = {}
   for key, value in pairs(Env.all()) do
     value = tostring(value)
-    if #value >= 4 and Env.is_secret_key(key) then -- (a shorter one is in every text)
+    if #value >= 4 and Env.is_secret_key(key) and not is_path(key, value) then -- (a shorter one is in every text)
       out[#out + 1] = value
       local encoded = str.raw_url_encode(value)
       if encoded ~= value then out[#out + 1] = encoded end
@@ -24,6 +33,13 @@ local function settings()
   return out
 end
 
+-- Whether a text ends with a quote that closes: one at the start, or after a sign (dsn=':secret@host'), opens. (Also \",
+-- in JSON that is a text of other JSON.)
+local function quote_ends(text)
+  local name = text:match("^(.-)[\"'\\]*$")
+  return text:find("[\"']$") ~= nil and name ~= "" and not name:find("[%(<%[{=,;:`]$")
+end
+
 -- A word without what an address in it has before its last @ (S3cr/et@1 is a password somebody has):
 -- redis://app:secret@host, and app:secret@host as many clients are given it. ann@x.example has no password and stays.
 local function address(word)
@@ -31,12 +47,12 @@ local function address(word)
   if not before then return nil end
   local scheme = before:match("^.-://()")
   if scheme then return before:sub(1, scheme - 1) .. M.TEXT .. after end
-  -- The first colon with something behind it; not one after a quote, as in {"id":7,"to":"ann@x.example"}
+  -- The first colon with something behind it; not one after a closing quote, as in {"id":7,"to":"ann@x.example"}
   local colon = 0
   while true do
     colon = before:find(":", colon + 1, true)
     if not colon then return nil end
-    if colon < #before and not before:find("^[\"']", colon - 1) then
+    if colon < #before and not quote_ends(before:sub(math.max(1, colon - 8), colon - 1)) then
       local user = colon
       while user > 1 and not before:find("^[\"'`(<%[{=,;]", user - 1) do user = user - 1 end
       return before:sub(1, user - 1) .. M.TEXT .. after

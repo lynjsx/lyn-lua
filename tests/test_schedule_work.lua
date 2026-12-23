@@ -30,6 +30,22 @@ T.test("schedule:work runs each minute once and survives a failing task", functi
   Schedule.reset()
 end)
 
+T.test("a lock that can't be made is that task's failure, and the others run", function()
+  local file = os.tmpname() -- a file, so no lock can be made in it
+  Schedule.reset()
+  Schedule.use_lock_directory(file)
+  local ran = {}
+  Schedule.call("first", function() ran[#ran + 1] = "first" end)
+  Schedule.call("lock", function() ran[#ran + 1] = "lock" end):without_overlapping()
+  Schedule.call("last", function() ran[#ran + 1] = "last" end)
+  local results = Schedule.run_due(T0)
+  T.same(ran, { "first", "last" })
+  T.same({ results[1].status, results[2].status, results[3].status }, { "ok", "error", "ok" })
+  T.contains(results[2].error, "Can't open the lock file")
+  Schedule.reset()
+  fs.remove(file)
+end)
+
 T.test("schedule:work catches up once after slow tasks, and not on a whole night", function()
   Schedule.reset()
   Schedule.timezone("UTC")

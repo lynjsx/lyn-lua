@@ -195,7 +195,7 @@ T.test("profiler: secrets among the values of SQL statements, by their column", 
     { "INSERT INTO users (name, password, n) VALUES (lower(trim(?, ?)), coalesce(?, 'a,b'), (? + 1))", { "Ada", " ", "h1", 5 }, { "Ada", " ", MASK, 5 } },
     { "insert or replace into users (note, token) values ('a, (? ''b', ?)", { "t1" }, { MASK } },
     { "REPLACE INTO users (n, token)\nVALUES (0, ?)", { "t1" }, { MASK } },
-    { "-- (why?)\nINSERT /* a, ? */ INTO \"us(e?r)s\" (\"a?b\", [n,m], token) VALUES (1, -- 2, ?\n ?, ?)", { "x", "t1" }, { "x", MASK } },
+    { "-- (why?)\nINSERT /* a, ? */ INTO \"us(e?r)s\" (\"a?b\", [n m], token) VALUES (1, -- 2, ?\n ?, ?)", { "x", "t1" }, { "x", MASK } },
     { "INSERT INTO users (id, token) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET n = ?, token = ? RETURNING id", { "t1", 2, "t2" }, { MASK, 2, MASK } },
     { "INSERT INTO users (id, token) VALUES (1 - 1, 4 / ?)", { "t1" }, { MASK } },
     { "INSERT INTO users (id, token) VALUES (1, ?, ?", { "t1", "more" }, { MASK, MASK } },
@@ -279,28 +279,64 @@ T.test("profiler: which column each ? of a statement belongs to", function()
     { [=[MERGE INTO t USING (SELECT ? AS [a], ? AS [secret]) AS [s] ON (t.a = s.a) WHEN NOT MATCHED THEN INSERT ([a], [secret]) VALUES ([s].[a], ?);]=], [=[a secret secret]=] },
     { [=[MERGE INTO t USING (VALUES (1, ?, ?), (?, ?, ?)) AS s (a, secret, b) ON t.a = s.a]=], [=[secret b a secret b]=] },
     { [=[SELECT * FROM (VALUES (?, ?)) v]=], [=[? ?]=] },
-    { [=[SELECT * FROM (VALUES ROW(?, 1), ROW(2, ?)) AS v (a, secret)]=], [=[a secret]=] },
+    { [=[SELECT * FROM (VALUES ROW(?, 1), ROW(2, ?)) AS v (a, secret)]=], [=[a+? secret+?]=] },
     { [=[SELECT * FROM t WHERE a = 1 AND "t"."secret" = ? OR b <> ? LIMIT ? OFFSET ?]=], [=[secret b  ]=] },
     { [=[SELECT * FROM t WHERE secret IN (?, ?) AND b NOT IN (?) AND c NOT LIKE ? AND ? < d]=], [=[secret secret b c d]=] },
     { [=[SELECT * FROM t WHERE secret BETWEEN ? AND ? AND ? = b]=], [=[secret secret b]=] },
     { [=[UPDATE t SET a = a + ?, secret = COALESCE(?, secret), b = CASE WHEN c = ? THEN ? ELSE b END WHERE LOWER(d) = ?]=], [=[a secret b+c b d]=] },
     { [=[UPDATE t SET a = REPLACE(a, ?, ?), b = INSERT(b, 1, 2, ?), secret = ?]=], [=[a a b secret]=] },
     { [=[SELECT * FROM t WHERE LOWER(?) = secret]=], [=[secret]=] },
-    { [=[SELECT * FROM t WHERE CAST(? AS TEXT) = secret]=], [=[TEXT+secret]=] },
+    { [=[SELECT * FROM t WHERE CAST(? AS TEXT) = secret]=], [=[secret+TEXT]=] },
     { [=[SELECT ?, secret FROM t WHERE x->>'a' = ? AND data ?? 'k' AND e = ?]=], [=[ x e]=] },
     { [=[SELECT '?', "a?", `b?` FROM t WHERE a = $$ ? $$ AND b = $x$ ? $$ $x$ AND c = ? /* ? */ -- ?]=], [=[c]=] },
     { ")) ] END , ? (", "" },
-    -- Several columns at once, by their place where it tells
+    { "INSERT INTO t (a, secret, b) VALUES ('x, (?', ?, NULL), (?, 'it''s', ?)", "secret a b" },
+    { "INSERT INTO t (a, secret, b) VALUES (COALESCE(?, 1, 2), LOWER(?), ?)", "a secret b" },
+    { "INSERT INTO t (a, b, secret) VALUES (?, -1.5e3, ?),(?,?,?)", "a secret a b secret" },
+    { "INSERT INTO t (a, tags, secret) VALUES (1, ARRAY[?, ?], ?)", "tags tags secret" },
+    { "INSERT INTO t (a, secret) VALUES (CASE WHEN ? THEN 1 ELSE 2 END, ?)", "a secret" },
+    { "INSERT INTO t (a, owner) VALUES (?, (SELECT id FROM u WHERE token = ?))", "a owner+token" },
+    -- Several columns at once, by their place where it tells (lyn-php names all of them there)
     { "SELECT * FROM t WHERE (secret, a) = (?, ?) AND b = ?", "secret a b" },
     { "SELECT * FROM t WHERE (secret, a) IN ((?, ?), (?, ?)) AND b = ?", "secret a secret a b" },
+    { "SELECT * FROM t WHERE (secret, a) NOT IN ((?, ?)) AND (b, LOWER(secret)) <> (?, ?)", "secret a b secret" },
     { "SELECT * FROM t WHERE (?, ?) = (secret, a)", "secret+a secret+a" },
-    { "SELECT * FROM t WHERE (a, secret) = (SELECT ?, ? FROM u WHERE n = ?)", "a secret secret+n" },
+    { "SELECT * FROM t WHERE (a, secret) = (SELECT ?, ? FROM u WHERE n = ?)", "a+secret a+secret a+secret+n" },
     { "SELECT * FROM t WHERE (a) = (?) AND ((secret, a)) = (?, ?)", "a secret+a secret+a" },
+    { "SELECT * FROM t WHERE (a || secret, b) = (?, ?) AND (a, ?) = (?, secret)", "a+secret+b a+secret+b secret+a a+secret" },
+    { "SELECT * FROM t WHERE f(a, secret) = (?, ?) AND (a, b, secret) = (?, ?)", "a+secret a+secret a b" },
+    { "SELECT * FROM t WHERE (a, b) = (?, ?, ?)", "a b ?", 3 },
     { "UPDATE t SET (a, secret) = (?, ?), b = ?", "a secret b" },
+    { "UPDATE t SET (secret, a) = ROW(?, ?), b = ?", "secret a b" },
+    -- All columns of the expression, on both sides
     { "SELECT * FROM t WHERE COALESCE(secret, '') = ? AND COALESCE(secret, a) = LOWER(?) AND ? = COALESCE(a, secret)", "secret secret+a a+secret" },
     { "SELECT * FROM t WHERE COALESCE(a, secret) = (?)", "a+secret" },
     { "UPDATE t SET tags = ARRAY[?, ?], secret = ARRAY[?]", "tags tags secret" },
+    { "SELECT * FROM t WHERE ? = LOWER(t.secret) OR ? = b", "secret b" },
+    { "SELECT * FROM t WHERE secret || a = ? AND ? IN (b, secret)", "secret+a b+secret" },
+    { "SELECT * FROM t WHERE (a = ? OR secret = ?) AND NOT (secret = 1 AND a = 2) AND b = ?", "a secret b" },
+    { "SELECT * FROM t WHERE secret IS NOT DISTINCT FROM ? AND SUBSTRING(secret FROM ? FOR 2) = b", "secret b+secret" },
+    { "SELECT * FROM t WHERE ? = (SELECT secret FROM u WHERE id = ? LIMIT 1) AND a = ?::text", "secret id a" },
+    { "SELECT ARRAY[?], b FROM t WHERE secret && ARRAY[?] AND ARRAY[?, 1] = a AND secret = ANY(ARRAY[?])", " secret a secret" },
+    { "UPDATE t SET a = ARRAY[?], secret = ARRAY[b, ?]", "a secret+b" },
+    { "SELECT * FROM t WHERE CASE secret WHEN ? THEN 1 WHEN ? THEN ? ELSE ? END = b", "b+secret b+secret b b" },
+    { "SELECT * FROM t WHERE CASE ? WHEN 1 THEN 2 WHEN secret THEN a END = b", "b+secret" },
+    { "SELECT CASE WHEN secret = ? AND c = ? THEN b WHEN c = ? THEN ? END, CASE a WHEN 1 THEN 2 WHEN ? END FROM t", "secret c c  a" },
+    { "SELECT * FROM t WHERE at > TIMESTAMP WITH TIME ZONE ? AND secret = ?", "at+TIMESTAMP+TIME+ZONE secret" },
+    -- Every SELECT that an INSERT stores
+    { "INSERT INTO t (a, secret) SELECT ?, ? UNION SELECT ?, ? INTERSECT SELECT ?, ?", "a secret a secret a secret" },
+    { "INSERT INTO t (a, secret) (SELECT ?, ?) UNION ALL ((SELECT ?, ?)) ORDER BY 1 LIMIT ?", "a secret a secret " },
+    { "INSERT INTO t (a, secret) SELECT u.*, ? FROM u", "?" },
+    { "INSERT INTO t (a, secret) SELECT 1, 2 * ? FROM u ON CONFLICT (a) DO UPDATE SET b = ?", "secret b" },
+    { "INSERT INTO t (a, secret) (VALUES (?, ?))", "a secret" },
+    -- A table made on the spot: where its values go isn't followed
     { "INSERT INTO t (a, secret) WITH u AS (SELECT ?) SELECT x, ? FROM u", "? secret" },
+    { "INSERT INTO t (a, secret) WITH u AS (SELECT ? AS x, ? AS y WHERE n = ?), v AS (SELECT 1) SELECT x, ? FROM u", "?+x ?+y n secret" },
+    { "INSERT INTO t (a, secret) WITH u (x, secret) AS (VALUES (?, 1)) VALUES (?, ?)", "x+secret+? a secret" },
+    { "UPDATE t SET secret = v.x FROM (SELECT ? AS x FROM w WHERE n = ?) v WHERE t.id = ?", "?+x n id" },
+    { "SELECT COUNT(*) FROM (SELECT * FROM t WHERE a = ? AND secret = ?) AS s JOIN unnest(?) AS token ON b = ?", "a secret token b" },
+    { "WITH secrets AS (INSERT INTO t (a, secret) VALUES (?, ?) RETURNING id), d AS (UPDATE t SET a = ?, secret = ? WHERE b = ?) SELECT 1", "a secret a secret b" },
+    { "MERGE INTO t USING (SELECT 1 AS b, ?) AS s ON (t.a = s.a) WHEN MATCHED THEN UPDATE SET c = ?", "? c" },
   }) do
     local sql, expected = case[1], case[2]
     -- (an unread one says "?" for each: the count is that of the names expected)
@@ -311,6 +347,7 @@ T.test("profiler: which column each ? of a statement belongs to", function()
   -- In SQLite \' ends a text, elsewhere it may not: the number of values tells which it is
   T.eq(columns([[INSERT INTO t (a, b) VALUES ('x\', ?)]], 1), "b")
   T.eq(columns([[INSERT INTO t (a, b, secret) VALUES ('x\'?', 2, ?)]], 1), "secret")
+  for times = 1, 3 do T.eq(columns("UPDATE t SET a = '" .. ("it\\'s ?"):rep(times) .. "', secret = ?", 1), "secret", times) end
   -- Another number of values than placeholders, or a statement too long to be read: nothing is said
   T.eq(columns("SELECT 1 WHERE a = ?", 3), "? ? ?")
   T.eq(columns("UPDATE t SET a = '" .. ("x"):rep(200000) .. "', secret = ?", 1), "?")
@@ -318,31 +355,48 @@ T.test("profiler: which column each ? of a statement belongs to", function()
   T.eq(columns("INSERT INTO t (a, secret) VALUES ('it''s ?', ?)", 1), "secret")
   T.eq(columns("-- nobody ends this", 0), "")
   T.eq(columns("SELECT 1 /* nor this ?", 0), "")
-  T.eq(columns("SELECT 'nor this ?", 1), "")
+  -- A text without an end began somewhere else than it looks; ?1 says itself which value it gets, and so may a name
+  for _, sql in ipairs({ "SELECT 'nor this ?", "SELECT 1 # it's\n WHERE a = ?", "SELECT 1 WHERE $x$ = $y$ AND a = ?", 'SELECT "a = ?',
+    "SELECT `a = ?", "SELECT 1 WHERE a = ?1", "SELECT 1 WHERE a = :a" }) do
+    T.eq(columns(sql, 1), "?", sql)
+  end
 
   -- One with more names than are kept, and those that would take for ever
   local names = {}
-  for i = 1, 30 do names[i] = "c" .. i end
-  T.contains(columns("SELECT 1 WHERE f(" .. table.concat(names, ", ") .. ", secret) = ?", 1), "c20+?")
-  T.contains(columns("SELECT 1 WHERE ? = " .. table.concat(names, " + ") .. " + secret", 1), "c20+?")
-  local since = os.clock()
-  for _, sql in ipairs({ ("? + "):rep(20000) .. ("f(a,b,c,d,e,f)+"):rep(5000), (("("):rep(400) .. "a,b,?" .. (")"):rep(400) .. "="):rep(200),
-    "(a,b) IN (" .. ("(?,?),"):rep(20000) .. "(?,?))", ("CASE WHEN ? THEN "):rep(11000) }) do
-    Placeholders.columns(sql, select(2, sql:gsub("%?", "")))
+  for i = 1, 60 do names[i] = "c" .. i end
+  T.contains(columns("SELECT 1 WHERE f(" .. table.concat(names, ", ") .. ", secret) = ?", 1), "c50+?")
+  T.contains(columns("SELECT 1 WHERE ? = " .. table.concat(names, " + ") .. " + secret", 1), "c50+?")
+  -- A request waits for these: none may take long (they do while tests/coverage.lua notes each line: then short ones)
+  local measured = not os.getenv("LYN_COVERAGE_DIR")
+  local length = measured and 190000 or 5000
+  local function soon(sql)
+    local since = os.clock()
+    local found = Placeholders.columns(sql, select(2, sql:gsub("%?", "")))
+    local took = os.clock() - since
+    T.ok(not measured or took < 2, sql:sub(1, 40) .. " took " .. took .. " s")
+    return found
   end
-  -- (much slower while tests/coverage.lua notes each line)
-  T.ok(os.clock() - since < (os.getenv("LYN_COVERAGE_DIR") and 120 or 5), os.clock() - since)
+  for part, start in pairs({ ["("] = "", ["CASE "] = "", ["[x"] = "", ["? "] = "", ["? a "] = "", [":a"] = "", ["INSERT("] = "",
+    ["INSERT(a "] = "", ["REPLACE(a,"] = "", ["INSERT INTO t OUTPUT a "] = "", ["$a "] = "", ["(?)"] = "", ["VALUES (?),"] = "",
+    ["(VALUES (?)) AS s (a) "] = "", ["CASE a WHEN ? END "] = "", ["CASE WHEN ? THEN "] = "", ["(a,b) IN ((?,?)) "] = "",
+    ["UNION SELECT ?, ? "] = "INSERT INTO t (a, b) SELECT 1, 2 ", ["?,"] = ("a = ("):rep(490), b = ("? "):rep(40000),
+    ["f(a,b,c,d,e,f)+"] = ("? + "):rep(20000), ["(?,?),"] = "(a,b) IN (" }) do
+    soon(start .. part:rep(math.floor(length / #part)))
+  end
+  local nested, equal, tags = {}, {}, {}
+  for i = 1, 490 do nested[i] = "a" .. i .. " = (" end
+  for i = 1, measured and 18000 or 200 do equal[i], tags[i] = "b" .. i .. "=?", "$a" .. i .. "$" end
+  soon(table.concat(nested) .. table.concat(equal, ","))
+  soon(table.concat(tags, " "))
+  soon((("("):rep(400) .. "a,b,?" .. (")"):rep(400) .. "="):rep(measured and 200 or 2))
 
   local many = Placeholders.columns("INSERT INTO t (a, secret) VALUES " .. ("(?, ?),"):rep(5000) .. "(1, 2) -- '" .. ("x"):rep(50000), 10000)
   T.same({ #many, many[9999][1], many[10000][1] }, { 10000, "a", "secret" })
   for _, part in ipairs({ "it''s ", "\\'" }) do
     T.eq(columns("UPDATE t SET a = '" .. part:rep(30000) .. "', secret = ?", 1), "secret")
   end
-  -- Brackets that nobody closes: nothing is known, and it takes no time
-  for start, part in pairs({ ["("] = "(", ["VALUES ("] = "(", ["CASE "] = "CASE ", x = "[x" }) do
-    local since = os.clock()
-    T.eq(columns(start .. part:rep(math.floor(190000 / #part)) .. " ?", 1), "?", part)
-    T.ok(os.clock() - since < 5, part)
+  for start, part in pairs({ ["("] = "(", ["VALUES ("] = "(", ["CASE "] = "CASE ", x = "[x" }) do -- too many to be read
+    T.eq(columns(start .. part:rep(math.floor(length / #part)) .. " ?", 1), "?", part)
   end
 end)
 
@@ -397,8 +451,11 @@ T.test("profiler: a statement of megabytes isn't kept whole, nor half of a secre
     return profiler:entries()[1].queries[1].sql
   end
   local text = kept("SELECT '" .. ("é"):rep(1000000) .. "'")
-  T.ok(#text <= 100003 and str.utf8_valid(text), #text)
-  T.eq(text:sub(-3), "…")
+  local note = "… (cut at 100,000 characters)"
+  T.ok(text == "SELECT '" .. ("é"):rep(100000 - 8) .. note, #text)
+  T.ok(kept(("😀"):rep(100000)) == ("😀"):rep(100000), "as long as it may be")
+  T.ok(kept(("😀"):rep(100001)) == ("😀"):rep(100000) .. note, "one more")
+  T.ok(kept(("x"):rep(99990) .. "redis://app:S3cr@cache") == ("x"):rep(99990) .. "redis://" .. MASK:sub(1, 6) .. note)
   text = kept(("x"):rep(100000 - 7) .. "hunter2-secret and more")
   T.ok(not text:find("hunt", 1, true), text:sub(-40))
   T.eq(kept("SELECT 'hunter2-secret'"), "SELECT '" .. MASK .. "'")

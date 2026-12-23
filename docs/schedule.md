@@ -72,7 +72,7 @@ end
 | `:weekly()` | `0 0 * * 0` | Sundays at `00:00` |
 | `:monthly()` | `0 0 1 * *` | 1st of every month at `00:00` |
 | `:cron(expr)` | Any 5-field Vixie expression or alias | Validated immediately on registration |
-| `:without_overlapping()` | N/A | Acquires non-blocking `flock` lock; skips with `"skipped_overlap"` if locked |
+| `:without_overlapping()` | N/A | Acquires non-blocking `flock` lock; skips with `"skipped_overlap"` if locked, and fails when the lock file can't be opened |
 | `:describe(text)` | N/A | Human-readable summary printed by `schedule:list` |
 
 ### Supported 5-Field Cron Expressions & Aliases

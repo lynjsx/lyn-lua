@@ -514,12 +514,13 @@ function M.mkdtemp(prefix)
   error("mkdtemp: could not create a directory in " .. base)
 end
 
--- Non-blocking POSIX advisory file lock (for RateLimiter & Schedule overlap protection)
+-- Non-blocking POSIX advisory file lock (for RateLimiter & Schedule overlap protection). nil when another has it; nil
+-- and true when there can be no lock, because the file can't be opened.
 function M.flock_try(path)
   local dir = M.dirname(path)
   if dir and dir ~= "." then M.mkdir_p(dir) end
   local fd = ffi.C.open(path, bit.bor(O_CREAT, O_RDWR, O_CLOEXEC), ffi.cast("int", 0x180)) -- 0600
-  if fd < 0 then return nil end
+  if fd < 0 then return nil, true end
   if ffi.C.flock(fd, bit.bor(LOCK_EX, LOCK_NB)) ~= 0 then
     ffi.C.close(fd)
     return nil

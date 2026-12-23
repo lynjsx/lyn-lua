@@ -1,6 +1,7 @@
 -- Tells which columns the ? of a statement belong to: those a value is stored in or compared with. The profiler hides
--- the values of sensitive ones. It reads the statement's words, not its grammar: where it can't tell, it says so
--- (UNKNOWN), and the value is treated as one that could be a secret.
+-- the values of sensitive ones. It reads the statement's words, not its grammar: a value belongs to every column of its
+-- expression, on both sides of the = (COALESCE(token, '') = ?). Where it can't tell, it says so (UNKNOWN), and the value
+-- is treated as one that could be a secret.
 local M = {}
 
 -- Stands for a column whose name the statement doesn't tell, as in INSERT INTO users VALUES (?, ?)
@@ -8,26 +9,53 @@ M.UNKNOWN = "?"
 
 local LONGEST = 200000 -- longer statements aren't read: a request must not wait for its profile
 local DEEPEST = 500    -- nor are those with more brackets in one another
-local MOST = 20        -- more names than this for one value tell nothing
-local STEPS = 1000000  -- a statement can be written so that it takes for ever
+local MOST = 50        -- an expression with more columns than this has UNKNOWN for the rest
 
--- Words that aren't columns, and what they do: "end" an expression, "compare" as = does, or nothing
+-- Words that aren't columns. Those that begin another expression: "any" anywhere; "query" only as a part of a query, not
+-- in EXTRACT(YEAR FROM token); "tables" as that, and what follows is where the rows come from.
 local WORDS = {}
 for does, words in pairs({
-  ["end"] = "AND OR WHERE SET ON HAVING SELECT FROM LIMIT OFFSET FETCH BY RETURNING UNION UPDATE USING VALUES WHEN THEN ELSE JOIN",
-  compare = "LIKE ILIKE IN BETWEEN IS REGEXP RLIKE GLOB MATCH SIMILAR",
-  nothing = "NOT NULL ALL ANY SOME DISTINCT AS TO BINARY TRUE FALSE DEFAULT ESCAPE COLLATE",
+  any = "AND OR WHERE ON HAVING SELECT LIMIT OFFSET FETCH ORDER GROUP PARTITION RETURNING UNION INTERSECT EXCEPT MINUS UPDATE"
+    .. " DELETE VALUES WHEN THEN ELSE",
+  query = "SET WINDOW",
+  tables = "FROM JOIN USING WITH",
+  nothing = "LIKE ILIKE IN BETWEEN IS REGEXP RLIKE GLOB MATCH SIMILAR NOT NULL ALL ANY SOME DISTINCT AS TO BINARY TRUE FALSE"
+    .. " DEFAULT ESCAPE COLLATE BY FOR ASC DESC ARRAY ROW RECURSIVE END",
 }) do
   for word in words:gmatch("%a+") do WORDS[word] = does end
 end
 
--- The words between INSERT and the table
-local BEFORE_TABLE = {}
-for word in ("OR REPLACE IGNORE ROLLBACK ABORT FAIL LOW_PRIORITY HIGH_PRIORITY DELAYED INTO"):gmatch("[%a_]+") do BEFORE_TABLE[word] = true end
+local function set(words)
+  local out = {}
+  for word in words:gmatch("%S+") do out[word] = true end
+  return out
+end
 
-local function contains(list, name)
-  for _, one in ipairs(list) do if one == name then return true end end
-  return false
+local BEFORE_TABLE = set("OR REPLACE IGNORE ROLLBACK ABORT FAIL LOW_PRIORITY HIGH_PRIORITY DELAYED INTO") -- after INSERT
+local QUERIES = set("SELECT WITH UPDATE DELETE VALUES")
+local COMBINES = set("UNION INTERSECT EXCEPT MINUS")
+local COMPARES = set("= < > ! IN NOT ROW") -- what is between (a, b) and (?, ?)
+
+-- Names in the order they came. from: which bracket of the expression each is from (0: none, it is its own; -1: several)
+local function new_names() return { list = {}, from = {} } end
+
+local function add(names, name, bracket)
+  if names.from[name] == nil and #names.list >= MOST then name = M.UNKNOWN end
+  local was = names.from[name]
+  if was == nil then names.list[#names.list + 1] = name end
+  names.from[name] = (was == nil or was == bracket) and bracket or -1
+end
+
+-- The same names after this one
+local function with_first(name, names)
+  local out = { list = { name }, from = { [name] = 0 } }
+  for _, other in ipairs(names.list) do
+    if other ~= name then
+      out.list[#out.list + 1] = other
+      out.from[other] = names.from[other]
+    end
+  end
+  return out
 end
 
 local Reader = {}
@@ -53,242 +81,279 @@ local function quoted_end(sql, at, quote, escapes)
   end
 end
 
--- What is at `at`: its kind, where it ends, and its text when that isn't what is written there
-local function token_at(sql, at, escapes)
+-- What is at `at`: its kind, where it ends (nil: it doesn't, so it began somewhere else than it looks, or it can't be
+-- told which value it gets), and its text when that isn't what is written there. ahead: where the next sign is that ends a
+-- name in [ ], or that can't be in one; kept, so that thousands of [ don't each look for it
+local function token_at(sql, at, escapes, ahead)
   local c = sql:sub(at, at)
   local stop = select(2, sql:find("^%s+", at))
   if stop then return "skip", stop end
   local two = sql:sub(at, at + 1)
   if two == "--" then return "skip", (sql:find("\n", at, true) or #sql + 1) - 1 end
   if two == "/*" then return "skip", select(2, sql:find("*/", at + 2, true)) or #sql end
-  if c == "'" then
-    stop = quoted_end(sql, at, "'", escapes)
-    if stop then return "text", stop end
-  elseif c == '"' or c == "`" then
+  if two == "::" or two == "??" then return "rest", at + 1 end -- (operators of PostgreSQL)
+  if c == "'" then return "text", quoted_end(sql, at, "'", escapes) end
+  if c == '"' or c == "`" then
     stop = quoted_end(sql, at, c)
-    if stop then return "quoted", stop, (sql:sub(at + 1, stop - 1):gsub(c .. c, c)) end
-  elseif c == "[" then
-    stop = sql:find("]", at, true)
-    local name = stop and stop - at <= 513 and sql:sub(at + 1, stop - 1)
-    if name and name ~= "" and not name:find("[?:']") then return "quoted", stop, name end
+    return "quoted", stop, stop and (sql:sub(at + 1, stop - 1):gsub(c .. c, c))
+  end
+  if c == "[" then
+    if ahead.at <= at then ahead.at = sql:find("[%]?:',]", at + 1) or #sql + 1 end
+    if ahead.at > at + 1 and sql:sub(ahead.at, ahead.at) == "]" then return "quoted", ahead.at, sql:sub(at + 1, ahead.at - 1) end
   elseif c == "$" then
-    local tag = sql:match("^%$[%a_]?[%w_]*%$", at)
-    stop = tag and select(2, sql:find(tag, at + #tag, true))
-    if stop then return "text", stop end
+    local tag = sql:match("^%$[%a_][%w_]*%$", at) or two == "$$" and two
+    if tag then return "text", (select(2, sql:find(tag, at + #tag, true))) end
   elseif c == "?" then
-    if two == "??" then return "rest", at + 1 end -- (an operator of PostgreSQL)
-    return "mark", at
+    return "mark", not sql:find("^%d", at + 1) and at or nil -- (?2 says itself which value it gets)
+  elseif c == ":" then
+    stop = select(2, sql:find("^:[%a_][%w_]*", at)) -- a placeholder with a name: nothing here has values for one
+    if stop then return "text", stop end
   end
   stop = select(2, sql:find("^[%a_\128-\255][%w_$#\128-\255]*", at))
   if stop then return "word", stop end
-  stop = select(2, sql:find("^<=>", at)) or select(2, sql:find("^[<>!:]=", at)) or select(2, sql:find("^<>", at))
-    or select(2, sql:find("^[=<>]", at))
-  if stop then return "compare", stop end
   return "rest", select(2, sql:find("^%d[%w_.]*", at)) or at
 end
 
 -- Whether token i is this word or sign (not in quotes)
-function Reader:is(i, text)
-  local kind = self.kinds[i]
-  return kind ~= nil and kind ~= "quoted" and kind ~= "text" and self.texts[i]:upper() == text
-end
+function Reader:is(i, text) return self.upper[i] == text end
 
 -- ---------------------------------------------------------------------------------------------------------------
 -- What each ? belongs to
 -- ---------------------------------------------------------------------------------------------------------------
 
--- An open bracket. outer: the column that the whole bracket belongs to. column: the one its current expression does.
--- last: the last name in it. waiting: the ? of this expression that nothing is known of yet (? = token). list: in a row
--- of values, the columns they go to. is: what opened it, "(", "[" or "CASE". called: it holds what a function is given.
--- names: all names in it (seen: as a set); places: the last name of each of its parts; earlier: what still waits in the
--- parts before this one. row: what `(a, b) =` compares with, by place.
--- A column may also be a list of names, when it isn't sure which of them it is.
-function Reader:push(outer, is, list)
-  if #self.open > DEEPEST then error("too many open brackets", 0) end
-  if list then outer = list[1] or M.UNKNOWN end
-  self.open[#self.open + 1] = { outer = outer, waiting = {}, list = list, item = 1, is = is or "(",
-    names = {}, seen = {}, places = {}, place = 1, earlier = {} }
-end
-
 function Reader:top() return self.open[#self.open] end
 
-function Reader:pop()
-  if #self.open == 1 then return end
-  local closed = table.remove(self.open)
+-- The place of an expression that isn't read to its end yet
+function Reader:reserve(bracket)
+  if not bracket.at then
+    self.expressions[#self.expressions + 1] = false
+    bracket.at = #self.expressions
+  end
+  return bracket.at
+end
+
+-- An open bracket; the statement itself is the first. is: what opened it, "(", "[", "CASE" or "VALUES". within: the
+-- expression it is a part of. source: when it is one of a query's tables, the word before them. query: whether it is one,
+-- whose commas end an expression. given: the columns whose values it stands for. into: the columns that the SELECT in it
+-- is stored in. list, item: the columns of a row's values (or their place in `later`), and which comes now. operand:
+-- whether it is CASE a WHEN ...; kept: the expression that its WHENs are compared with. parts, part: the only name in
+-- each of its parts (false: there is another), and which comes now.
+-- Of the expression that is read now: names; marks: its ?; at: its number, if it has one; between: whether the next AND is
+-- BETWEEN's; gives: whether its columns are among `given`; tables: as source; fresh: when a SELECT can follow.
+-- Of `(a, b) =`, whose values come next: tuple, its names by place; tuple_end, its last token.
+function Reader:push(is, list)
+  if #self.open > DEEPEST then error("too many open brackets", 0) end
+  local top, within, source, into = self:top(), nil, nil, nil
+  if top then
+    within = self:reserve(top)
+    source = top.tables or not (top.query and list == nil) and top.source or nil
+    into = is == "(" and top.fresh and top.into or nil
+  end
+  self.brackets = self.brackets + 1
+  self.open[#self.open + 1] = {
+    is = is, number = self.brackets, within = within, source = source, query = is == "" or list ~= nil, given = new_names(),
+    into = into, list = list, item = 0, parts = {}, part = 1,
+    names = new_names(), marks = {}, gives = is == "(" or is == "[", fresh = is == "(",
+  }
+  return self:top()
+end
+
+function Reader:name(name, bracket)
   local top = self:top()
-  top.last = closed.last or top.last -- LOWER(token) = ?
-  if closed.query then return end
-  if #closed.names > 0 then
-    if closed.place > 1 then
-      top.last = closed.names -- COALESCE(token, '') = ?
-      top.tuple = not closed.called and closed.places or nil -- (id, token) = (?, ?)
-    end
-    self:belongs(top, closed.names)
-    for _, name in ipairs(closed.names) do self:name(top, name) end
-  end
-  for _, still in ipairs({ closed.earlier, closed.waiting }) do -- (?, ?) = (id, token)
-    for _, n in ipairs(still) do top.waiting[#top.waiting + 1] = n end
-  end
+  add(top.names, name, bracket)
+  top.parts[top.part] = top.parts[top.part] == nil and name
 end
 
--- Notes a name that a bracket holds. Of a great many, not all: the rest is UNKNOWN
-function Reader:name(bracket, name)
-  bracket.places[bracket.place] = name
-  if #bracket.names == MOST then name = M.UNKNOWN end
-  if bracket.seen[name] or #bracket.names > MOST then return end
-  bracket.seen[name] = true
-  bracket.names[#bracket.names + 1] = name
+local function restore(bracket)
+  bracket.names, bracket.marks, bracket.at = bracket.kept.names, bracket.kept.marks, bracket.kept.at
+  bracket.kept = nil
 end
 
--- What waits in a bracket belongs to these names, too. One that has a great many waits no longer
-function Reader:belongs(bracket, names)
-  local waiting = {}
-  self.steps = self.steps + #bracket.waiting * #names
-  if self.steps > STEPS then error("too much to look at", 0) end
-  for _, n in ipairs(bracket.waiting) do
-    local columns = self.found[n]
-    for _, name in ipairs(names) do
-      if #columns == MOST then name = M.UNKNOWN end
-      if #columns <= MOST and not contains(columns, name) then columns[#columns + 1] = name end
-    end
-    if #columns <= MOST then waiting[#waiting + 1] = n end
+function Reader:pop(i)
+  if #self.open == 1 then return end
+  self:end_of_expression()
+  local closed = self:top()
+  if closed.kept then
+    restore(closed)
+    closed.gives = false
+    self:end_of_expression()
   end
-  bracket.waiting = waiting
+  self.open[#self.open] = nil
+  for _, name in ipairs(closed.given.list) do self:name(name, closed.number) end -- LOWER(token) = ?
+  local top = self:top()
+  top.fresh = false
+  top.tuple, top.tuple_end = nil, i
+  if closed.is == "(" and closed.part > 1 and not closed.query and not closed.called then
+    top.tuple = closed.parts
+    for part = 1, closed.part do
+      if not closed.parts[part] then top.tuple = nil break end
+    end
+  end
 end
 
 -- The bracket at token i opens: (, or [ of an array
 function Reader:bracket(i)
-  local top, before = self:top(), self.kinds[i - 1]
-  local called = before == "quoted" or before == "word" and not WORDS[self.texts[i - 1]:upper()]
-  local row = not called and top.row or nil
-  local rows = self:is(i + 1, "(") -- (a, b) IN ((?, ?), (?, ?))
-  self:push(top.column or top.outer, self.texts[i], row and not rows and row or nil)
-  local opened = self:top()
-  opened.called, opened.exact, opened.row = called, opened.list ~= nil, rows and row or nil
+  local top, before = self:top(), i - 1
+  while COMPARES[self.upper[before]] do before = before - 1 end
+  local row = top.row or before < i - 1 and before == top.tuple_end and top.tuple or nil
+  local rows = self:is(i + 1, "(")
+  if row and not rows and not QUERIES[self.upper[i + 1]] then
+    -- (id, token) = (?, ?): by their place
+    local list = {}
+    for part, name in ipairs(row) do list[part - 1] = name end
+    self:push("VALUES", list).within = nil
+    return
+  end
+  local opened = self:push(self.texts[i])
+  opened.row = rows and row or nil -- (id, token) IN ((?, ?), (?, ?))
+  opened.called = self.kinds[i - 1] == "quoted" or self.kinds[i - 1] == "word" and not WORDS[self.upper[i - 1]]
 end
 
-function Reader:end_of_expression(is_next)
+function Reader:end_of_expression()
   local top = self:top()
-  if is_next then for _, n in ipairs(top.waiting) do top.earlier[#top.earlier + 1] = n end end
-  top.column, top.last, top.waiting, top.between, top.tuple = nil, nil, {}, false, nil
-  if is_next then top.place = top.place + 1 else top.row = nil end
-  if is_next and top.list then
-    top.item = top.item + 1
-    top.outer = top.list[top.item] or M.UNKNOWN
+  if top.gives then
+    for _, name in ipairs(top.names.list) do add(top.given, name, 0) end
   end
-end
-
-function Reader:placeholder()
-  local columns, seen = {}, {}
-  local add
-  function add(name)
-    if type(name) == "table" then
-      for _, one in ipairs(name) do add(one) end
-    elseif name and not seen[name] then
-      seen[name] = true
-      columns[#columns + 1] = name
+  if #top.marks > 0 or top.at then
+    local names = top.names
+    -- A value of a query that is one of the tables of another: where that puts it isn't followed. MERGE's USING calls its
+    -- values what the table does
+    local value = top.source ~= nil and top.query and (top.list ~= nil or top.gives)
+    if value and (top.source ~= "USING" or #names.list == 0 and top.list == nil) then names = with_first(M.UNKNOWN, names) end
+    if type(top.list) == "number" then
+      names = with_first("\0" .. top.list .. " " .. top.item, names)
+    elseif top.list then
+      names = with_first(top.list[top.item] or M.UNKNOWN, names)
     end
+    local expression = {
+      names = names,
+      within = not (top.source ~= nil and top.query and not value) and top.within or nil,
+      bracket = (#top.given.list == 0 and top.is ~= "CASE") and 0 or top.number,
+      sees = value and "brackets" or "all", -- what it takes over from around it: all, or columns from other brackets only
+    }
+    if top.at then
+      self.expressions[top.at] = expression
+    else
+      -- (one for all that are alike: a statement may have 65,535 values)
+      local key = (expression.within or "") .. " " .. expression.bracket .. " " .. expression.sees .. "\0" .. table.concat(names.list, "\0")
+      if not self.alike[key] then
+        self.expressions[#self.expressions + 1] = expression
+        self.alike[key] = #self.expressions
+      end
+      top.at = self.alike[key]
+    end
+    for _, mark in ipairs(top.marks) do self.places[mark] = top.at end
   end
-  for _, bracket in ipairs(self.open) do
-    if bracket.exact then columns, seen = {}, {} end -- (its place tells which one it is)
-    add(bracket.outer)
-    add(bracket.column)
-  end
-  self.found[#self.found + 1] = columns
-  if #columns == 0 then
-    local waiting = self:top().waiting
-    waiting[#waiting + 1] = #self.found
-    -- INSERT INTO t (a, token) WITH u AS (SELECT ?) SELECT ...: it may come to any column
-    if self.into and #self.open > self.into.depth then self.unsure[#self.unsure + 1] = #self.found end
-  end
+  top.names, top.marks, top.at, top.between, top.fresh = new_names(), {}, nil, false, false
 end
 
--- The names in the bracket at i, by their place in it, and what comes after it
-function Reader:names(i)
-  local names, item = {}, 1
+-- What begins with one of a query's words
+function Reader:clause(word)
+  self:end_of_expression()
+  local top = self:top()
+  top.query = top.query or QUERIES[word] == true
+  top.gives = word == "SELECT" or word == "VALUES" or not top.query
+  top.list = word == "SELECT" and top.into or nil
+  top.item = 0
+  top.tables = WORDS[word] == "tables" and word or nil
+  top.fresh = COMBINES[word] == true
+end
+
+-- CASE [a] WHEN ... THEN ... ELSE ...: its value is one after THEN or ELSE, the others are only looked at
+function Reader:when(word)
+  local top = self:top()
+  if not top.operand then
+    self:end_of_expression()
+  elseif word == "WHEN" then
+    if top.kept then
+      self:end_of_expression()
+      restore(top)
+    end
+  elseif not top.gives then
+    top.kept = { names = top.names, marks = top.marks, at = top.at }
+    top.names, top.marks, top.at = new_names(), {}, nil
+  else
+    self:end_of_expression()
+  end
+  top.gives = word ~= "WHEN"
+end
+
+-- The names in the bracket at i, by their place in it (from 0), and what comes after it; nil when it isn't a list of names
+function Reader:names_at(i)
+  if not self:is(i, "(") then return nil end
+  local names, item = {}, 0
   i = i + 1
   while self.kinds[i] and not self:is(i, ")") do
-    if self:is(i, ",") then item = item + 1 end
-    if self.kinds[i] == "word" or self.kinds[i] == "quoted" then names[item] = self.texts[i] end
+    if (self.kinds[i] == "word" or self.kinds[i] == "quoted") and not names[item] then
+      names[item] = self.texts[i]
+    elseif self:is(i, ",") then
+      item = item + 1
+    else
+      return nil
+    end
     i = i + 1
   end
   return names, i + 1
 end
 
--- Rows of values from token i on. Returns the last token, and which value of its row each ? is: { { n, item }, ... }
+-- Rows of values from token i on. columns: theirs, or the place in `later` where these will be. Returns the last token.
 function Reader:rows(i, columns)
-  local items, depth = {}, #self.open
+  self:clause("VALUES")
+  local depth = #self.open
   while true do
     if self:is(i, "ROW") then i = i + 1 end
-    if not self:is(i, "(") then return i - 1, items end
-    self:push(nil, "(", columns)
+    if not self:is(i, "(") then return i - 1 end
+    self:push("VALUES", columns)
     i = i + 1
-    while self.kinds[i] and not (self:is(i, ")") and #self.open == depth + 1) do
-      local before = #self.found
-      i = self:token(i)
-      for n = before + 1, #self.found do items[#items + 1] = { n, self.open[depth + 1].item } end
-      i = i + 1
-    end
-    self:pop()
-    self:end_of_expression()
-    if not self:is(i + 1, ",") then return i, items end
+    while self.kinds[i] and not (self:is(i, ")") and #self.open == depth + 1) do i = self:token(i) + 1 end
+    self:pop(i)
+    if not self:is(i + 1, ",") then return i end
     i = i + 2
   end
 end
 
 -- INSERT [OR ...|IGNORE] INTO table [AS alias] [(columns)], then VALUES (...), (...), or SELECT ..., or SET column = ...
 function Reader:insert(at)
-  local i, columns = at + 1, {}
+  local i = at + 1
   if self:is(i, "(") then
-    -- MERGE's INSERT (columns) VALUES (...), or the function REPLACE(...)
-    columns, i = self:names(i)
-    return self:is(i, "VALUES") and (self:rows(i + 1, columns)) or at
+    -- MERGE's INSERT (columns) VALUES (...), or the function INSERT(...) or REPLACE(...)
+    local columns, after = self:names_at(i)
+    return columns and self:is(after, "VALUES") and self:rows(after + 1, columns) or at
   end
-  while self.kinds[i] == "word" and BEFORE_TABLE[self.texts[i]:upper()] do i = i + 1 end
+  while self.kinds[i] == "word" and BEFORE_TABLE[self.upper[i]] do i = i + 1 end
   i = i + 1
   while self:is(i, ".") do i = i + 2 end -- schema.table
   if self:is(i, "AS") then i = i + 2 end
-  if self:is(i, "(") and not self:is(i + 1, "SELECT") and not self:is(i + 1, "WITH") then columns, i = self:names(i) end
-  self:end_of_expression()
+  local columns, after = self:names_at(i)
+  if columns then i = after end
+  columns = columns or {}
+  local top = self:top()
+  top.query = true
+  top.source, top.within = nil, nil -- (WITH x AS (INSERT ...): the values are stored, whatever x is used for)
   while self.kinds[i] and not (self:is(i, "VALUES") or self:is(i + 1, "(") or self:is(i, "SELECT") or self:is(i, "SET")
     or self:is(i, "WITH") or self:is(i, "(")) do i = i + 1 end -- (what other databases have between them)
-  if self:is(i, "VALUES") or self:is(i, "VALUE") then return (self:rows(i + 1, columns)) end
-  self.into = { depth = #self.open + (self:is(i, "(") and 1 or 0), columns = columns }
-  return i - 1
-end
-
--- The values of INSERT INTO table (columns) SELECT ..., ...
-function Reader:selected(i)
-  local depth = #self.open
-  self:push(nil, "(", self.into.columns)
-  i = i + 1
-  while self.kinds[i] do
-    if #self.open == depth + 1 and (self:is(i, "FROM") or self:is(i, "WHERE") or self:is(i, "UNION") or self:is(i, "ON")
-      or self:is(i, ")")) then break end
-    i = self:token(i) + 1
-  end
-  while #self.open > depth do table.remove(self.open) end
-  self:end_of_expression()
+  if self:is(i, "VALUES") or self:is(i, "VALUE") then return self:rows(i + 1, columns) end
+  self:clause("")
+  top.fresh, top.into = true, columns
   return i - 1
 end
 
 -- VALUES that aren't an INSERT's: (VALUES (?, ?)) AS source (id, token), and MySQL's VALUES(column)
 function Reader:values(i)
   if self:is(i + 3, ")") and self.kinds[i + 2] ~= "mark" then return i end
-  local last, items = self:rows(i + 1, {})
+  local top = self:top()
+  if top.into then return self:rows(i + 1, top.into) end
+  local number = #self.later + 1
+  self.later[number] = {}
+  local last = self:rows(i + 1, number)
   local at = last + 1
   if self:is(at, ")") then
     at = at + (self:is(at + 1, "AS") and 3 or 2)
-    if self:is(at, "(") then
-      local columns = self:names(at)
-      for _, item in ipairs(items) do
-        local known = {}
-        for _, name in ipairs(self.found[item[1]]) do
-          if name ~= M.UNKNOWN then known[#known + 1] = name end
-        end
-        known[#known + 1] = columns[item[2]] or M.UNKNOWN
-        self.found[item[1]] = known
-      end
+    local names, after = self:names_at(at)
+    if names then
+      self.later[number] = names
+      self:pop(last + 1)
+      return after - 1
     end
   end
   return last
@@ -296,72 +361,129 @@ end
 
 function Reader:word(i, quoted)
   local top = self:top()
-  local word = not quoted and self.texts[i]:upper() or nil
+  local word = not quoted and self.upper[i] or nil
   local does = word and WORDS[word]
   if word == "INSERT" or word == "REPLACE" then return self:insert(i) end
   if word == "VALUES" and (self:is(i + 1, "(") or self:is(i + 1, "ROW")) then return self:values(i) end
-  if word == "SELECT" and self.into and self.into.depth == #self.open then return self:selected(i) end
   if word == "CASE" then
-    self:push(top.column or top.outer, "CASE")
+    self:push("CASE").operand = not self:is(i + 1, "WHEN")
   elseif word == "END" and top.is == "CASE" then
-    self:pop()
-  elseif does == "compare" then
-    top.column, top.row = top.last or top.column, top.tuple
-    top.between = word == "BETWEEN"
+    self:pop(i)
+  elseif not does then
+    -- (a name before a bracket is a function's, one before a dot a table's, one after :: a type's)
+    if not (self:is(i + 1, "(") or self:is(i + 1, ".") or self:is(i - 1, "::")) then
+      self:name(self.texts[i], 0)
+      top.fresh = false
+    end
+  elseif does == "nothing" then
+    top.between = top.between or word == "BETWEEN"
   elseif word == "AND" and top.between then
     top.between = false -- BETWEEN ? AND ?
-  elseif does == "end" then
+  elseif top.is == "CASE" and (word == "WHEN" or word == "THEN" or word == "ELSE") then
+    self:when(word)
+  elseif word == "AND" or word == "OR" then
     self:end_of_expression()
-    top.query = top.query or word == "SELECT"
-  elseif does == nil and not self:is(i + 1, "(") then -- (a name before a bracket is a function's)
-    top.last, top.tuple = self.texts[i], nil
-    self:name(top, top.last)
-    self:belongs(top, { top.last })
+  elseif word == "WITH" then -- (not that of TIMESTAMP WITH TIME ZONE)
+    if top.fresh or top.query and #top.names.list == 0 and #top.marks == 0 then self:clause(word) end
+  elseif (does == "any" or top.query) and not ((word == "FROM" or word == "ON") and self:is(i - 1, "DISTINCT")) then
+    self:clause(word)
   end
   return i
 end
+
+local BEFORE_STAR = set(". , SELECT DISTINCT ALL")
 
 -- Reads token i and returns the last one that was read with it
 function Reader:token(i)
-  local kind, text, top = self.kinds[i], self.texts[i], self:top()
+  local kind, sign, top = self.kinds[i], self.upper[i], self:top()
   if kind == "mark" then
-    self:placeholder()
-  elseif kind == "compare" then
-    top.column, top.row = top.last or top.column, top.tuple
+    self.count = self.count + 1
+    top.marks[#top.marks + 1] = self.count
+    top.parts[top.part] = false
   elseif kind == "quoted" or kind == "word" then
     return self:word(i, kind == "quoted")
-  elseif text == "(" or text == "[" then
+  elseif sign == "(" or sign == "[" then
     self:bracket(i)
-  elseif text == ")" or (text == "]" and top.is == "[") then
-    self:pop()
-  elseif text == "," then
-    self:end_of_expression(true)
-  elseif text == ";" then
-    self:end_of_expression()
-    self.into = nil
+  elseif sign == ")" or (sign == "]" and top.is == "[") then
+    self:pop(i)
+  elseif sign == "," then
+    top.part = top.part + 1
+    if top.query then
+      self:end_of_expression()
+      top.item = top.item + 1
+    end
+  elseif sign == ";" then
+    self:clause("")
+    top.into = nil
+  elseif sign == "*" and top.list and BEFORE_STAR[self.upper[i - 1]] then
+    top.list = {} -- SELECT u.*, ?: how many columns come before it isn't known
   end
   return i
 end
 
+-- The columns that an expression has from those around it: without what they have from its own bracket. In
+-- (a = ? OR token = ?) the first value isn't the token.
+local function around(outer, names, bracket, sees)
+  local out = new_names()
+  for _, name in ipairs(outer.list) do add(out, name, 0) end
+  for _, name in ipairs(names.list) do
+    local from = names.from[name]
+    if (bracket == 0 or from ~= bracket) and (sees == "all" or from ~= 0) then add(out, name, 0) end
+  end
+  return out
+end
+
+-- The columns of each ?, in order
+function Reader:result()
+  local surroundings, columns, alike, out = {}, {}, {}, {}
+  for at, e in ipairs(self.expressions) do
+    local outer = new_names()
+    if e.within then -- (what a bracket is in has a lower number, so it is known by now)
+      local names, bracket = self.expressions[e.within].names, 0
+      for _, from in pairs(names.from) do if from == e.bracket then bracket = from end end
+      local key = e.within .. " " .. bracket .. " " .. e.sees
+      alike[key] = alike[key] or around(surroundings[e.within], names, bracket, e.sees)
+      outer = alike[key]
+    end
+    surroundings[at] = outer
+    local told, seen = {}, {}
+    for _, names in ipairs({ outer, e.names }) do
+      for _, name in ipairs(names.list) do
+        local list, item = name:match("^%z(%d+) (%d+)$") -- its name came after the rows
+        if list then name = self.later[tonumber(list)][tonumber(item)] or M.UNKNOWN end
+        if not seen[name] then
+          seen[name] = true
+          told[#told + 1] = name
+        end
+      end
+    end
+    columns[at] = told
+  end
+  for mark = 1, self.count do out[mark] = columns[self.places[mark]] end
+  return out
+end
+
 local function read(sql, escapes)
-  local reader = setmetatable({ kinds = {}, texts = {}, found = {}, open = {}, unsure = {}, steps = 0 }, Reader)
-  local at, n = 1, 0
+  local reader = setmetatable({ kinds = {}, texts = {}, upper = {}, open = {}, brackets = 0, expressions = {}, alike = {},
+    places = {}, later = {}, count = 0 }, Reader)
+  local at, n, ahead = 1, 0, { at = 0 }
   while at <= #sql do
-    local kind, stop, text = token_at(sql, at, escapes)
+    local kind, stop, text = token_at(sql, at, escapes, ahead)
+    if not stop then return nil end
     if kind ~= "skip" then
       n = n + 1
       reader.kinds[n] = kind
       reader.texts[n] = kind == "text" and "'" or text or sql:sub(at, stop)
+      reader.upper[n] = kind ~= "text" and kind ~= "quoted" and reader.texts[n]:upper()
     end
     at = stop + 1
   end
-  reader:push()
+  reader:push("")
   local i = 1
   while i <= n do i = reader:token(i) + 1 end
-  for _, mark in ipairs(reader.unsure) do
-    if #reader.found[mark] == 0 then reader.found[mark][1] = M.UNKNOWN end
-  end
-  return reader.found
+  while #reader.open > 1 do reader:pop() end
+  reader:end_of_expression()
+  return reader:result()
 end
 
 -- The columns of each ? of a statement that got `count` values, in order: { { "name", ... }, ... }. A statement that has
@@ -370,7 +492,7 @@ function M.columns(sql, count)
   -- Whether \' ends a text depends on the server (in SQLite it does)
   for _, escapes in ipairs(#sql <= LONGEST and { false, true } or {}) do
     local ok, found = pcall(read, sql, escapes)
-    if ok and #found == count then return found end
+    if ok and found and #found == count then return found end
   end
   local unknown = {}
   for i = 1, count do unknown[i] = { M.UNKNOWN } end

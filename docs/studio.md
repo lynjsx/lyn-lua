@@ -168,7 +168,7 @@ app:studio({ guard = function(req) return Auth.can("admin") end })
 
 Don't decide by `req.ip` in a guard: a tunnel or proxy on the same computer connects from `127.0.0.1` for visitors anywhere.
 
-The profiler file (`<cache>/profiler.json`) is readable by your user only, and passwords and tokens in headers, forms, JSON, URLs and the arguments of server functions are masked.
+The profiler file (`<cache>/profiler.json`) is readable by your user only, and passwords and tokens in headers, forms, JSON, URLs and the arguments of server functions are masked. A value of a SQL statement is masked when the statement stores it in, or compares it with, a column whose name looks secret (`COALESCE(token, '') = ?` too), and any text is when its column can't be told (`INSERT INTO users VALUES (?, ?)`). A statement is kept up to 100,000 characters.
 
 ## Security Architecture (Strictly Development-Only)
 
