@@ -399,7 +399,7 @@ T.test("mail: Cc, Bcc and the others written as a header do what their methods d
   T.contains(mime, "Subject: Your order\r\n")
   T.contains(mime, "X-Order: 7, 8\r\n")
   T.eq(select(2, mime:gsub("Subject:", "")), 1)
-  T.eq(mime:lower():find("bcc", 1, true), nil)
+  T.eq(("\n" .. mime:lower()):find("\n%s*bcc%s*:"), nil) -- (the letters alone may be in the random Message-ID)
   T.eq(mime:find("boss@", 1, true), nil)
   T.eq(Message.new():header("From", "Shop <new@example.com>")._from.email, "new@example.com")
   T.same(Message.new():header("Cc", [["A \"b\", c" <a@example.com>, d@example.com]]):all_recipients(), { "a@example.com", "d@example.com" })
