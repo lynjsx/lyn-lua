@@ -43,8 +43,26 @@ end
 
 local function is_event_attr(name) return name:match("^on[A-Z]") ~= nil end
 
+-- Says in the compiled Lua that what follows stands on this line of the source: aligned_lines (file_compiler) breaks
+-- the line there, so that an error in an expression names its own line and not the one its markup begins on
+local MARK = "\5%d+\5"
+local function on_line(line, code) return line and "\5" .. line .. "\5" .. code or code end
+M.on_line = on_line
+
+-- The code of a {...} with its markup as emit(id) gives it. The line breaks that hold the place of an element's lines
+-- (jsx_parser) go: what comes after the element says its line itself.
+function M.with_markup(code, jsx_nodes, src, emit)
+  return (code:gsub("__LYN_JSX_(%d+)__(\n*)", function(id, breaks)
+    local node = jsx_nodes[tonumber(id)]
+    local _, own = src:sub(node.start_offset, node.end_offset):gsub("\n", "")
+    if own == 0 then return emit(node.id) .. breaks end
+    return emit(node.id) .. on_line((CompileError.line_col(src, node.end_offset)), "") .. breaks:sub(own + 1)
+  end))
+end
+
 -- Lua code on one line, without its comments
 local function one_line(code)
+  code = code:gsub(MARK, "")
   if not code:find("\n", 1, true) and not code:find("--", 1, true) then return code end
   local out = {}
   for _, t in ipairs(Parser.lex(code)) do
@@ -1418,14 +1436,14 @@ function M.compile(C)
   local function code_lua(expr, ctx)
     local node = Flow.code_node(expr)
     local code = expr.code or ""
+    local line = line_at(expr.offset)
     if not node then
-      return (code:gsub("__LYN_JSX_(%d+)__", function(id) return emit_lua(jsx_nodes[tonumber(id)], ctx) end))
+      return on_line(line, M.with_markup(code, jsx_nodes, src, function(id) return emit_lua(jsx_nodes[id], ctx) end))
     end
     local points = {}
     for _, ref in ipairs(node.sink.jsx) do
       local name = "__LYN_JSX_" .. ref.id .. "__"
-      points[#points + 1] = { s = ref.s, e = ref.s + #name - 1,
-        text = emit_lua(jsx_nodes[ref.id], merged(ctx, { locals = Flow.merge_names(ctx.locals, ref.locals) })) }
+      points[#points + 1] = { s = ref.s, e = ref.s + #name - 1, text = name }
     end
     if not ctx.kept then
       -- parts of an and/or the server computed for the browser too: once
@@ -1453,7 +1471,12 @@ function M.compile(C)
         end
       end
     end
-    if #points == 0 then return code end
+    local locals_of = {}
+    for _, ref in ipairs(node.sink.jsx) do locals_of[ref.id] = Flow.merge_names(ctx.locals, ref.locals) end
+    local function rendered(text)
+      return M.with_markup(text, jsx_nodes, src, function(id) return emit_lua(jsx_nodes[id], merged(ctx, { locals = locals_of[id] })) end)
+    end
+    if #points == 0 then return on_line(line, code) end
     table.sort(points, function(a, b) return a.s < b.s end)
     local out, at = {}, 1
     for _, p in ipairs(points) do
@@ -1461,7 +1484,7 @@ function M.compile(C)
       at = p.e + 1
     end
     out[#out + 1] = code:sub(at)
-    return table.concat(out)
+    return on_line(line, rendered(table.concat(out)))
   end
 
   local function env_at(ctx, need, o)
@@ -1562,7 +1585,7 @@ function M.compile(C)
     if not kind then return nil end
     if kind == "leaf" then
       local node = Flow.code_node(c)
-      code = "__pe:when(" .. id .. ", " .. code_text(node, c.code) .. ")"
+      code = "__pe:when(" .. id .. ", " .. on_line(line_at(c.offset), code_text(node, c.code)) .. ")"
     end
     return "__pe:slot(" .. lq(slot_of(c, id).part) .. ", " .. code .. ")"
   end
@@ -1622,7 +1645,9 @@ function M.compile(C)
     if a.kind == "string" then return lq(a.value) end
     if ctx.block and ctx.strict and not ctx.kept then
       local kind, id = from_server(a.expr, ctx.site, true, ctx.locals)
-      if kind == "leaf" then return "__pe:when(" .. id .. ", " .. code_text(Flow.code_node(a.expr), a.expr.code) .. ")" end
+      if kind == "leaf" then
+        return "__pe:when(" .. id .. ", " .. on_line(line_at(a.expr.offset), code_text(Flow.code_node(a.expr), a.expr.code)) .. ")"
+      end
     end
     return code_lua(a.expr, ctx)
   end
@@ -2120,6 +2145,7 @@ function M.compile(C)
   local lines = apply_edits(body, edits)
 
   local prologue = { "local __pe = __CompCtx.new(" .. lq(fn.fqn) .. ")" }
+  if #A.lives > 0 then prologue[2] = "__pe:begin_live()" end -- (before the body reads what its live values start with)
   for _, f in ipairs(P.free) do prologue[#prologue + 1] = "__pe:keep(" .. lq(f.key) .. ", " .. f.name .. ")" end
   if #P.leaves > 0 then
     local fns = {}
@@ -2155,7 +2181,7 @@ function M.compile(C)
   return {
     interactive = true,
     lines = lines,
-    prologue = table.concat(prologue, "; "),
+    prologue = table.concat(prologue, "; "):gsub(MARK, ""),
     tail = tail_code,
     needs = next(needs) and literal(needs) or nil,
     fields = fields,

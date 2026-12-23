@@ -19,7 +19,7 @@ M.MAX_PARTS = 1000 -- multipart parts per request (H-06)
 
 -- A client file name made safe to show or reuse (H-29): no path, no control characters, no leading dots.
 function M.sanitize_name(raw, fallback)
-  local name = tostring(raw or ""):gsub(".*[/\\]", ""):gsub("[%z\1-\31\127]", ""):gsub("^[%.%s]+", "")
+  local name = tostring(raw or ""):gsub("^.*[/\\]", ""):gsub("[%z\1-\31\127]", ""):gsub("^[%.%s]+", "")
   name = str.rtrim(name)
   if #name > 200 then name = name:sub(1, 200) end
   if name == "" then name = fallback or "upload.bin" end

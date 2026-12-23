@@ -363,6 +363,7 @@ function M:_handle(req_or_method, uri, headers, body)
   Auth.clear_cache()
   Permissions.clear_cache()
   Context.reset()
+  require("lyn.live.live").begin_request()
   require("lyn.runtime.z_index").begin_request()
 
   local path = req.path

@@ -235,7 +235,7 @@ function M:run(argv)
     local full = str.starts_with(file, "/") and file or fs.join(self.cwd, file)
     local src = fs.read_file(full)
     if not src then self.err("File not found: " .. full); return 1 end
-    local ok, res = pcall(FileCompiler.compile, src, full)
+    local ok, res = pcall(FileCompiler.compile, src, { path = file })
     if not ok then self.err("Compile error: " .. tostring(res)); return 1 end
     self.out("-- Lua output (" .. #res.lua_code .. " bytes), JS output (" .. #res.js_code .. " bytes)")
     self.out(res.lua_code)
@@ -440,7 +440,8 @@ function M:run(argv)
       require("lyn.dev.task_runs").child(project, flags.studio)
     elseif cmd == "schedule:list" then
       for _, t in ipairs(Schedule.tasks()) do
-        self.out(string.format("  %-15s %s %s", t.expression, t.name, t.description))
+        local problem = t:problem()
+        self.out(string.format("  %-15s %s %s", t.expression, t.name, t.description) .. (problem and "\n    Never runs: " .. problem or ""))
       end
     elseif cmd == "schedule:run" or flags.once then
       if not self:_run_schedule() then return 1 end

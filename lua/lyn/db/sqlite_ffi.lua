@@ -95,6 +95,11 @@ function M:close()
   end
 end
 
+-- on_statement(sql, err), when somebody set it, hears of every statement once it is over; err is nil when it went well
+local function over(self, sql, err)
+  if self.on_statement then self.on_statement(sql, err) end
+end
+
 function M:exec(sql)
   assert(self.handle ~= nil, "SQLite connection is closed")
   local errmsg = ffi.new("char*[1]")
@@ -102,9 +107,13 @@ function M:exec(sql)
   if rc ~= SQLITE_OK then
     local msg = errmsg[0] ~= nil and ffi.string(errmsg[0]) or ffi.string(lib.sqlite3_errmsg(self.handle))
     if errmsg[0] ~= nil then lib.sqlite3_free(errmsg[0]) end
-    error("SQLite error: " .. msg .. " (SQL: " .. tostring(sql):sub(1, 200) .. ")")
+    msg = "SQLite error: " .. msg .. " (SQL: " .. tostring(sql):sub(1, 200) .. ")"
+    over(self, sql, msg)
+    error(msg)
   end
-  return tonumber(lib.sqlite3_changes(self.handle))
+  local changes = tonumber(lib.sqlite3_changes(self.handle))
+  over(self, sql)
+  return changes
 end
 
 local function bind_params(stmt, bindings)
@@ -135,7 +144,9 @@ function M:query(sql, bindings)
   local pp = ffi.new("sqlite3_stmt*[1]")
   local rc = lib.sqlite3_prepare_v2(self.handle, sql, #sql, pp, nil)
   if rc ~= SQLITE_OK then
-    error("SQLite prepare error: " .. ffi.string(lib.sqlite3_errmsg(self.handle)) .. " (SQL: " .. sql:sub(1, 200) .. ")")
+    local msg = "SQLite prepare error: " .. ffi.string(lib.sqlite3_errmsg(self.handle)) .. " (SQL: " .. sql:sub(1, 200) .. ")"
+    over(self, sql, msg)
+    error(msg)
   end
   local stmt = pp[0]
   local ok, rows_or_err = pcall(function()
@@ -174,6 +185,7 @@ function M:query(sql, bindings)
     return rows
   end)
   lib.sqlite3_finalize(stmt)
+  over(self, sql, not ok and rows_or_err or nil)
   if not ok then error(rows_or_err, 0) end
   return rows_or_err
 end
@@ -201,7 +213,9 @@ function M:read(sql, bindings, keep)
   assert(self.handle ~= nil, "SQLite connection is closed")
   local pp = ffi.new("sqlite3_stmt*[1]")
   if lib.sqlite3_prepare_v2(self.handle, sql, #sql, pp, nil) ~= SQLITE_OK then
-    error("SQLite prepare error: " .. ffi.string(lib.sqlite3_errmsg(self.handle)), 0)
+    local msg = "SQLite prepare error: " .. ffi.string(lib.sqlite3_errmsg(self.handle))
+    over(self, sql, msg)
+    error(msg, 0)
   end
   local stmt = pp[0]
   if stmt == nil then return { columns = {}, rows = {}, count = 0 } end -- only a comment
@@ -244,6 +258,7 @@ function M:read(sql, bindings, keep)
     return { columns = columns, rows = rows, count = count }
   end)
   lib.sqlite3_finalize(stmt)
+  over(self, sql, not ok and result or nil)
   if not ok then error(result, 0) end
   return result
 end
@@ -256,7 +271,9 @@ function M:execute(sql, bindings)
   local pp = ffi.new("sqlite3_stmt*[1]")
   local rc = lib.sqlite3_prepare_v2(self.handle, sql, #sql, pp, nil)
   if rc ~= SQLITE_OK then
-    error("SQLite prepare error: " .. ffi.string(lib.sqlite3_errmsg(self.handle)) .. " (SQL: " .. sql:sub(1, 200) .. ")")
+    local msg = "SQLite prepare error: " .. ffi.string(lib.sqlite3_errmsg(self.handle)) .. " (SQL: " .. sql:sub(1, 200) .. ")"
+    over(self, sql, msg)
+    error(msg)
   end
   local stmt = pp[0]
   local ok, res_or_err = pcall(function()
@@ -268,8 +285,10 @@ function M:execute(sql, bindings)
     return tonumber(lib.sqlite3_changes(self.handle)), tonumber(lib.sqlite3_last_insert_rowid(self.handle))
   end)
   lib.sqlite3_finalize(stmt)
+  local last_id = tonumber(lib.sqlite3_last_insert_rowid(self.handle))
+  over(self, sql, not ok and res_or_err or nil)
   if not ok then error(res_or_err, 0) end
-  return res_or_err, tonumber(lib.sqlite3_last_insert_rowid(self.handle))
+  return res_or_err, last_id
 end
 
 function M:last_insert_id()

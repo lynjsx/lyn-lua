@@ -65,11 +65,29 @@ function M.new(panel)
   return setmetatable({ panel = panel }, M)
 end
 
+local Unreachable = {
+  __tostring = function(e) return "The database with the app's accounts can't be read: " .. tostring(e.cause) end,
+}
+
+-- What visitors are told while the accounts can't be read; the reason itself is in the log
+M.UNREACHABLE = "The database can't be reached, so Lyn can't check whether this console asks for a sign-in. "
+  .. "The server's terminal or log has the details."
+
+function M.is_unreachable(err) return getmetatable(err) == Unreachable end
+
+-- Whether the app has accounts. Raises an error (is_unreachable) while that can't be told: "no" would open the console.
 function M.has_users_table()
   local cfg = Auth.config()
   if not Db.has(cfg.connection) then return false end
   local ok, found = pcall(Schema.has_table, cfg.table, cfg.connection)
-  return ok and found == true
+  if not ok then error(setmetatable({ cause = found }, Unreachable), 0) end
+  return found
+end
+
+-- The same where nothing opens for a "no"
+local function has_readable_accounts()
+  local ok, found = pcall(M.has_users_table)
+  return ok and found
 end
 
 -- The app says who may come in: a guard, an ability, an authenticator, or LYN_ADMIN_PASSWORD(_HASH)
@@ -77,8 +95,13 @@ function M:is_configured()
   return self.panel:has_access_rule() or M.has_env_credentials()
 end
 
+-- Accounts that aren't rows of the users table: signing in and staying signed in don't read it
+function M:has_own_accounts()
+  return self.panel.authenticate ~= nil or M.has_env_credentials() or Auth.config().loader ~= nil
+end
+
 function M:is_available()
-  return self.panel.authenticate ~= nil or M.has_env_credentials() or M.has_users_table()
+  return self.panel.authenticate ~= nil or M.has_env_credentials() or has_readable_accounts()
 end
 
 function M:is_required()
@@ -100,8 +123,8 @@ end
 -- The fields of an account the console shows
 function M.summary(user)
   if type(user) ~= "table" then return nil end
-  local id = user.id
-  if id == nil then id = user[Auth.config().id_column] end
+  local id = Auth.id_of(user)
+  if id == nil then id = user.id end -- (an authenticator's own, or an account that is ready to show)
   return { id = (type(id) == "number" or type(id) == "string") and id or nil,
     name = text(user.name) or text(user.fullName) or text(user.email), email = text(user.email), role = text(user.role) }
 end
@@ -136,6 +159,7 @@ local function is_signed_in(id) return same_id(id, Auth.id()) or same_id(id, Aut
 function M:_holds(user, mark, req, raw_peer)
   if mark == "quick" then
     if not self:quick_allowed(req, raw_peer) then return false end
+    M.has_users_table() -- (an account that can't be looked up isn't one that is gone)
     local account = Auth.find_account(user.id)
     return account ~= nil and M.is_admin_role(account.role)
   elseif mark == "custom" then
@@ -325,7 +349,7 @@ end
 
 -- The developer, but at a name such as myapp.test: the quick sign-in works for them at localhost
 function M:open_at_localhost(req, raw_peer)
-  return self:_is_developer(req, raw_peer) and not LocalVisitor.asks_for_this_computer(req) and M.has_users_table()
+  return self:_is_developer(req, raw_peer) and not LocalVisitor.asks_for_this_computer(req) and has_readable_accounts()
 end
 
 -- The administrators' accounts the sign-in page offers

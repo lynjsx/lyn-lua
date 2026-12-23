@@ -83,21 +83,21 @@ T.test("Live events reach the pages that read their channel, also what they miss
     Lyn.Db.connect("sqlite::memory:")
     Live.channel("news", true)
     Live.channel("other", true)
-    Live.publish("news", { title = "before" })
-    local news, both = t.ask("GET /_lyn/live?channels=news", SSE), t.ask("GET /_lyn/live?channels=other,%20news,news", SSE, "Last-Event-ID: 1")
-    T.contains(t.says(news, "before"), "id: 1\ndata: {")
-    t.says(both, ": cursor 1")
+    local first = Live.publish("news", { title = "before" }).id
+    local news, both = t.ask("GET /_lyn/live?channels=news", SSE), t.ask("GET /_lyn/live?channels=other,%20news,news", SSE, "Last-Event-ID: " .. first)
+    T.contains(t.says(news, "before"), "id: " .. first .. "\ndata: {")
+    t.says(both, ": cursor " .. first)
     Live.publish("other", { title = "only for the second" })
-    Live.publish("news", { title = "for both" })
-    T.contains(t.says(news, "for both"), "id: 3\ndata: {")
+    local last = Live.publish("news", { title = "for both" }).id
+    T.contains(t.says(news, "for both"), "id: " .. last .. "\ndata: {")
     T.eq(news.read(0):find("only for the second", 1, true), nil)
     t.says(both, "for both")
     t.says(both, "only for the second")
     -- Without a stream: what is new since then, or nothing new
-    local got = t.says(t.ask("GET /_lyn/live?channels=news&since=1"), "for both")
+    local got = t.says(t.ask("GET /_lyn/live?channels=news&since=" .. first), "for both")
     T.eq(got:find("before", 1, true), nil)
     local etag = got:match("ETag: ([^\r]+)")
-    T.contains(t.says(t.ask("GET /_lyn/live?channels=news&since=3", "If-None-Match: " .. etag), "HTTP/1.1 "), "304")
+    T.contains(t.says(t.ask("GET /_lyn/live?channels=news&since=" .. last, "If-None-Match: " .. etag), "HTTP/1.1 "), "304")
     -- How many channels, and whose
     local many = {}
     for i = 1, 33 do many[i] = "c" .. i end

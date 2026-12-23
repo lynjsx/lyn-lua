@@ -22,8 +22,8 @@ Db.on_change(function(name)
   user_cache = {}
 end)
 
--- (inside a transaction the tables may still be taken back)
-local function remember_tables(conn) tables_ready[conn] = Db.transaction_level(conn) == 0 or nil end
+-- (inside a transaction, the app's own BEGIN too, the tables may still be taken back)
+local function remember_tables(conn) tables_ready[conn] = not Db.in_transaction(conn) or nil end
 
 -- Whether there are roles to read. Reading never makes the tables: the first change does.
 local function has_roles()
@@ -189,11 +189,6 @@ function M.matches(granted_key, required_key)
   return false
 end
 
-local function user_id_of(user)
-  if user == nil then return nil end
-  if type(user) == "table" then return user.id end
-  return user
-end
 
 -- An id as the tables keep it (tostring() makes "1e+15" of a large one)
 local function id_text(id) return type(id) == "number" and json.encode_number(id) or tostring(id) end
@@ -205,7 +200,7 @@ function M.effective_permissions(user)
   end
   if user == nil then return {} end
 
-  local uid = user_id_of(user)
+  local uid = require("lyn.auth.auth").id_of(user)
   local cache_key = uid ~= nil and id_text(uid) or nil
   if cache_key and user_cache[cache_key] then
     return user_cache[cache_key]
@@ -717,7 +712,8 @@ function M.remove_user_from_group(user_id, group_id)
 end
 
 function M.inspect_user(user_or_id)
-  local uid = user_id_of(user_or_id)
+  local Auth = require("lyn.auth.auth")
+  local uid = Auth.id_of(user_or_id)
   local uid_s = uid ~= nil and id_text(uid) or ""
   local direct_roles = {}
   local groups = {}
@@ -731,7 +727,7 @@ function M.inspect_user(user_or_id)
       JOIN lyn_user_groups g ON g.id = gm.group_id WHERE gm.user_id = ? ORDER BY g.name
     ]], { uid_s }, connection)
   end
-  local eff = M.effective_permissions(type(user_or_id) == "table" and user_or_id or { id = uid })
+  local eff = M.effective_permissions(type(user_or_id) == "table" and user_or_id or { [Auth.config().id_column] = uid })
   return {
     user_id = uid,
     direct_roles = direct_roles,

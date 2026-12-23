@@ -113,11 +113,15 @@ end
 
 -- How many permissions, roles and groups there are
 function M.counts(project)
+  local function count(list, ...)
+    local ok, rows = pcall(list, ...) -- (the overview goes on while the database can't be read)
+    return ok and #rows or 0
+  end
   local connected = Permissions.is_connected()
   return {
-    permissions = #Permissions.catalog(project),
-    roles = connected and #Permissions.list_roles() or 0,
-    groups = connected and #Permissions.list_groups() or 0,
+    permissions = count(Permissions.catalog, project),
+    roles = connected and count(Permissions.list_roles) or 0,
+    groups = connected and count(Permissions.list_groups) or 0,
   }
 end
 
@@ -311,7 +315,7 @@ local function inspect(req)
     RpcError.raise("No user has the id " .. str.log_safe(asked, 100), 404)
   end
 
-  local user = account or { id = id }
+  local user = account or { id = id, [Auth.config().id_column] = id }
   out.permissions = unique_sorted(Permissions.effective_permissions(user))
   local key = type(req.query.check) == "string" and str.trim(req.query.check) or ""
   if key ~= "" then out.check = { key = key, allowed = Permissions.allowed(key, user) } end

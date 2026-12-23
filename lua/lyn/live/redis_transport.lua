@@ -97,7 +97,9 @@ function M:publish(channel, event)
   local full_ch = self.prefix .. channel
   local encoded = json.encode(ev)
   if self.executor then
-    self.executor("PUBLISH", full_ch, encoded)
+    -- (a client may raise its errors or, as this framework's own, return nil and the reason)
+    local result, why = self.executor("PUBLISH", full_ch, encoded)
+    if result == nil and why ~= nil then return nil, why end
   end
   return ev
 end

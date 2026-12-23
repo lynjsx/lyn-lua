@@ -518,7 +518,14 @@ function M:dispatch_request(cfd, req)
       return
     end
     local since = str.decimal(req.query.since) or str.decimal(req:header("last-event-id")) or 0
+    -- (all that was missed: the stream goes on with what is new)
     local res_data = Live.since(channels, since, 50)
+    local more = res_data
+    while #more.events >= 50 do
+      more = Live.since(channels, more.cursor, 50)
+      for _, ev in ipairs(more.events) do res_data.events[#res_data.events + 1] = ev end
+      res_data.cursor = more.cursor
+    end
     local chunks = {
       "HTTP/1.1 200 OK\r\n",
       "Content-Type: text/event-stream; charset=utf-8\r\n",

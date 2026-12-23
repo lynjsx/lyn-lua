@@ -17,6 +17,10 @@ const runtimeNav = fs.readFileSync(path.join(root, 'runtime/dist/nav.js'), 'utf8
 const runtimeHmr = fs.readFileSync(path.join(root, 'runtime/dist/hmr.js'), 'utf8');
 const luaHelpers = JSON.parse(fs.readFileSync(path.join(root, 'runtime/dist/lua.json'), 'utf8'));
 
+// Everything the tests write goes here, that of the programs they start too, and with it when they end
+process.env.TMPDIR = fs.mkdtempSync(path.join(os.tmpdir(), 'lyn-tests-js-'));
+process.on('exit', () => fs.rmSync(process.env.TMPDIR, { recursive: true, force: true }));
+
 let passed = 0;
 async function test(name, fn) {
   await fn();

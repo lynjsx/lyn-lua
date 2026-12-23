@@ -4,7 +4,7 @@
 -- (nobody is signed in, there is no request), one that ends its process or crashes doesn't take the dev server along,
 -- and a long one goes on when Studio has stopped waiting.
 local ActivityStore = require("lyn.dev.activity_store")
-local CronExpression = require("lyn.schedule.cron_expression")
+
 local Mask = require("lyn.dev.mask")
 local Process = require("lyn.util.process")
 local Schedule = require("lyn.schedule.schedule")
@@ -44,7 +44,7 @@ function M.list(project, store)
   local tasks, runs, out = Schedule.tasks(), store:runs(), json.array({})
   local keys = ActivityStore.task_keys(tasks)
   for i, task in ipairs(tasks) do
-    local readable, expression = pcall(CronExpression.parse, task.expression)
+    local problem = task:problem()
     local zone = task.tz or Schedule.timezone() or fs.getenv("TZ")
     local lock, known = Schedule.lock_file(task), runs[keys[i]] or {}
     out[i] = {
@@ -53,8 +53,8 @@ function M.list(project, store)
       description = task.description ~= "" and task.description or json.null,
       expression = tostring(task.expression),
       timezone = zone and zone ~= "" and zone:gsub("^:", "") or json.null, -- null: this computer's local time
-      problem = readable and json.null or Mask.message(tostring(expression):gsub("^[^:]*:%d+: ", "")),
-      nextRun = readable and or_null(expression:next_run_date(nil, task.tz or Schedule.timezone())) or json.null,
+      problem = problem and Mask.message(problem) or json.null,
+      nextRun = not problem and or_null(task:next_run()) or json.null,
       running = known.running == true or (lock ~= nil and fs.is_locked(lock) == true),
       lastRun = or_null(known.last),
     }
@@ -78,12 +78,23 @@ local function forget_ended()
   end
 end
 
--- What runs that never came to their end have left of themselves
+-- What runs that never came to their end have left of themselves: a request goes when neither the server that wrote it
+-- (its process id is in the name) nor the run it started (in the .pid file) is there any more. Locks nobody holds, and
+-- what else is a day old, go too.
 local function sweep(dir)
   for _, name in ipairs(fs.list_dir(dir)) do
-    local file = name:find("^run%-%x+%.json$") and fs.join(dir, name)
-    local st = file and fs.stat(file)
-    if st and st.mtime < os.time() - 86400 then fs.remove(file) end
+    local file = fs.join(dir, name)
+    local server, run = name:match("^run%-(%d+)%-(%x+)%.json$")
+    if server and not Process.is_running(tonumber(server)) then
+      local started = fs.join(dir, "run-" .. server .. "-" .. run .. ".pid")
+      if not Process.is_running(tonumber(fs.read_file(started) or "") or 0) then
+        fs.remove(file)
+        fs.remove(started)
+      end
+    elseif name:find("^run%-[%w-]+%.%l+$") then
+      local st = fs.stat(file)
+      if st and st.mtime < os.time() - 86400 and fs.is_locked(file) ~= true then fs.remove(file) end
+    end
   end
 end
 
@@ -94,7 +105,8 @@ function M.run(project, id, wait_ms)
   local dir = fs.join(project:cache_path(), "studio")
   if not fs.own_folder(dir) then return failed("The task didn't run: the folder " .. dir .. " can't be written to") end
   sweep(dir)
-  local file = fs.join(dir, "run-" .. crypto.random_hex(12) .. ".json")
+  local file = fs.join(dir, "run-" .. fs.getpid() .. "-" .. crypto.random_hex(12) .. ".json")
+  local pid_file = file:gsub("%.json$", ".pid")
   local till = fs.hrtime_ms() + wait_ms
   local written, why = fs.write_new_file(file, json.encode({ id = id, ["until"] = till }), fs.PRIVATE_FILE_MODE)
   if not written then return failed("The task didn't run: " .. why) end
@@ -104,6 +116,7 @@ function M.run(project, id, wait_ms)
     fs.remove(file)
     return failed("The task didn't run: " .. Mask.message(pid))
   end
+  fs.write_private(pid_file, tostring(pid))
   local code
   repeat
     code = Process.exited(pid)
@@ -112,7 +125,10 @@ function M.run(project, id, wait_ms)
   local result = json.decode(fs.read_file(file) or "", { null_value = json.null })
   local ended = type(result) == "table" and result.status
   -- (one that goes on may not have read it yet, when the app is slow to start: it deletes the file itself)
-  if code or ended then fs.remove(file) end
+  if code or ended then
+    fs.remove(file)
+    fs.remove(pid_file)
+  end
   if not code then left[pid] = true end
   if ended then return result end
   if not code then return { ok = true, status = "running", durationMs = json.null, error = json.null } end
@@ -125,7 +141,10 @@ function M.child(project, file)
   request = type(request) == "table" and request or {}
   local id = request.id
   local function answer(result)
-    if fs.hrtime_ms() > (tonumber(request["until"]) or 0) then return fs.remove(file) end -- nobody waits for it
+    if fs.hrtime_ms() > (tonumber(request["until"]) or 0) then -- nobody waits for it
+      fs.remove((file:gsub("%.json$", ".pid")))
+      return fs.remove(file)
+    end
     local f = io.open(file, "r+b") -- (not made again when Studio has stopped waiting and deleted it)
     if not f then return end
     local text = json.encode(result)
@@ -139,8 +158,11 @@ function M.child(project, file)
     return answer(failed("`lynlua schedule:run` doesn't know this task: register it in the file that \"bootstrap\" in lyn.json names"))
   end
   -- One Run now of a task at a time, also of a task that may overlap: a second click is a mistake
-  local lock = fs.flock_try(fs.join(project:cache_path(), "studio", "run-now-" .. crypto.sha1(id) .. ".lock"))
+  local lock_file = fs.join(project:cache_path(), "studio", "run-now-" .. crypto.sha1(id) .. ".lock")
+  local lock, impossible = fs.flock_try(lock_file)
+  if impossible then return answer(failed("The task didn't run: can't open the lock file " .. lock_file)) end
   local result = lock and Schedule.run_task(index) or { status = "skipped_overlap" }
+  if lock then fs.flock_unlock(lock) end -- (before the answer: a quick second click finds it free)
   if result.status == "ok" then
     answer({ ok = true, status = "ran", durationMs = math.floor(result.duration_ms * 100 + 0.5) / 100, error = json.null })
   elseif result.status == "error" then
@@ -149,7 +171,6 @@ function M.child(project, file)
   else
     answer({ ok = false, status = "skipped", durationMs = json.null, error = STILL_RUNNING })
   end
-  fs.flock_unlock(lock)
 end
 
 return M

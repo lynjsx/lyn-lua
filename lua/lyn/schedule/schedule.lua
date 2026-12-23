@@ -19,17 +19,22 @@ function Task.new(name, fn)
   }, Task)
 end
 
+-- (One that can't be read stops neither the app nor the other tasks: problem() says what is wrong with it.)
 function Task:cron(expr)
-  CronExpression.parse(expr)
-  self.expression = expr
+  self.expression = type(expr) == "string" and expr or tostring(expr)
+  self.bad_time = nil
   return self
 end
 function Task:every_minute() return self:cron("* * * * *") end
 function Task:every_five_minutes() return self:cron("*/5 * * * *") end
 function Task:hourly() return self:cron("0 * * * *") end
 function Task:daily(hhmm)
-  local h, m = (hhmm or "00:00"):match("^(%d+):(%d+)$")
-  return self:cron((tonumber(m) or 0) .. " " .. (tonumber(h) or 0) .. " * * *")
+  local h, m = tostring(hhmm or "00:00"):match("^(%d%d?):(%d%d)$")
+  h, m = tonumber(h), tonumber(m)
+  if h and h <= 23 and m <= 59 then return self:cron(m .. " " .. h .. " * * *") end
+  self.expression = tostring(hhmm)
+  self.bad_time = "'" .. tostring(hhmm) .. "' isn't a time of the day (HH:MM, 00:00 to 23:59)"
+  return self
 end
 function Task:weekly() return self:cron("0 0 * * 0") end
 function Task:monthly() return self:cron("0 0 1 * *") end
@@ -42,8 +47,35 @@ function M.timezone(tz)
   return zone or fs.getenv("LYN_SCHEDULE_TZ")
 end
 
-function Task:is_due(ts) return CronExpression.parse(self.expression):is_due(ts, self.tz or M.timezone()) end
-function Task:next_run(ts) return CronExpression.parse(self.expression):next_run_date(ts, self.tz or M.timezone()) end
+-- Its expression, read, and its time zone; or nil and why it can't be told when the task runs
+local function when(task)
+  if task.bad_time then return nil, task.bad_time end
+  local ok, expression = pcall(CronExpression.parse, task.expression)
+  if not ok then return nil, expression end
+  local tz = task.tz or M.timezone()
+  if tz ~= nil and tz ~= "" and not CronExpression.is_zone(tz) then
+    return nil, "'" .. tostring(tz) .. "' isn't a time zone this computer knows (such as Europe/Prague)"
+  end
+  return expression, tz
+end
+
+-- Why it can't be told when the task runs (an expression, a time or a time zone that can't be read), or nil. Such a task
+-- fails at each run of the scheduler, and the others run.
+function Task:problem()
+  local expression, why = when(self)
+  return not expression and why or nil
+end
+
+function Task:is_due(ts)
+  local expression, tz = when(self)
+  if not expression then error(tz, 0) end
+  return expression:is_due(ts, tz)
+end
+function Task:next_run(ts)
+  local expression, tz = when(self)
+  if not expression then error(tz, 0) end
+  return expression:next_run_date(ts, tz)
+end
 function Task:timezone(tz) self.tz = tz; return self end
 
 local tasks = {}
@@ -117,8 +149,9 @@ function M.run_task(index)
   local ok, res = pcall(task.fn)
   local took = fs.hrtime_ms() - started
   Db.rollback_leftover(before)
-  if noted and done then pcall(done, ok and "ran" or "failed", took, not ok and res or nil) end
+  -- (before the run shows as ended: somebody who sees that may start the next one)
   if fd then fs.flock_unlock(fd) end
+  if noted and done then pcall(done, ok and "ran" or "failed", took, not ok and res or nil) end
   return { name = task.name, status = ok and "ok" or "error", result = ok and res or nil,
     error = not ok and (res == nil and "The task failed" or tostring(res)) or nil, duration_ms = took }
 end

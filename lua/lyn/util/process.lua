@@ -184,6 +184,9 @@ function M.exited(pid)
   return sig ~= 0 and 128 + sig or bit.band(bit.rshift(status[0], 8), 0xff)
 end
 
+-- Whether a process of this user with this id is there, a child of this one or not
+function M.is_running(pid) return pid > 1 and ffi.C.kill(pid, 0) == 0 end
+
 function M.signal(pid, sig)
   if pid and pid > 1 then ffi.C.kill(pid, sig) end
 end

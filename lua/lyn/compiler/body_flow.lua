@@ -482,6 +482,8 @@ function M.analyze(opts)
       register(var, "live")
       local init = args[2] or args[1]
       local rpc, rpc_args = text_of(init):match("^([a-z_][%w_]*)%s*%((.*)%)$")
+      -- (db("notes"):get() is no call of one function: its "arguments" aren't Lua)
+      if rpc and not loadstring("return {" .. rpc_args .. "}") then rpc, rpc_args = nil, nil end
       A.lives[#A.lives + 1] = { name = var.name, rpc_fn = rpc, channel = args[2] and text_of(args[1]) or nil,
         init = text_of(init), rpc_args = rpc_args, node = node }
     else

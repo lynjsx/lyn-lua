@@ -89,11 +89,14 @@ function M:context(var_name, key, default)
   return val
 end
 
+-- The number events have got to is taken before the first component with live values runs its own code, and is the same
+-- for the whole page: a change that comes while a value is being read is after it, and the page hears of it.
+function M:begin_live() require("lyn.live.live").page_cursor() end
+
 function M:live(var_name, channel, init, rpc_fn, rpc_args)
   assert_browser_safe(init)
   self.states[var_name] = init == nil and json.null or init
-  local Live = require("lyn.live.live")
-  local cursor = Live.latest_cursor()
+  local cursor = require("lyn.live.live").page_cursor()
   local entry = {
     channel = tostring(channel),
     cursor = cursor,
@@ -109,6 +112,7 @@ end
 
 function M:live_auto(var_name, loader_fn, rpc_fn, rpc_args)
   local Live = require("lyn.live.live")
+  self:begin_live()
   local tables, init = Live.track_reads(loader_fn)
   assert_browser_safe(init)
   self.states[var_name] = init == nil and json.null or init
@@ -124,7 +128,7 @@ function M:live_auto(var_name, loader_fn, rpc_fn, rpc_args)
       channels[#channels + 1] = "table:" .. t
     end
   end
-  local cursor = Live.latest_cursor(channels)
+  local cursor = Live.page_cursor()
   local entry = {
     channels = json.array(channels),
     cursor = cursor,

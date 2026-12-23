@@ -162,6 +162,13 @@ function M:_ask_to_sign_in(req, raw_peer, is_api)
   return Response.redirect(Auth.login_redirect(), 302)
 end
 
+-- Whether the app has accounts can't be told, so nobody gets in until its database answers
+local function accounts_unreachable(self, err, is_api)
+  ServerRegistry.report(err, "admin sign-in")
+  if is_api then return refuse(503, SignIn.UNREACHABLE) end
+  return Response.html(SharedUi.admin_forbidden(self:title(), self.prefix, SignIn.UNREACHABLE), 403)
+end
+
 function M:_access_refusal(req, raw_peer, is_api)
   if self.guard ~= nil then
     if self.guard(req) == true then return nil end
@@ -169,9 +176,13 @@ function M:_access_refusal(req, raw_peer, is_api)
   end
   self.project:boot()
   Auth.clear_cache()
-  local signed_in = self.sign_in:user(req, raw_peer) ~= nil
+  -- (an app that asks for no sign-in needs no accounts)
+  local signed_in = (self.ability ~= nil or self.require_login ~= false) and self.sign_in:user(req, raw_peer) ~= nil
   if self.ability ~= nil then
-    if not signed_in and not Auth.check() then return self:_ask_to_sign_in(req, raw_peer, is_api) end
+    if not signed_in and not Auth.check() then
+      if not self.sign_in:has_own_accounts() then SignIn.has_users_table() end -- (raises while they can't be read)
+      return self:_ask_to_sign_in(req, raw_peer, is_api)
+    end
     if Auth.can(self.ability) then return nil end
     return self:_forbidden(is_api, "Signed-in account lacks the required '" .. self.ability .. "' permission.")
   end
@@ -208,7 +219,8 @@ function M:_schema(req, raw_peer)
     counts[count_of[item.kind]] = counts[count_of[item.kind]] + 1
     counts.byType[item.type] = (counts.byType[item.type] or 0) + 1
   end
-  local user = self.sign_in:user(req, raw_peer) or SignIn.summary(Auth.user())
+  local readable, user = pcall(self.sign_in.user, self.sign_in, req, raw_peer)
+  user = readable and user or SignIn.summary(Auth.user())
   return Response.json({
     ok = true,
     title = self:title(),
@@ -311,6 +323,7 @@ local SIGN_IN = {
 function M:_answer(fn, req, raw_peer, action)
   local ok, res = pcall(fn, self, req, raw_peer)
   if ok then return res end
+  if SignIn.is_unreachable(res) then return accounts_unreachable(self, res, true) end
   if RpcError.is_error(res) then return refuse(res.status, Mask.message(res.message)) end
   if ValidationError.is_validation_error(res) then return refuse(422, Mask.message(res.message)) end
   ServerRegistry.report(res, "admin api " .. action)
@@ -343,8 +356,12 @@ function M:_handle(req, raw_peer)
     return call_refusal(req) or self:_answer(SIGN_IN[action], req, raw_peer, action)
   end
 
-  refused = self:_access_refusal(req, raw_peer, action ~= nil)
-  if refused then return refused end
+  local ok, res = pcall(self._access_refusal, self, req, raw_peer, action ~= nil)
+  if not ok then
+    if not SignIn.is_unreachable(res) then error(res, 0) end
+    return accounts_unreachable(self, res, action ~= nil)
+  end
+  if res then return res end
   if sub == "" or sub == "/" then
     return page(req, function() return Response.html(SharedUi.admin(self:title(), self.prefix)) end)
   end

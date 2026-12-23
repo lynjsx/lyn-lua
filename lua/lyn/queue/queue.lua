@@ -84,7 +84,8 @@ function M.ensure_tables(connection)
       Db.execute("ALTER TABLE _lyn_failed_jobs ADD COLUMN " .. col[1] .. " " .. col[2], nil, connection)
     end
   end
-  tables_ready[connection] = true
+  -- (inside a transaction, the app's own BEGIN too, the tables may still be taken back)
+  tables_ready[connection] = not Db.in_transaction(connection) or nil
   return true
 end
 
@@ -108,8 +109,8 @@ function M.can_view_job(progress_row, user)
   -- H-19: a job without an owner (dispatched by a guest or the scheduler) is not public: job ids are sequential,
   -- so anyone could read every such job's progress. Use Queue.job_guard(fn) to open them on purpose.
   if progress_row.owner_id == nil or progress_row.owner_id == "" then return false end
-  if type(user) == "table" and tostring(user.id) == tostring(progress_row.owner_id) then return true end
-  return false
+  local id = type(user) == "table" and require("lyn.auth.auth").id_of(user) or nil
+  return id ~= nil and tostring(id) == tostring(progress_row.owner_id)
 end
 
 function M.dispatch(name, payload, opts)

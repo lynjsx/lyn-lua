@@ -187,7 +187,7 @@ local TASKS = [[
   Schedule.call("never", function() note("never") end):cron("0 0 31 2 *")
   Schedule.call("ends", function() note("ends") os.exit(3) end):without_overlapping()
   Schedule.call("crashes", function() note("crashes") require("ffi").C.kill(fs.getpid(), 9) end)
-  Schedule.call("slow", function() note("slow") while not fs.is_file(project.root .. "/go-on") do fs.sleep_ms(20) end end):without_overlapping()
+  Schedule.call("slow", function() note("slow") while fs.is_dir(project.root) and not fs.is_file(project.root .. "/go-on") do fs.sleep_ms(20) end end):without_overlapping()
   Schedule.call("who", function() note("who " .. tostring(Auth.id()) .. " " .. tostring(Session.get("x"))) end)
   Schedule.call("leaves", function()
     Db.statement("CREATE TABLE IF NOT EXISTS notes (n INTEGER)")
@@ -384,7 +384,7 @@ T.test("schedules/run: an app that takes longer to start than Studio waits: the 
     local wait, studio = TaskRuns.WAIT_ALONE_MS, dir .. "/.lyn-cache/studio"
     local function requests()
       local n = 0
-      for _, name in ipairs(fs.list_dir(studio)) do if name:find("^run%-%x+%.json$") then n = n + 1 end end
+      for _, name in ipairs(fs.list_dir(studio)) do if name:find("^run%-%d+%-%x+%.%l+$") then n = n + 1 end end
       return n
     end
     local Process = require("lyn.util.process")
@@ -394,20 +394,34 @@ T.test("schedules/run: an app that takes longer to start than Studio waits: the 
     local ok, answer = pcall(S.studio, t, "schedules/run", { id = "0:late" })
     TaskRuns.WAIT_ALONE_MS, Process.spawn = wait, spawn
     T.ok(ok, answer)
-    T.same({ answer:json().status, requests(), fs.is_file(dir .. "/ran") }, { "running", 1, false })
+    T.same({ answer:json().status, requests(), fs.is_file(dir .. "/ran") }, { "running", 2, false })
     local deadline = fs.hrtime_ms() + 15000
     while (requests() > 0 or not fs.is_file(dir .. "/ran")) and fs.hrtime_ms() < deadline do fs.sleep_ms(20) end
     T.same({ requests(), fs.is_file(dir .. "/ran") }, { 0, true }, "it ran, and left nothing behind")
-    -- One that died before its end leaves its request: gone a day later
-    fs.write_file(studio .. "/run-ab12.json", "{}")
-    fs.write_file(studio .. "/run-ab13.json", "{}")
-    fs.touch(studio .. "/run-ab12.json", os.time() - 90000)
+    -- What is left of others goes with the next run: requests whose server and run are gone, locks nobody holds after a day
+    local gone, me = spawn({ "/bin/sh", "-c", "exit 0" }), fs.getpid()
+    while Process.exited(gone) == nil do fs.sleep_ms(5) end
+    local left = {
+      ["run-" .. gone .. "-aa.json"] = false,
+      ["run-" .. gone .. "-ab.json"] = false, ["run-" .. gone .. "-ab.pid"] = false,
+      ["run-" .. gone .. "-ac.json"] = true, ["run-" .. gone .. "-ac.pid"] = true,
+      ["run-" .. me .. "-ad.json"] = true,
+      ["run-now-ae.lock"] = false, ["run-now-af.lock"] = true, ["run-now-b0.lock"] = true,
+      ["runs.json"] = true,
+    }
+    for name in pairs(left) do fs.write_file(studio .. "/" .. name, fs.read_file(studio .. "/" .. name) or "{}") end
+    fs.write_file(studio .. "/run-" .. gone .. "-ab.pid", tostring(gone))
+    fs.write_file(studio .. "/run-" .. gone .. "-ac.pid", tostring(me)) -- (its run goes on)
+    fs.touch(studio .. "/run-now-ae.lock", os.time() - 90000)
+    fs.touch(studio .. "/run-now-af.lock", os.time() - 90000)
+    local held = fs.flock_try(studio .. "/run-now-af.lock")
     T.same(S.studio(t, "schedules/run", { id = "0:late" }):json().status, "ran")
     for _ = 1, 3 do -- (asked at the start of a run, when it may not have been over yet)
       if ffi.C.kill(pid, 0) == 0 then S.studio(t, "schedules/run", { id = "0:late" }) end
     end
     T.same(ffi.C.kill(pid, 0), -1, "the system was asked how the first one ended, so it isn't kept as a zombie")
-    T.same({ fs.is_file(studio .. "/run-ab12.json"), fs.is_file(studio .. "/run-ab13.json") }, { false, true })
+    for name, stays in pairs(left) do T.same(fs.is_file(studio .. "/" .. name), stays, name) end
+    fs.flock_unlock(held)
   end)
 end)
 
@@ -712,7 +726,7 @@ T.test("mail: sent by a worker, there after a restart; and `lynlua serve` keeps 
     Mailer.use_log({ path = project.root .. "/mails.log" })
     Live.channel("news", true)
     local fs = require("lyn.util.fs")
-    Schedule.call("waits", function() while not fs.is_file(project.root .. "/go-on") do fs.sleep_ms(20) end end)
+    Schedule.call("waits", function() while fs.is_dir(project.root) and not fs.is_file(project.root .. "/go-on") do fs.sleep_ms(20) end end)
     Schedule.call("report", function() Mailer.send(Mailer.message():from("a@x.example"):to("boss@x.example"):subject("Report")) end)
   ]], function(t, app, dir)
     app.project:boot()

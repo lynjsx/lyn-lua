@@ -47,6 +47,7 @@ if not report_only then
   dofile(abs_root .. "/tests/coverage_hook.lua")
 end
 
+local close_workspace = require("workspace").open()
 local T = require("harness")
 
 -- A program that gets only the environment named for it (a component's demo) needs to be told
@@ -77,6 +78,7 @@ for _, name in ipairs(suites) do
 end
 
 debug.sethook()
+close_workspace()
 
 -- file -> line -> true, of every process that ran
 local hits = {}

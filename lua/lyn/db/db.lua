@@ -33,6 +33,9 @@ local function named(name)
   return name
 end
 
+-- The connection a name stands for now
+M.actual_name = named
+
 -- Runs fn() with the connection `name` in the place of the default one: what fn asks of no connection, or of
 -- "default", goes to it. For Lyn Studio, which runs the app's migrations on another connection.
 function M.stand_in(name, fn)
@@ -61,6 +64,16 @@ end
 -- Stays on over reset().
 local in_memory_only = false
 function M.memory_only(on) in_memory_only = on ~= false end
+
+local rolled_back, settle_raw_hooks -- below
+
+local BAD_FILE = { "file is not a database", "database disk image is malformed", "disk I/O error", "unable to open database file" }
+local function file_is_bad(err)
+  for _, text in ipairs(BAD_FILE) do
+    if tostring(err):find(text, 1, true) then return true end
+  end
+  return false
+end
 
 function M.connect(dsn_or_conn, opts)
   opts = opts or {}
@@ -92,9 +105,25 @@ function M.connect(dsn_or_conn, opts)
     if dir and dir ~= "." and dir ~= "" then fs.mkdir_p(dir) end
   end
   local conn = SqliteFfi.open(sqlite_path)
-  conn:exec("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;")
+  local usable, why = pcall(conn.exec, conn, "PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;")
+  if not usable then
+    conn:close()
+    error(why, 0)
+  end
   if opts.wal and sqlite_path ~= ":memory:" then
     pcall(function() conn:exec("PRAGMA journal_mode = WAL;") end)
+  end
+  conn.on_statement = function(sql, err)
+    if err and connections[name] == conn and file_is_bad(err) then
+      -- The file can be put right, or another one in its place, while the program runs: the next query opens it again
+      connections[name] = nil
+      tx_depth[name] = 0
+      conn:close()
+      rolled_back(name)
+      notify_change(name)
+    else
+      settle_raw_hooks(name, conn, sql, err ~= nil) -- (here, so that it holds for a COMMIT given to the driver itself)
+    end
   end
   connections[name] = conn
   configs[name] = { dsn = dsn, wal = opts.wal == true, opts = opts }
@@ -261,17 +290,34 @@ local function driver_in_transaction(conn)
   return false
 end
 
+-- What waits for the end of a transaction, however it ends (after_transaction), once one was taken back. `level`: only
+-- a part of it was (a savepoint), and these go on waiting for the rest.
+function rolled_back(name, level)
+  local kept, ended = {}, {}
+  for _, h in ipairs(commit_hooks[name] or {}) do
+    if level and (h.always or h.level <= level) then
+      h.level = math.min(h.level, level)
+      kept[#kept + 1] = h
+    elseif h.always then
+      ended[#ended + 1] = h
+    end
+  end
+  commit_hooks[name] = kept
+  for _, h in ipairs(ended) do pcall(h.fn) end -- (the error that ended the transaction is the one to tell)
+end
+
 -- Hooks queued while a transaction begun with raw SQL (Db.execute("BEGIN")) was open have level 0. They run once
 -- the connection is back in autocommit mode after a COMMIT/END, and are dropped after anything else (ROLLBACK, or
 -- an error that ended the transaction).
-local function settle_raw_hooks(name, conn, sql, failed)
+function settle_raw_hooks(name, conn, sql, failed)
   local hooks = commit_hooks[name]
   if not hooks or #hooks == 0 or (tx_depth[name] or 0) > 0 then return end
   if driver_in_transaction(conn) then return end
-  local committed = not failed and tostring(sql or ""):match("^%s*[Cc][Oo][Mm][Mm][Ii][Tt]") ~= nil
-    or not failed and tostring(sql or ""):match("^%s*[Ee][Nn][Dd]") ~= nil
+  local words = tostring(sql or ""):upper()
+  local committed = not failed and not words:find("%f[%w_]ROLLBACK%f[^%w_]")
+    and (words:find("%f[%w_]COMMIT%f[^%w_]") or words:find("%f[%w_]END%f[^%w_]")) ~= nil
+  if not committed then return rolled_back(name) end
   commit_hooks[name] = {}
-  if not committed then return end
   local first_err = nil
   for _, h in ipairs(hooks) do
     local ok, err = pcall(h.fn)
@@ -355,7 +401,7 @@ function M.rollback_leftover(before)
       names[#names + 1] = name
       pcall(function() connections[name]:exec("ROLLBACK") end)
       tx_depth[name] = 0
-      commit_hooks[name] = {}
+      rolled_back(name)
     end
   end
   return names
@@ -370,21 +416,22 @@ function M.in_transaction(name)
   return conn ~= nil and driver_in_transaction(conn)
 end
 
-function M.after_commit(callback, name)
+local function after(callback, name, always)
   name = named(name)
   local level = tx_depth[name] or 0
-  if level == 0 then
-    if connections[name] and driver_in_transaction(connections[name]) then
-      commit_hooks[name] = commit_hooks[name] or {}
-      commit_hooks[name][#commit_hooks[name] + 1] = { level = 0, fn = callback }
-      return
-    end
+  if level == 0 and not (connections[name] and driver_in_transaction(connections[name])) then
     callback()
     return
   end
   commit_hooks[name] = commit_hooks[name] or {}
-  commit_hooks[name][#commit_hooks[name] + 1] = { level = level, fn = callback }
+  commit_hooks[name][#commit_hooks[name] + 1] = { level = level, fn = callback, always = always }
 end
+
+-- callback() after the outermost COMMIT, or at once when no transaction is open. A ROLLBACK drops it.
+function M.after_commit(callback, name) after(callback, name, false) end
+
+-- callback() when the transaction is over, committed or rolled back
+function M.after_transaction(callback, name) after(callback, name, true) end
 
 local function is_retryable_lock_error(err)
   local s = tostring(err or ""):lower()
@@ -419,11 +466,7 @@ function M.transaction(callback, opts)
       return res
     else
       pcall(function() conn:exec("ROLLBACK TO SAVEPOINT " .. sp .. "; RELEASE SAVEPOINT " .. sp) end)
-      local kept = {}
-      for _, h in ipairs(commit_hooks[name] or {}) do
-        if h.level <= depth then kept[#kept + 1] = h end
-      end
-      commit_hooks[name] = kept
+      rolled_back(name, depth)
       error(res, 0)
     end
   end
@@ -457,7 +500,7 @@ function M.transaction(callback, opts)
           return res
         else
           pcall(function() conn:exec("ROLLBACK") end)
-          commit_hooks[name] = {}
+          rolled_back(name)
           if try < attempts and is_retryable_lock_error(cerr) then
             fs.sleep_ms(10 * (2 ^ (try - 1)))
           else
@@ -467,7 +510,7 @@ function M.transaction(callback, opts)
       else
         pcall(function() conn:exec("ROLLBACK") end)
         tx_depth[name] = 0
-        commit_hooks[name] = {}
+        rolled_back(name)
         if try < attempts and is_retryable_lock_error(res) then
           fs.sleep_ms(10 * (2 ^ (try - 1)))
         else

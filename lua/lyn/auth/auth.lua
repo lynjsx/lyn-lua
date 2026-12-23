@@ -438,6 +438,13 @@ function M.impersonator_id()
   return v
 end
 
+-- What the id column (Auth.configure{ id_column = ... }) holds for a user: what roles, groups and jobs belong to. A
+-- table may have a column "id" besides, which is another number. nil when there is none.
+function M.id_of(user)
+  if type(user) ~= "table" then return user end
+  return user[config.id_column]
+end
+
 -- An account for the tools that list them: no secrets, and as its "id" what the id column holds, whatever its name
 function M.account(row)
   if type(row) ~= "table" then return nil end

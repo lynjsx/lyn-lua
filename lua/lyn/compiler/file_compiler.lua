@@ -22,16 +22,24 @@ M.lua_quote = lq
 -- The compiled lines, each on the line of the .lynl file it came from: the header shares line 1, and when code
 -- put in for a JSX element takes more lines than the element (a handler written over several lines), the blank
 -- lines the element left behind make up for them. Lua's own errors then name the .lynl line (DC-24, DC-29).
+-- Code of an expression in markup says which line it is on (Component.on_line): a line break goes in front of it.
 local function aligned_lines(out_lines)
-  local final = {}
-  local carry = 0
-  for _, l in ipairs(out_lines) do
-    if carry > 0 and l:match("^%s*$") then
-      carry = carry - 1
-    else
-      final[#final + 1] = l
-      local _, k = l:gsub("\n", "")
-      carry = k
+  local final, written = {}, 0 -- (lines so far)
+  local function count(text) return select(2, text:gsub("\n", "")) end
+  for i, l in ipairs(out_lines) do
+    if written < i or not l:match("^%s*$") then
+      local parts, at = {}, 1
+      written = written + 1
+      while true do
+        local from, to, line = l:find("\5(%d+)\5", at)
+        parts[#parts + 1] = l:sub(at, (from or 0) - 1)
+        written = written + count(parts[#parts])
+        if not from then break end
+        local breaks = math.max(0, tonumber(line) - written)
+        parts[#parts + 1] = ("\n"):rep(breaks)
+        written, at = written + breaks, to + 1
+      end
+      final[#final + 1] = table.concat(parts)
     end
   end
   return final
@@ -141,6 +149,45 @@ function M.compile(src, opts)
   local js_blocks = {}
   local debug_js_blocks = {}
 
+  -- Markup in a plain Lua function (a helper that returns HTML) is written once, where it is
+  local emit_static_jsx
+  local function in_place(code, offset)
+    return Component.on_line(offset and (CompileError.line_col(src, offset)),
+      Component.with_markup(code, jsx_nodes, src, function(id) return emit_static_jsx(jsx_nodes[id]) end))
+  end
+  local function value_of(a)
+    return a.kind == "bool" and "true" or (a.kind == "string" and lq(a.value)) or "(" .. in_place(a.expr.code, a.expr.offset) .. ")"
+  end
+  -- (each child is escaped here or is markup already, so the element around it doesn't escape it again)
+  local function children_of(node)
+    local parts = {}
+    for _, c in ipairs(node.children) do
+      if c.kind == "text" then parts[#parts + 1] = "__Html.raw(__Html.escape(" .. lq(c.value) .. "))"
+      elseif c.kind == "element" then parts[#parts + 1] = emit_static_jsx(c)
+      else parts[#parts + 1] = "__Html.raw(__Html.child(" .. in_place(c.code, c.offset) .. "))" end
+    end
+    return "{" .. table.concat(parts, ", ") .. "}"
+  end
+  emit_static_jsx = function(node)
+    if node.is_fragment then return "__Html.fragment(" .. children_of(node) .. ")" end
+    local items, permission = {}, nil
+    for _, a in ipairs(node.attrs) do
+      if a.name == "permission" then
+        permission = value_of(a)
+      elseif a.name ~= "key" and (node.is_component or not is_event_attr(a.name)) then
+        items[#items + 1] = "[" .. lq(a.name) .. "] = " .. value_of(a)
+      end
+    end
+    local out
+    if node.is_component then
+      if #node.children > 0 then items[#items + 1] = "children = __Html.fragment(" .. children_of(node) .. ")" end
+      out = "__CompReg.render(" .. lq(resolve_component(node.tag)) .. ", {" .. table.concat(items, ", ") .. "})"
+    else
+      out = "__Html.element(" .. lq(node.tag) .. ", {" .. table.concat(items, ", ") .. "}, " .. children_of(node) .. ")"
+    end
+    return permission and "(__Perms.allowed(" .. permission .. ") and " .. out .. " or __Html.raw(''))" or out
+  end
+
   -- Build output Lua lines by transforming each function body
   local out_lines = {}
   for idx, l in ipairs(template_lines) do out_lines[idx] = l end
@@ -182,44 +229,6 @@ function M.compile(src, opts)
         line = fn.start_line,
         meta = fn.meta,
       }
-      -- Markup in a plain Lua function (a helper that returns HTML) is written once, where it is
-      local emit_static_jsx
-      local function in_place(code)
-        return (code:gsub("__LYN_JSX_(%d+)__", function(sid) return emit_static_jsx(jsx_nodes[tonumber(sid)]) end))
-      end
-      local function value_of(a)
-        return a.kind == "bool" and "true" or (a.kind == "string" and lq(a.value)) or "(" .. in_place(a.expr.code) .. ")"
-      end
-      -- (each child is escaped here or is markup already, so the element around it doesn't escape it again)
-      local function children_of(node)
-        local parts = {}
-        for _, c in ipairs(node.children) do
-          if c.kind == "text" then parts[#parts + 1] = "__Html.raw(__Html.escape(" .. lq(c.value) .. "))"
-          elseif c.kind == "element" then parts[#parts + 1] = emit_static_jsx(c)
-          else parts[#parts + 1] = "__Html.raw(__Html.child(" .. in_place(c.code) .. "))" end
-        end
-        return "{" .. table.concat(parts, ", ") .. "}"
-      end
-      emit_static_jsx = function(node)
-        if node.is_fragment then return "__Html.fragment(" .. children_of(node) .. ")" end
-        local items, permission = {}, nil
-        for _, a in ipairs(node.attrs) do
-          if a.name == "permission" then
-            permission = value_of(a)
-          elseif a.name ~= "key" and (node.is_component or not is_event_attr(a.name)) then
-            items[#items + 1] = "[" .. lq(a.name) .. "] = " .. value_of(a)
-          end
-        end
-        local out
-        if node.is_component then
-          if #node.children > 0 then items[#items + 1] = "children = __Html.fragment(" .. children_of(node) .. ")" end
-          out = "__CompReg.render(" .. lq(resolve_component(node.tag)) .. ", {" .. table.concat(items, ", ") .. "})"
-        else
-          out = "__Html.element(" .. lq(node.tag) .. ", {" .. table.concat(items, ", ") .. "}, " .. children_of(node) .. ")"
-        end
-        return permission and "(__Perms.allowed(" .. permission .. ") and " .. out .. " or __Html.raw(''))" or out
-      end
-
       for li = fn.start_line, fn.end_line do
         if out_lines[li]:find("__LYN_JSX_", 1, true) then
           out_lines[li] = in_place(out_lines[li])
@@ -311,6 +320,11 @@ function M.compile(src, opts)
         meta = fn.meta,
       }
     end
+  end
+
+  -- ... and so is markup outside of these: in a `local function` of the file, or in a table of its own
+  for li, line in ipairs(out_lines) do
+    if line:find("__LYN_JSX_", 1, true) then out_lines[li] = in_place(line) end
   end
 
   -- Assemble full executable Lua module
