@@ -73,7 +73,7 @@ A component's `id` is its full name, the same one the routes and the compiled co
 Lists the channels that pages may follow (`Live.channel("orders:{id}", ...)`, `Live.watch("tasks")`) and those with events, how many pages follow each, and the last 50 events with their payload as it was sent. **Send** publishes a test event as `Live.publish()` does, so every page that follows the channel gets it. It says so when no guard matches the channel, because then no page can follow it.
 
 - Events are kept in the default database (`_lyn_live_events`), so those of `queue:work` and other processes are here too. An app without a database has the events of the server's own process only, and the page says that.
-- The number of followers counts the streams this server holds open. Pages that ask every few seconds instead (under `--split` or OpenResty, or through a proxy that doesn't stream) aren't in it.
+- The number of followers counts the streams this server holds open. Pages that ask every few seconds instead, as through a proxy that doesn't stream, or that follow a Mercure hub aren't in it.
 - Events have no names in Lyn Lua, only a channel and a payload.
 
 ### Schedules

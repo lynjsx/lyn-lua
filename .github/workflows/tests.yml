@@ -1,7 +1,8 @@
 name: tests
 
 # The Lua suite (tests/run.lua: compiler, HTTP, batteries, admin/RBAC, CLI/LSP, demo apps, common hardening) on
-# LuaJIT, the pages of Studio and the Admin Console (tests/js/pages, in Node), plus the browser-runtime tests in Node and a check that runtime/dist is built from runtime/*.js.
+# LuaJIT, the pages of Studio and the Admin Console (tests/js/pages, in Node) and the browser runtime (in Node), and a
+# check that runtime/dist is built from runtime/*.js.
 # Lyn Lua needs LuaJIT (it uses the FFI, bit and jit.util); PUC Lua 5.x can't run it, so there is no 5.x job.
 # The FFI loads libsqlite3 (libsqlite3-dev gives the unversioned .so) and, for PBKDF2, libcrypto (OpenSSL).
 on:
