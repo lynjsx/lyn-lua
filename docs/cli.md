@@ -14,7 +14,9 @@ Every project command takes the app's folder as `--dir=path/to/app`. Those that 
 
 If `<dir>/lyn.json` exists, it loads `Project.from_config(...)`; otherwise it falls back to `Project.new(dir)`.
 
-Boolean flags (`--no-hot`, `--force`, `--virtual`, `--auth`, `--minimal`, `--api`, `--saas`, `--all`, `--once`, `--split`, `--freeze`) take no value. Key-value flags accept either `--port=8080` or `--port 8080`.
+Boolean flags (`--no-hot`, `--force`, `--virtual`, `--auth`, `--minimal`, `--api`, `--saas`, `--public`, `--all`, `--once`, `--split`, `--freeze`) take no value. Key-value flags accept either `--port=8080` or `--port 8080`. An option or a command that isn't there is an error, and nothing is written.
+
+A command that works on an app says so when there is none: `There is no lyn.json in /home/student or above: lynlua new my-app makes an app`. In a folder of an app it works on that app.
 
 ## Quick Reference Table
 
@@ -30,12 +32,13 @@ Boolean flags (`--no-hot`, `--force`, `--virtual`, `--auth`, `--minimal`, `--api
 | `lynlua build [dir]` / `cache [dir]` | Build | Compile all `.lynl` files and populate cache |
 | `lynlua build [dir] --out=dist` | Build | Also write a folder that runs on a server without lyn-lua installed ([Deploying](openresty.md#without-nginx-a-folder-you-can-copy-build---out)) |
 | `lynlua clear [dir]` | Build | Delete the project's cache directory |
-| `lynlua make <Name>` | Generators | Generate a component in the components folder (`ui/components/<Name>.lynl`) |
+| `lynlua make:page <Name>` | Generators | Generate a page (`ui/pages/<Name>.lynl`) |
+| `lynlua make:component <Name>` / `make <Name>` | Generators | Generate a component in the components folder (`ui/components/<Name>.lynl`) |
 | `lynlua make:model <Name>` | Generators | Generate an ActiveRecord model under `app/models/<name>.lua` |
-| `lynlua make:crud <ModelOrTable>` | Generators | Generate a full CRUD page for a table (`ui/pages/Products.lynl`) |
+| `lynlua make:crud <ModelOrTable>` | Generators | Generate a full CRUD page for a table (`ui/pages/Products.lynl`), and the migration when the table isn't there |
 | `lynlua make:migration <name>` | Generators | Generate a timestamped migration in lyn.json's `migrations` folder (`database/migrations/`) |
 | `lynlua ui:list [dir]` | UI Kit | List built-in UI Kit components and install status |
-| `lynlua ui:add <Name>` | UI Kit | Copy a built-in UI Kit component into `ui/components/` |
+| `lynlua ui:add <Name>...` / `--all` | UI Kit | Copy built-in UI Kit components into `ui/components/`; `--all` those that aren't there yet |
 | `lynlua ui:export <file.lynl>` | UI Kit | Export a component as a shareable `lyn-ui/v1` JSON bundle |
 | `lynlua ui:install <bundle.json>` | UI Kit | Install a `lyn-ui/v1` JSON component bundle |
 | `lynlua migrate [dir]` | Database | Run all pending `.lua` and `.sql` migrations |
@@ -71,8 +74,12 @@ Creates a new project folder in the layout every Lyn port has: `lyn.json` with e
 ```text
 Created Billing App (saas) in /home/student/billing-app
 
+Next:
   cd billing-app
-  lynlua serve      http://127.0.0.1:8080, with Lyn Studio at /_lyn/studio
+  lynlua serve
+
+The app: http://127.0.0.1:8080 (sign up at http://127.0.0.1:8080/register)
+Studio:  http://127.0.0.1:8080/_lyn/studio
   lynlua test       its tests, in tests/
 ```
 
@@ -168,10 +175,11 @@ Compiles a single `.lynl` file and prints both byte sizes (Lua SSR output and br
 
 ### Code Generators (`make*`)
 
-- `lynlua make <Name> [--force]`: creates `ui/components/<PascalName>.lynl`.
+- `lynlua make:page <Name> [--force]`: creates `ui/pages/<PascalName>.lynl`.
+- `lynlua make:component <Name> [--force]`, or `make`: creates `ui/components/<PascalName>.lynl`.
 - `lynlua make:model <Name> [--force]`: creates `app/models/<snake_name>.lua` with `Model.define(...)`.
-- `lynlua make:migration <name>`: creates `database/migrations/<YYYYMMDD_HHMMSS>_<name>.lua`.
-- `lynlua make:crud <ModelOrTable> [--fields=name:string,price:float] [--virtual] [--auth] [--force]`: a page that lists, searches, sorts, adds, changes and deletes the rows of a table. It reads the columns of a table that is there (without those that hold secrets by their names, such as `password_hash`, or decide who may do what, such as `role`; those that a new row needs are named in a comment), or takes `--fields`; it creates no table, so make a migration for a new one. Without `--auth` **everyone** can read and change the rows. `--virtual` shows a long list in a scrolling window instead of pages.
+- `lynlua make:migration <name>`: creates `database/migrations/<YYYY_MM_DD_HHMMSS>_<name>.lua` (UTC, and always after the newest one there: migrations run in the order of their names). `create_books_table` makes the table `books`, `add_year_to_books` changes it.
+- `lynlua make:crud <ModelOrTable> [name:string price:float] [--fields=name:string,price:float] [--public] [--virtual] [--force]`: a page that lists, searches, sorts, adds, changes and deletes the rows of a table. It reads the columns of a table that is there (without those that hold secrets by their names, such as `password_hash`, or decide who may do what, such as `role`; those that a new row needs are named in a comment), or takes the fields you give. For a table that isn't there it writes the migration too: run `lynlua migrate` next, as it says. The page and its functions are for people who are signed in (`-- @auth`), a page of the `users` table is for those whom the gate `admin` lets in, and `--public` opens it to **everyone**. The command says who may open the page and how to get in. `--virtual` shows a long list in a scrolling window instead of pages.
 
 ```bash
 ./bin/lynlua make TaskBadge --dir=my-app
@@ -180,8 +188,9 @@ Compiles a single `.lynl` file and prints both byte sizes (Lua SSR output and br
 ./bin/lynlua make:model Product --dir=my-app
 # Created /path/to/my-app/app/models/product.lua
 
-./bin/lynlua make:crud Product --dir=my-app --fields=name:string,price:float --auth
+./bin/lynlua make:crud Product --dir=my-app name:string price:float
 # Created CRUD page /path/to/my-app/ui/pages/Products.lynl (/products)
+# Created migration /path/to/my-app/database/migrations/2026_12_24_101500_create_products_table.lua
 ```
 
 ### UI Kit Commands (`ui:*`)

@@ -1,4 +1,11 @@
-#!/usr/bin/env luajit
+#!/bin/sh
+_=[[
+command -v luajit >/dev/null 2>&1 && exec luajit "$0" "$@"
+echo "lynlua: Lyn Lua needs LuaJIT 2.1, and luajit isn't there." >&2
+echo "  Ubuntu: sudo apt-get install -y git luajit libsqlite3-0 libssl3 curl" >&2
+echo "  macOS:  brew install luajit sqlite openssl@3" >&2
+exit 1
+]]
 -- The real path of this file, so it finds its lua/ folder however it was called: from any folder, or through a symlink
 local ffi = require("ffi")
 ffi.cdef("char *realpath(const char *path, char *resolved_path); void free(void *ptr);")

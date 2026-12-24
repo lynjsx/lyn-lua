@@ -57,7 +57,7 @@ return Model.define("Box", {
       Db.connect("sqlite::memory:")
       Schema.create("storage_boxes", function(t) t:id(); t:string("label"); t:float("weight"):nullable(); t:boolean("sealed"):nullable(); t:string("api_token"):nullable() end)
       Schema.create("plains", function(t) t:id(); t:integer("n"); t:string("secret_word"):nullable() end)
-      local made = Scaffold.generate_crud(project, { model = "Box" })
+      local made = Scaffold.generate_crud(project, { model = "Box", public = true })
       T.same({ made.ok, made.error, made.table, made.route }, { true, nil, "storage_boxes", "/boxes" })
       T.same(made.fields, { { name = "label", type = "string", nullable = false }, { name = "weight", type = "float", nullable = false }, { name = "sealed", type = "bool", nullable = false } })
       local t = AppTester.new(Lyn.App.new(project))
@@ -111,7 +111,7 @@ T.test("make:crud: secrets and rights of a users table are neither sent nor save
     end)
     Db.table("users"):insert({ name = "Ann", email = "ann@x.example", password_hash = "hash-of-ann", role = "boss", author = "Poe" })
     do
-      local made = Scaffold.generate_crud(project, { model = "User", virtual = virtual, force = true })
+      local made = Scaffold.generate_crud(project, { model = "User", virtual = virtual, force = true, public = true })
       T.eq(made.error, nil)
       local names, prefix = {}, made.component:gsub("UsersPage$", "")
       for i, f in ipairs(made.fields) do names[i] = f.name end
@@ -159,7 +159,7 @@ T.test("make:crud: a row whose id JavaScript has no number for is shown, changed
     local function rows() return Db.read('SELECT * FROM "order" ORDER BY id').rows end
     Db.statement('INSERT INTO "order" VALUES (-3, \'below\', NULL, NULL), (7, \'small\', -9007199254740991, 1.5), (1234567890123456, \'mid\', 1, NULL), '
       .. "(9007199254740992, 'even', 5, NULL), (9007199254740993, ' odd ', 9223372036854775807, 9007199254740995)")
-    local made = Scaffold.generate_crud(project, { model = "order", virtual = virtual })
+    local made = Scaffold.generate_crud(project, { model = "order", virtual = virtual, public = true })
     T.eq(made.error, nil)
     local app = Lyn.App.new(project)
     local t, prefix = AppTester.new(app), made.component:gsub("%w+$", "")
@@ -222,7 +222,7 @@ T.test("make:crud: a row whose id JavaScript has no number for is shown, changed
     ]])
     T.eq(ok, true, tostring(info))
     -- Written again while the app has the page loaded
-    T.eq(Scaffold.generate_crud(project, { model = "order", virtual = virtual, force = true }).error, nil)
+    T.eq(Scaffold.generate_crud(project, { model = "order", virtual = virtual, force = true, public = true }).error, nil)
     t:get(made.route):assert_ok()
   end) end
 end)

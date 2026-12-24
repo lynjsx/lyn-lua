@@ -24,6 +24,7 @@ return {
   "test_app_http",
   "test_db_retry",
   "test_commands",
+  "test_first_install",
   "test_models",
   "test_language",
   "test_calls",

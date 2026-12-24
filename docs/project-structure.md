@@ -121,10 +121,10 @@ only), `.gitignore`, `app/boot.lua`, a test, and the folders above (empty ones g
 
 | Preset | `ui/` | Other |
 | --- | --- | --- |
-| (default) | layout, home, `/login`, `/dashboard`, `<Counter>` | a `users` table, sign-in, the `admin` gate |
+| (default) | layout, home, `/login`, `/register`, `/dashboard`, `<Counter>` | a `users` table, sign-in, the `admin` gate |
 | `--minimal` | layout, home, `<Counter>` | no database code (`database` still works) |
 | `--api` | `ui/api/health.lynl`, `ui/api/items.lynl` | an `items` table |
-| `--saas` | the default ones, `/projects`, `/settings` | `users` and `projects` tables, `app/models/project.lua` |
+| `--saas` | the default ones, `/projects`, `/settings` | `users` and `projects` tables: everybody sees and changes their own projects only |
 
 The app's name comes from its folder: `lynlua new my-shop` names it "My Shop" in `lyn.json` and `.env`. The folder may
 exist when it is empty, or has only `.git`, `.gitignore`, `README.md` and `LICENSE`; nothing in it is written over.

@@ -21,7 +21,7 @@ T.test("UiKit catalog, add, export/install bundle, and Scaffold presets", functi
   T.ok(not UiKit.add(proj, "UnknownComp").ok)
   T.ok(Scaffold.make_component(proj, "AlertBox").ok)
   T.ok(Scaffold.make_model(proj, "Invoice").ok)
-  T.ok(Scaffold.make_migration(proj, "create_invoices").ok)
+  T.ok(Scaffold.make_migration(proj, "create_payments").ok)
   T.ok(Scaffold.generate_crud(proj, { model = "Invoice", fields = "title:string,amount:float", auth = true }).ok)
 
   -- Compile all added UI kit components & generated CRUD page to ensure zero syntax/JSX bugs!

@@ -323,6 +323,20 @@ Studio, the Admin Console, the project layout and `lyn.json` are now the same in
 | A SQLite file that is replaced or repaired while the app runs is opened again by the next request, job or scheduled task. The app went on with the file that was deleted, or with its error | v0.9.0 | Nothing. A connection's `PRAGMA`s of your own are gone then: set them in the place that needs them |
 | With `ComponentRegistry.debug(true)`, only pages you open on this computer, at `localhost` or a loopback address, come with source maps, and no cache may keep them. Everybody got them, and they hold your `.lynl` files whole | v0.9.0 | Nothing |
 
+### After v0.9.0
+
+| Change | Since | What you do |
+| --- | --- | --- |
+| **New pages of `make:crud` are for people who are signed in**, and one of the `users` table for those whom the gate `admin` lets in. They were open to everyone without `--auth` | after v0.9.0 | Add `--public` for a page that everyone may use. Pages that are there stay as they are |
+| `make:crud` writes the migration of a table that isn't there, and refuses a field type or an ending it doesn't know (it made a text field) | after v0.9.0 | Run `lynlua migrate` after it, as it says |
+| An option that a command doesn't have is an error (`--feilds`). It was ignored | after v0.9.0 | Look at the options in your scripts: `lynlua help` |
+| Commands in a folder without an app say so and end with 1. `check` said "0 problems", `serve` served nothing | after v0.9.0 | Nothing: a folder with `ui/` or `app/boot.lua` counts as an app without a `lyn.json` too |
+| `migrate:rollback`, `migrate:status`, `migrate` and `make:crud` start the app without running the migrations that `app/boot.lua` asks for with `Migrator.migrate(...)`. A rollback was undone the next moment | after v0.9.0 | Nothing |
+| New migrations are named `2026_12_24_101500_...` instead of `20261224_101500_...`, in UTC, and always after the newest one there | after v0.9.0 | Nothing: files keep their names, and the new ones run after them |
+| A page without `Page.title(...)` has the app's name (lyn.json's `name`, `APP_NAME`, or the folder's) as its title. It was "Lyn App" | after v0.9.0 | Nothing |
+| `--freeze` refuses to start when the cache folder holds a `manifest.json` that isn't Lyn's (`"cache": "."`). It wrote over it | after v0.9.0 | Give `"cache"` a folder of its own |
+| `make:migration add_year_to_books` writes a migration that changes `books`. It made and dropped the table | after v0.9.0 | Nothing |
+
 ### Reactive `if`s
 
 | Change | Since | What you do |

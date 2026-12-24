@@ -17,12 +17,31 @@ Production needs an `APP_KEY` of at least 32 bytes (`openssl rand -hex 32`). End
 
 ## Quick Start
 
+What the computer needs: LuaJIT 2.1 and SQLite. OpenSSL makes hashing passwords fast, `curl` sends mail and calls other sites.
+
+```bash
+# Ubuntu / Debian
+sudo apt-get install -y git luajit libsqlite3-0 libssl3 curl
+# macOS
+brew install luajit sqlite openssl@3
+```
+
+```bash
+git clone https://github.com/lynjsx/lyn-lua
+export PATH="$PWD/lyn-lua/bin:$PATH"
+lynlua new my-app
+cd my-app
+lynlua serve
+```
+
+Open http://127.0.0.1:8080, and make your account at http://127.0.0.1:8080/register. Studio is at http://127.0.0.1:8080/_lyn/studio.
+`lynlua new` also takes `--minimal`, `--api` and `--saas`: [Getting Started](docs/getting-started.md) goes on from here.
+
+In the folder of `lyn-lua`:
+
 ```bash
 # Run any demo app with hot reload, Studio (/_lyn/studio), and Admin Console (/_lyn/admin)
 ./bin/lynlua serve examples/kanban
-
-# Create a new app in the layout every Lyn port has (docs/project-structure.md)
-./bin/lynlua new my-app --saas
 
 # Check diagnostics or inspect routes
 ./bin/lynlua check examples/kanban

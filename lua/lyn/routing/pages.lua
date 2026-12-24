@@ -48,6 +48,14 @@ end
 -- Whether the page's browser code reads the list of permissions: others don't ask the database for it
 local function asks_for_permissions(js) return js:find("is_allowed", 1, true) ~= nil end
 
+-- The title of a page that has none: the app's name of lyn.json, of .env, or of the folder
+function M.app_name(project)
+  for _, name in ipairs({ project.name or "", fs.getenv("APP_NAME") or "" }) do
+    if type(name) == "string" and name:find("%S") then return name end
+  end
+  return project.root and fs.basename(project.root) or "Lyn App"
+end
+
 -- Render a matched page route (or NotFound fallback) into an HTTP Response
 function M.render(project, route, route_params, req, opts)
   opts = opts or {}
@@ -157,7 +165,7 @@ function M.render(project, route, route_params, req, opts)
       metas[#metas + 1] = snap.head
     end
 
-    local title_html = Html.escape(snap.title or opts.default_title or "Lyn App")
+    local title_html = Html.escape(snap.title or opts.default_title or M.app_name(project))
     local lang = Html.escape(opts.lang or "en")
 
     local doc = "<!doctype html>\n<html lang=\"" .. lang .. "\">\n<head>\n"

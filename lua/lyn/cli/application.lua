@@ -22,8 +22,49 @@ M.__index = M
 -- Flags without a value: what follows them is an argument of its own.
 local BOOLEAN_FLAGS = {
   ["no-hot"] = true, force = true, virtual = true, auth = true, minimal = true, api = true, saas = true, all = true,
-  once = true, split = true, freeze = true,
+  once = true, split = true, freeze = true, public = true,
 }
+
+-- What each command takes besides its arguments. (--dir names the app's folder.)
+local OPTIONS = {}
+for line in ([[
+new: minimal api saas preset ext
+compile:
+build: dir out
+cache: dir
+clear: dir
+check: dir
+list: dir
+test: dir filter
+make: dir force
+make:component: dir force
+make:page: dir force
+make:model: dir force
+make:migration: dir
+make:crud: dir fields virtual auth public force
+ui:list: dir
+ui:add: dir all force
+ui:export: dir name version author description
+ui:install: dir force
+migrate: dir migrations
+migrate:rollback: dir migrations
+migrate:status: dir migrations
+queue:work: dir queue max once
+queue:status: dir
+queue:failed: dir
+queue:retry: dir all
+schedule:list: dir
+schedule:run: dir studio
+schedule:work: dir once studio
+split:plan: dir
+hmr: dir
+serve: dir host port no-hot split replicas service service-port freeze
+service:keygen:
+]]):gmatch("[^\n]+") do
+  local command, options = line:match("^(.-):%s(.*)$")
+  if not command then command, options = line:match("^(.*):$"), "" end
+  OPTIONS[command] = str.split(options, " ")
+end
 
 -- From now on this process notes the mails it sends and the tasks it runs for Lyn Studio, when it may (in development, and
 -- Studio was in use lately). Returns the store.
@@ -77,14 +118,23 @@ local FOLDER_COMMANDS = {}
 for name in ([[build cache clear check list serve split:plan hmr ui:list migrate migrate:rollback migrate:status
   queue:work queue:status queue:failed schedule:list schedule:run schedule:work]]):gmatch("%S+") do FOLDER_COMMANDS[name] = true end
 local ONE_ARGUMENT = {
-  make = "a component's name", ["make:model"] = "a name", ["make:crud"] = "a model or a table", ["make:migration"] = "a name",
-  ["ui:add"] = "a component's name", ["ui:export"] = "a file", ["ui:install"] = "a bundle", ["queue:retry"] = "a job's number",
+  make = "a component's name", ["make:component"] = "a component's name", ["make:page"] = "a page's name", ["make:model"] = "a name", ["make:crud"] = "a model or a table", ["make:migration"] = "a name",
+  ["ui:export"] = "a file", ["ui:install"] = "a bundle", ["queue:retry"] = "a job's number",
 }
 -- These would make a name of a path
-local NAME_ONLY = { ["make:model"] = true, ["make:crud"] = true, ["make:migration"] = true, ["ui:add"] = true }
+local NAME_ONLY = { ["make:model"] = true, ["make:crud"] = true, ["make:migration"] = true, ["make:page"] = true, ["ui:add"] = true }
 
 -- What is wrong with a command's arguments, so none is left out silently; nil when nothing is.
 local function wrong_arguments(cmd, pos, flags)
+  if cmd == "ui:add" or cmd == "make:crud" then
+    for i, name in ipairs(pos) do
+      if name:find("[/\\]") or name:find("^%.+$") then
+        return cmd .. " takes " .. (cmd == "ui:add" and "components' names" or i == 1 and ONE_ARGUMENT[cmd] or "fields after it, such as name:string")
+          .. ", not a path: '" .. name .. "' (the app's folder is --dir=" .. name .. ")"
+      end
+    end
+    return nil
+  end
   local takes = FOLDER_COMMANDS[cmd] and "the app's folder" or ONE_ARGUMENT[cmd]
   if not takes then return nil end
   if cmd == "queue:retry" and flags.all and pos[1] then
@@ -113,8 +163,28 @@ function M:_start(fn)
   return nil
 end
 
-function M:_boot(project)
-  return self:_start(function() project:boot(); return true end)
+-- without_migrating: for a command about migrations, which an app/boot.lua that migrates would undo or do first
+function M:_boot(project, without_migrating)
+  return self:_start(function()
+    if without_migrating then Migrator.without_migrating(function() project:boot() end) else project:boot() end
+    return true
+  end)
+end
+
+-- The app's folder: this one or the nearest above it with a lyn.json. (An app may have none: then it is a folder with
+-- ui/, a source folder of older projects, or app/boot.lua.) nil when there is no app.
+local function app_folder(dir)
+  local found = Project.find_config(dir)
+  if found then return fs.dirname(found) end
+  for _, name in ipairs({ "ui", "src", "app/boot.lua", "bootstrap.lua" }) do
+    if fs.exists(fs.join(dir, name)) then return dir end
+  end
+  return nil
+end
+
+function M:_no_app(dir)
+  self.err("There is no lyn.json in " .. (fs.realpath(dir) or dir) .. " or above: " .. self.command .. " new my-app makes an app")
+  return 1
 end
 
 function M:_load_project(dir_opt)
@@ -153,6 +223,48 @@ end
 -- The lyn-lua folder this file is in
 local function framework_dir()
   return fs.realpath((debug.getinfo(1, "S").source:gsub("^@", ""):gsub("lua/lyn/cli/application%.lua$", "") .. "."))
+end
+
+-- One word for a shell
+local function shell_word(text)
+  if text:find("^[%w_./:@%%+,=-]+$") then return text end
+  return "'" .. text:gsub("'", "'\\''") .. "'"
+end
+
+-- This program as a person types it from any folder: its name when that is this program, else its path
+local function command_name()
+  local own = fs.join(framework_dir(), "bin", "lynlua")
+  for _, folder in ipairs(str.split(fs.getenv("PATH") or "", ":")) do
+    local named = str.starts_with(folder, "/") and fs.join(folder, "lynlua")
+    if named and fs.is_file(named) then -- (the first one is what the shell runs)
+      if fs.realpath(named) == own then return "lynlua" end
+      break
+    end
+  end
+  return shell_word(own)
+end
+
+-- Who may open a page of make:crud, and the way in
+function M:_who_may_open(project, made, address)
+  if made.access == "public" then
+    self.out("Everybody may open the page and change its rows, also signed out (--public).")
+    return
+  end
+  local has = function(name) return project:routes():match_page("/" .. name) ~= nil end
+  local admin = made.access == "admin"
+  self.out(admin and "Only accounts that the gate admin lets in may open the page and call its functions."
+    or "Everybody who is signed in may open the page and change its rows. For admins only, write -- @auth('admin') instead of -- @auth.")
+  if not has("login") then
+    self.out("This app has no page /login yet: make one (`" .. self.command .. " new` without --minimal starts with one), or make the page again with"
+      .. " --public --force, open to everybody.")
+    return
+  end
+  self.out("The way in: " .. (has("register") and "sign up at " .. address .. "/register" or "sign in at " .. address .. "/login")
+    .. (admin and ", then give your account the role admin in Studio (" .. address .. "/_lyn/studio, Database, SQL Runner, with \"Allow write queries\" ticked):\n"
+      .. "  UPDATE users SET role = 'admin' WHERE email = 'you@example.com'" or ""))
+  if admin and not require("lyn.auth.auth").gates().admin then
+    self.out("The gate admin isn't defined yet: in app/boot.lua, Auth.define_gate(\"admin\", function(user) return user.role == \"admin\" end)")
+  end
 end
 
 -- --port, else "port" in lyn.json, else 8080; or nil and what is wrong with it
@@ -235,6 +347,19 @@ end
 
 function M:run(argv)
   local cmd, pos, flags = parse_args(argv or {})
+  self.command = command_name()
+  if cmd ~= "lsp" and (flags.help or str.contains_value(pos, "-h")) then cmd = "help" end
+  if OPTIONS[cmd] then
+    local names = str.keys(flags)
+    table.sort(names)
+    for _, name in ipairs(names) do
+      if not str.contains_value(OPTIONS[cmd], name) then
+        self.err("There is no option --" .. str.log_safe(name, 60) .. " for " .. cmd
+          .. (#OPTIONS[cmd] == 0 and ", it has none" or "; it has --" .. table.concat(OPTIONS[cmd], ", --")) .. " (see " .. self.command .. " help)")
+        return 1
+      end
+    end
+  end
 
   if cmd == "help" or cmd == "--help" or cmd == "-h" then
     self.out("Lyn Lua v" .. Version.VERSION .. " — Full-stack LuaJIT + JSX framework\n")
@@ -247,8 +372,10 @@ function M:run(argv)
     self.out("  test [file...] [--filter=text]       Run the app's tests/test_*.lua")
     self.out("  list [dir]                           List pages, endpoints, and RPC functions")
     self.out("  cache [dir] / clear [dir]            Fill or delete the compile cache (.lyn-cache)")
-    self.out("  make <Name> | make:model | make:crud | make:migration")
-    self.out("  ui:list [dir] | ui:add | ui:export | ui:install")
+    self.out("  make:page <Name> | make:component <Name> | make:model <Name> | make:migration <name>")
+    self.out("  make:crud <Name> [--fields=name:string,price:float] [--public] [--virtual] [--force]")
+    self.out("                                       A page for a table, for people who are signed in; --public: for everybody")
+    self.out("  ui:list [dir] | ui:add <Name>|--all | ui:export | ui:install")
     self.out("  migrate [dir] | migrate:rollback [dir] | migrate:status [dir]")
     self.out("  queue:work [dir] | queue:status [dir] | queue:failed [dir] | queue:retry <id>|--all")
     self.out("  schedule:list [dir] | schedule:run [dir] | schedule:work [dir] [--once]")
@@ -265,13 +392,19 @@ function M:run(argv)
   if cmd == "new" then
     local target = pos[1]
     if not target or target == "" then self.err("Usage: lynlua new <dir> [--minimal|--api|--saas] [--ext=llua]"); return 1 end
+    if #pos > 1 then self.err("new takes one argument, the new app's folder: '" .. pos[2] .. "' is one too many"); return 1 end
+    if (flags.api and 1 or 0) + (flags.saas and 1 or 0) + (flags.minimal and 1 or 0) + (flags.preset and 1 or 0) > 1 then
+      self.err("Take one preset: --minimal, --api or --saas"); return 1
+    end
     local dir = str.starts_with(target, "/") and target or fs.join(self.cwd, target)
     local preset = flags.preset or (flags.api and "api") or (flags.saas and "saas") or (flags.minimal and "minimal")
     local res = require("lyn.cli.new_app").create(dir, { preset = preset or "default", extension = flags.ext })
     if not res.ok then self.err(res.error); return 1 end
     self.out("Created " .. res.name .. " (" .. res.preset .. ") in " .. res.dir .. "\n")
-    self.out("  cd " .. target .. "\n  lynlua serve      http://127.0.0.1:8080, with Lyn Studio at /_lyn/studio"
-      .. "\n  lynlua test       its tests, in tests/")
+    local with_accounts = res.preset == "default" or res.preset == "saas"
+    self.out("Next:\n  cd " .. shell_word(target) .. "\n  " .. self.command .. " serve\n")
+    self.out("The app: http://127.0.0.1:8080" .. (with_accounts and " (sign up at http://127.0.0.1:8080/register)" or "")
+      .. "\nStudio:  http://127.0.0.1:8080/_lyn/studio\nTests:   " .. self.command .. " test")
     return 0
   end
 
@@ -300,7 +433,10 @@ function M:run(argv)
     if #pos == 1 and not flags.dir and fs.is_file(fs.join(self:_full_path(pos[1]), "lyn.json")) then
       flags.dir, pos = pos[1], {} -- another app's folder: its tests, on that app
     end
-    local root = self:_load_project(flags.dir).root
+    local folder = app_folder(flags.dir and self:_full_path(flags.dir) or self.cwd)
+    if not folder then return self:_no_app(flags.dir and self:_full_path(flags.dir) or self.cwd) end
+    flags.dir = folder
+    local root = self:_load_project(folder).root
     local files, why = Runner.resolve(root, pos, self.cwd)
     if not files then self.err(why); return 1 end
     if #files == 0 then
@@ -328,7 +464,14 @@ function M:run(argv)
   end
   if folder == true or folder == "" then self.err("--dir needs a folder"); return 1 end
   if folder and not fs.is_dir(self:_full_path(folder)) then self.err("No such folder: " .. folder); return 1 end
-  local project = self:_load_project(folder)
+  if not OPTIONS[cmd] then
+    self.err("There is no command " .. str.log_safe(tostring(cmd), 60) .. " (see " .. self.command .. " help)")
+    return 1
+  end
+  local start = folder and self:_full_path(folder) or self.cwd
+  local root = app_folder(start)
+  if not root then return self:_no_app(start) end
+  local project = self:_load_project(root)
 
   if cmd == "build" or cmd == "cache" then
     local res = project:build()
@@ -381,9 +524,17 @@ function M:run(argv)
     return 0
   end
 
-  if cmd == "make" then
+  if cmd == "make:page" then
+    if not pos[1] then self.err("Usage: lynlua make:page <Name>"); return 1 end
+    local res = Scaffold.make_page(project, pos[1], flags.force == true)
+    if not res.ok then self.err(res.error); return 1 end
+    self.out("Created " .. res.path .. (res.route and " (" .. res.route .. ")" or ""))
+    return 0
+  end
+
+  if cmd == "make" or cmd == "make:component" then
     local name = pos[1]
-    if not name then self.err("Usage: lynlua make <ComponentName>"); return 1 end
+    if not name then self.err("Usage: lynlua " .. cmd .. " <ComponentName>"); return 1 end
     local res = Scaffold.make_component(project, name, flags.force == true)
     if not res.ok then self.err(res.error); return 1 end
     self.out("Created " .. res.path)
@@ -402,18 +553,27 @@ function M:run(argv)
   if cmd == "make:crud" then
     local name = pos[1]
     if not name then self.err("Usage: lynlua make:crud <ModelOrTable>"); return 1 end
-    if not self:_boot(project) then return 1 end
+    if flags.fields == true then self.err("--fields needs a list: --fields=name:string,price:float"); return 1 end
+    if not self:_boot(project, true) then return 1 end
+    local fields = { flags.fields, unpack(pos, 2) }
+    if not flags.fields then fields = { unpack(pos, 2) } end
     local res = Scaffold.generate_crud(project, {
-      model = name, fields = flags.fields, virtual = flags.virtual == true,
-      auth = flags.auth == true, force = flags.force == true,
+      model = name, fields = table.concat(fields, ","), virtual = flags.virtual == true,
+      auth = flags.auth == true, public = flags.public == true, force = flags.force == true,
     })
     if not res.ok then self.err(res.error); return 1 end
+    local address = "http://127.0.0.1:" .. tostring(project.port or 8080)
     self.out("Created CRUD page " .. res.path .. " (" .. res.route .. ")")
+    if res.migration then self.out("Created migration " .. res.migration) end
+    self.out("\nNext:\n" .. (res.migration and "  " .. self.command .. " migrate\n" or "") .. "  " .. self.command .. " serve\nThen open " .. address .. res.route)
+    self:_who_may_open(project, res, address)
     return 0
   end
 
   if cmd == "make:migration" then
-    local res = Scaffold.make_migration(project, pos[1] or "migration")
+    if not pos[1] then self.err("Usage: lynlua make:migration <name>"); return 1 end
+    local res = Scaffold.make_migration(project, pos[1])
+    if not res.ok then self.err(res.error); return 1 end
     self.out("Created migration " .. res.path)
     return 0
   end
@@ -426,9 +586,22 @@ function M:run(argv)
   end
 
   if cmd == "ui:add" then
-    local res = UiKit.add(project, pos[1], flags.force == true)
-    if not res.ok then self.err(res.error); return 1 end
-    self.out("Installed " .. res.name .. " -> " .. res.path)
+    local names = pos
+    if flags.all then
+      names = {}
+      for _, c in ipairs(UiKit.catalog(project)) do
+        if flags.force or not c.installed then names[#names + 1] = c.name end
+      end
+      if #names == 0 then self.out("Every component is there already (--force writes them again)") end
+    elseif #names == 0 then
+      self.err("Say which component, or --all: " .. self.command .. " ui:list shows them")
+      return 1
+    end
+    for _, name in ipairs(names) do
+      local res = UiKit.add(project, name, flags.force == true)
+      if not res.ok then self.err(res.error); return 1 end
+      self.out("Installed " .. res.name .. " -> " .. res.path)
+    end
     return 0
   end
 
@@ -450,15 +623,16 @@ function M:run(argv)
   end
 
   if cmd == "migrate" or cmd == "migrate:rollback" or cmd == "migrate:status" then
-    if not self:_boot(project) then return 1 end
+    if not self:_boot(project, true) then return 1 end
     local mdir = project.migrations_dir
     if flags.migrations == true or flags.migrations == "" then self.err("--migrations needs a folder"); return 1 end
     if flags.migrations then mdir = str.starts_with(flags.migrations, "/") and flags.migrations or fs.join(self.cwd, flags.migrations) end
     if cmd ~= "migrate:status" then
       local ok, done = pcall(cmd == "migrate" and Migrator.migrate or Migrator.rollback, mdir)
       if not ok then self.err(type(done) == "table" and tostring(done.message) or tostring(done)); return 1 end
-      self.out((cmd == "migrate" and "Migrated " or "Rolled back ") .. #done .. " file(s)")
+      self.out((cmd == "migrate" and "Migrated " or "Rolled back ") .. #done .. " file(s)" .. (#done > 0 and ": " .. table.concat(done, ", ") or ""))
     else
+      if #Migrator.new(mdir):discover_files() == 0 then self.out("There are no migrations") end
       for _, r in ipairs(Migrator.status(mdir)) do
         self.out(string.format("  [%s] %s (batch %s)", r.status, r.migration, tostring(r.batch or "-")))
       end
@@ -468,7 +642,7 @@ function M:run(argv)
 
   if cmd == "queue:work" or cmd == "queue:status" or cmd == "queue:failed" or cmd == "queue:retry" then
     if not self:_boot(project) then return 1 end
-    if cmd == "queue:work" then
+    if cmd == "queue:work" then -- (it ends when the queue is empty; --once says so)
       keep_activity(project)
       require("lyn.mail.mailer").ensure_queue_handler() -- (the app only calls Mailer.queue() in another process)
       local res = Queue.work({ queue = flags.queue or "default", max_jobs = tonumber(flags.max) or 100 })
@@ -476,7 +650,9 @@ function M:run(argv)
     elseif cmd == "queue:status" then
       self.out(json.pretty(Queue.stats()))
     elseif cmd == "queue:failed" then
-      self.out(json.pretty(json.array(Queue.failed(50))))
+      local failed = Queue.failed(50)
+      self.out(json.pretty(json.array(failed))) -- (JSON in any case: scripts read it)
+      if #failed == 0 then self.err("No failed jobs") end
     elseif cmd == "queue:retry" then
       if flags.all or pos[1] == "all" then
         self.out("Retried " .. Queue.retry_all() .. " job(s)")
@@ -497,6 +673,7 @@ function M:run(argv)
     if type(flags.studio) == "string" then -- Run now in Lyn Studio: this one task
       require("lyn.dev.task_runs").child(project, flags.studio)
     elseif cmd == "schedule:list" then
+      if #Schedule.tasks() == 0 then self.out("No scheduled tasks") end
       for _, t in ipairs(Schedule.tasks()) do
         local problem = t:problem()
         self.out(string.format("  %-15s %s %s", t.expression, t.name, t.description) .. (problem and "\n    Never runs: " .. problem or ""))
@@ -570,8 +747,7 @@ function M:run(argv)
     return self:_serve(app, host, port)
   end
 
-  self.err("Unknown command: " .. tostring(cmd))
-  return 1
+  error("no code for " .. cmd)
 end
 
 return M

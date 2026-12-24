@@ -6,7 +6,9 @@
 ## Quickstart
 
 ```bash
-./bin/lynlua new my-app --saas           # presets: default, --minimal, --api, --saas
+./bin/lynlua new my-app --saas           # presets: default, --minimal, --api, --saas (default and saas have /login, /register)
+./bin/lynlua make:crud Product name:string price:float --dir=my-app   # page + migration, for people who are signed in; --public for all
+./bin/lynlua migrate my-app
 ./bin/lynlua check my-app                # static-check all .lynl files
 ./bin/lynlua list my-app                 # inspect pages, endpoints, RPCs
 ./bin/lynlua serve my-app                # DevServer (lyn.json's port, 8080) + instant SSE HMR + Studio + Admin
