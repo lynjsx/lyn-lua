@@ -141,7 +141,7 @@ Expected response:
 ```text
 Content-Length: 213
 
-{"id":1,"jsonrpc":"2.0","result":{"capabilities":{"completionProvider":{"triggerCharacters":["<","@",".",":"]},"definitionProvider":true,"documentSymbolProvider":true,"hoverProvider":true,"textDocumentSync":1},"serverInfo":{"name":"lynlua-lsp","version":"0.8.1"}}}
+{"id":1,"jsonrpc":"2.0","result":{"capabilities":{"completionProvider":{"triggerCharacters":["<","@",".",":"]},"definitionProvider":true,"documentSymbolProvider":true,"hoverProvider":true,"textDocumentSync":1},"serverInfo":{"name":"lynlua-lsp","version":"0.8.2"}}}
 ```
 
 ## Common Mistakes & Troubleshooting

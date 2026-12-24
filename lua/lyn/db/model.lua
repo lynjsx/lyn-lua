@@ -256,9 +256,9 @@ function ModelQuery:scoped_q()
   local q = self.q
   if self.cls._soft_deletes then
     if self.trashed_mode == "without" then
-      q = q:where_null(self.cls._deleted_at)
+      q = q:together():where_null(self.cls._deleted_at)
     elseif self.trashed_mode == "only" then
-      q = q:where_not_null(self.cls._deleted_at)
+      q = q:together():where_not_null(self.cls._deleted_at)
     end
   end
   return q
@@ -321,8 +321,9 @@ function ModelQuery:delete()
   return self:scoped_q():delete()
 end
 
+-- In the trash or not; after only_trashed() only the rows in the trash
 function ModelQuery:force_delete()
-  return self.q:delete()
+  return (self.trashed_mode == "only" and self:scoped_q() or self.q):delete()
 end
 
 -- Define a new Model class
