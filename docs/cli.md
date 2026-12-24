@@ -29,7 +29,7 @@ Boolean flags (`--no-hot`, `--force`, `--virtual`, `--auth`, `--minimal`, `--api
 | `lynlua compile <file.lynl>` | Compiler | Compile one `.lynl` file and print generated Lua + sizes |
 | `lynlua build [dir]` / `cache [dir]` | Build | Compile all `.lynl` files and populate cache |
 | `lynlua build [dir] --out=dist` | Build | Also write a folder that runs on a server without lyn-lua installed ([Deploying](openresty.md#without-nginx-a-folder-you-can-copy-build---out)) |
-| `lynlua clear [dir]` | Build | Delete the project's cache directory |
+| `lynlua clear [dir]` | Build | Delete the project's cache directory, never the app itself ([below](#lynlua-build-dir-lynlua-cache-dir-lynlua-clear-dir)) |
 | `lynlua make <Name>` | Generators | Generate a component in the components folder (`ui/components/<Name>.lynl`) |
 | `lynlua make:model <Name>` | Generators | Generate an ActiveRecord model under `app/models/<name>.lua` |
 | `lynlua make:crud <ModelOrTable>` | Generators | Generate a full CRUD page for a table (`ui/pages/Products.lynl`) |
@@ -156,7 +156,7 @@ Compiles a single `.lynl` file and prints both byte sizes (Lua SSR output and br
 
 #### `lynlua build [dir]`, `lynlua cache [dir]`, `lynlua clear [dir]`
 
-`build` and `cache` compile every `.lynl` file and write cached Lua files into `<cache>/compiled/`. `clear` removes the cache directory completely so the next boot starts from a clean slate.
+`build` and `cache` compile every `.lynl` file and write cached Lua files into `<cache>/compiled/`. `clear` removes the cache directory completely so the next boot starts from a clean slate. When it isn't named `.lyn-cache`, only Lyn's own files in it go, and one that holds something of the app (`"cache": "."`, `"ui"`, `"public"`) is refused with exit code 1.
 
 ```bash
 ./bin/lynlua build examples/kanban

@@ -4,6 +4,7 @@ local fs = require("lyn.util.fs")
 local json = require("lyn.util.json")
 local str = require("lyn.util.str")
 local crypto = require("lyn.util.crypto")
+local CacheFolder = require("lyn.cache_folder")
 local FileCompiler = require("lyn.compiler.file_compiler")
 local CompileError = require("lyn.compiler.compile_error")
 local SourceFile = require("lyn.compiler.source_file")
@@ -798,14 +799,16 @@ end
 -- Whether the source files are looked at no more
 function M:is_frozen() return self._frozen end
 
+-- What `lynlua clear` does. Raises (a text), with nothing deleted, when the cache folder holds something of the app; also
+-- when something in it can't be deleted.
 function M:clear()
+  CacheFolder.clear(self)
   self._frozen = false
   self._compiled = {}
   self._mtimes = {}
   self._scan = {}
   self._routes_built = false
   self._loaded_chunks = {}
-  fs.rm_rf(self.cache_dir)
 end
 
 function M:components()

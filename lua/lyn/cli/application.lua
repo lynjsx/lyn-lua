@@ -351,8 +351,11 @@ function M:run(argv)
   end
 
   if cmd == "clear" then
-    fs.rm_rf(project:cache_path())
-    self.out("Cleared cache at " .. project:cache_path())
+    local cleared, why = pcall(project.clear, project)
+    if not cleared then self.err(tostring(why)); return 1 end
+    local path = project:cache_path()
+    local others = fs.is_dir(path) and not fs.is_symlink(path)
+    self.out("Cleared cache at " .. path .. (others and " (files that aren't Lyn's stay)" or ""))
     return 0
   end
 
