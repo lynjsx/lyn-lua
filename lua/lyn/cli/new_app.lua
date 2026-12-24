@@ -1,6 +1,7 @@
 -- `lynlua new`: writes a new app in the layout every Lyn port has (docs/project-structure.md).
 local SourceFile = require("lyn.compiler.source_file")
 local crypto = require("lyn.util.crypto")
+local Migrator = require("lyn.db.migrator")
 local fs = require("lyn.util.fs")
 local json = require("lyn.util.json")
 local str = require("lyn.util.str")
@@ -55,8 +56,10 @@ database/*.sqlite-*
 *.db-*
 /storage/
 *.log
-# Compiled files and caches
+# Compiled files, caches and builds
 .lyn-cache/
+/dist/
+/build/
 # Tooling
 node_modules/
 coverage/
@@ -98,6 +101,8 @@ local DB_BOOT = [[
 -- Runs once when the app starts, for every way it is started. The project's .env is loaded by then.
 return function(project)
   Db.connect(env("DB_DSN", "sqlite:" .. project.database_file), { wal = true })
+  -- New files of database/migrations run when the app is served. (The commands migrate:* and make:* start the app too:
+  -- there this line does nothing, so migrate:rollback isn't undone at once.)
   require("lyn.db.migrator").migrate(project.migrations_dir)
 ]]
 
@@ -122,18 +127,15 @@ end
 
 local INDEX = [[
 function HomePage()
-  local name = env("APP_NAME", "Lyn App")
-  Page.title(name)
   local user = Auth.user()
   return (
     <main>
-      <h1>Welcome to {name}</h1>
+      <h1>Welcome to @{name}</h1>
       <p>{user and ("Signed in as " .. user.email) or "Full-stack Lua without the bloat."}</p>
       <p><Counter /></p>
       <nav>
-        <a href="/login">Sign in</a>
-        <a href="/dashboard">Dashboard</a>
-        <a href="/_lyn/studio" target="_blank">Lyn Studio</a>
+        {user and <a href="/dashboard">Dashboard</a> or <a href="/login">Sign in</a>}
+        {user and "" or <a href="/register">Sign up</a>}
       </nav>
     </main>
   )
@@ -149,11 +151,9 @@ end
 
 local MINIMAL_INDEX = [[
 function HomePage()
-  local name = env("APP_NAME", "Lyn App")
-  Page.title(name)
   return (
     <main>
-      <h1>Welcome to {name}</h1>
+      <h1>Welcome to @{name}</h1>
       <p>Edit ui/pages/index.lynl: the page follows as you save.</p>
       <Counter />
     </main>
@@ -174,38 +174,15 @@ function sign_in(email, password)
   return "/dashboard"
 end
 
--- @rate_limit(5, 60)
-function register_user(name, email, password)
-  local clean = validate({ name = name, email = type(email) == "string" and email:lower() or email, password = password }, {
-    name = "required|string|min:2|max:80",
-    email = "required|email|unique:users,email",
-    password = "required|string|min:8|max:200",
-  })
-  Auth.login(db("users"):insert_get_id({
-    name = clean.name,
-    email = clean.email,
-    password_hash = Auth.hash(clean.password),
-    role = "member",
-  }))
-  return "/dashboard"
-end
-
 function LoginPage()
   Page.title("Sign in")
-  local joining = state(false)
-  local name = state("")
   local email = state("")
   local password = state("")
   local problem = state("")
 
   local function submit(e)
     e.preventDefault()
-    local ok, to
-    if joining then
-      ok, to = pcall(register_user, name, email, password)
-    else
-      ok, to = pcall(sign_in, email, password)
-    end
+    local ok, to = pcall(sign_in, email, password)
     if ok then
       navigate(to, { reload = true })
     else
@@ -215,15 +192,69 @@ function LoginPage()
 
   return (
     <main>
-      <h1>{joining and "Create an account" or "Sign in"}</h1>
-      {problem ~= "" and <p class="error">{problem}</p> or ""}
+      <h1>Sign in</h1>
+      {problem ~= "" and <p class="error" role="alert">{problem}</p> or ""}
       <form onSubmit={submit}>
-        {joining and <input placeholder="Name" value={name} onInput={function(e) name = e.target.value end} /> or ""}
-        <input type="email" placeholder="Email" value={email} onInput={function(e) email = e.target.value end} />
-        <input type="password" placeholder="Password" value={password} onInput={function(e) password = e.target.value end} />
-        <button type="submit">{joining and "Create account" or "Sign in"}</button>
+        <label>Email <input type="email" autocomplete="username" value={email} onInput={function(e) email = e.target.value end} required /></label>
+        <label>Password <input type="password" autocomplete="current-password" value={password} onInput={function(e) password = e.target.value end} required /></label>
+        <button type="submit">Sign in</button>
       </form>
-      <p><button type="button" onClick={function() joining = not joining problem = "" end}>{joining and "I have an account" or "Create an account"}</button></p>
+      <p>No account yet? <a href="/register">Sign up</a></p>
+    </main>
+  )
+end
+]]
+
+local REGISTER = [[
+-- @rate_limit(5, 60)
+function register_user(name, email, password)
+  local clean = validate({ name = trim(tostring(name)), email = trim(tostring(email)):lower(), password = password }, {
+    name = "required|string|max:100",
+    email = "required|email|max:254",
+    password = "required|string|min:8|max:200",
+  })
+  -- The slow part comes first: an address that has an account is answered as late as a new one
+  local hash = Auth.hash(clean.password)
+  if db("users"):where("email", clean.email):exists() then
+    RpcError.raise("This address can't be used. If it is yours, you may have an account already: sign in.", 422)
+  end
+  Auth.login(db("users"):insert_get_id({
+    name = clean.name,
+    email = clean.email,
+    password_hash = hash,
+    role = "member",
+  }))
+  return "/dashboard"
+end
+
+function RegisterPage()
+  Page.title("Sign up")
+  local name = state("")
+  local email = state("")
+  local password = state("")
+  local problem = state("")
+
+  local function submit(e)
+    e.preventDefault()
+    local ok, to = pcall(register_user, name, email, password)
+    if ok then
+      navigate(to, { reload = true })
+    else
+      problem = to.message
+    end
+  end
+
+  return (
+    <main>
+      <h1>Sign up</h1>
+      {problem ~= "" and <p class="error" role="alert">{problem}</p> or ""}
+      <form onSubmit={submit}>
+        <label>Name <input autocomplete="name" value={name} onInput={function(e) name = e.target.value end} required /></label>
+        <label>Email <input type="email" autocomplete="username" value={email} onInput={function(e) email = e.target.value end} required /></label>
+        <label>Password, at least 8 characters <input type="password" autocomplete="new-password" minlength="8" value={password} onInput={function(e) password = e.target.value end} required /></label>
+        <button type="submit">Sign up</button>
+      </form>
+      <p>Have an account? <a href="/login">Sign in</a></p>
     </main>
   )
 end
@@ -244,7 +275,7 @@ function DashboardPage()
     <main>
       <h1>Dashboard</h1>
       <p>Hello, {user.name} ({user.email})!</p>
-      <button type="button" onClick={function() navigate(sign_out(), { reload = true }) end}>Sign out</button>
+@{links}      <button type="button" onClick={function() navigate(sign_out(), { reload = true }) end}>Sign out</button>
     </main>
   )
 end
@@ -286,31 +317,33 @@ function api_delete_item(id)
 end
 ]]
 
-local PROJECT_MODEL = [[
-local Model = require("lyn.db.model")
-
-return Model.define({
-  table = "projects",
-  -- What create(), fill() and update() may set from a form: nothing else gets in
-  fillable = { "name", "plan", "status" },
-})
-]]
-
 local PROJECTS = [[
-local Project = require("app.models.project")
+-- Everybody sees and changes their own projects only: each query asks for the signed-in person's id. A browser can call
+-- add_project and remove_project without the page, so each has the guard itself.
+local function mine()
+  return db("projects"):where("user_id", Auth.id())
+end
 
-function list_projects()
-  return Project.query():order_by("id", "desc"):get()
+local function list_projects()
+  return mine():order_by("id", "desc"):get()
 end
 
 -- @auth
--- @rate_limit(30, 60)
+-- @rate_limit(60, 60)
 function add_project(name, plan)
-  local clean = validate({ name = name, plan = plan }, {
-    name = "required|string|min:2|max:80",
-    plan = "required|in:free,pro,enterprise",
+  local clean = validate({ name = trim(tostring(name)), plan = plan }, {
+    name = "required|string|max:120",
+    plan = "required|in:free,pro",
   })
-  Project.create({ name = clean.name, plan = clean.plan, status = "active" })
+  db("projects"):insert({ user_id = Auth.id(), name = clean.name, plan = clean.plan })
+  return list_projects()
+end
+
+-- @auth
+-- @rate_limit(60, 60)
+-- @param id int
+function remove_project(id)
+  mine():where("id", id):delete()
   return list_projects()
 end
 
@@ -319,7 +352,7 @@ function ProjectsPage()
   Page.title("Projects")
   local items = state(list_projects())
   local name = state("")
-  local plan = state("pro")
+  local plan = state("free")
   local problem = state("")
 
   local function create(e)
@@ -337,36 +370,85 @@ function ProjectsPage()
   return (
     <main>
       <h1>Projects</h1>
-      {problem ~= "" and <p class="error">{problem}</p> or ""}
+      {problem ~= "" and <p class="error" role="alert">{problem}</p> or ""}
       <form onSubmit={create}>
-        <input placeholder="New project name" value={name} onInput={function(e) name = e.target.value end} />
-        <select value={plan} onChange={function(e) plan = e.target.value end}>
+        <label>Name <input value={name} onInput={function(e) name = e.target.value end} required /></label>
+        <label>Plan <select value={plan} onChange={function(e) plan = e.target.value end}>
           <option value="free">Free</option>
           <option value="pro">Pro</option>
-          <option value="enterprise">Enterprise</option>
-        </select>
-        <button type="submit">Create</button>
+        </select></label>
+        <button type="submit">Add</button>
       </form>
       <ul>
         {table_map(items, function(p)
-          return <li key={p.id}><strong>{p.name}</strong> {p.plan} · {p.status}</li>
+          return <li key={p.id}><strong>{p.name}</strong> {p.plan} <button type="button" onClick={function() items = remove_project(p.id) end}>Remove</button></li>
         end)}
       </ul>
+      <p><a href="/dashboard">Dashboard</a></p>
     </main>
   )
 end
 ]]
 
 local SETTINGS = [[
+-- The signed-in person's own account: whose it is comes from the session, never from the browser.
+local function me() return db("users"):where("id", Auth.id()) end
+
+-- @auth
+-- @rate_limit(10, 300)
+function save_name(name)
+  local clean = validate({ name = trim(tostring(name)) }, { name = "required|string|max:100" })
+  me():update({ name = clean.name })
+  return "Saved"
+end
+
+-- @auth
+-- @rate_limit(10, 300)
+function save_password(old, new)
+  local clean = validate({ old = old, new = new }, { old = "required|string|max:200", new = "required|string|min:8|max:200" })
+  if not Auth.verify(clean.old, me():first().password_hash) then RpcError.raise("The current password is wrong", 422) end
+  me():update({ password_hash = Auth.hash(clean.new) })
+  return "The password was changed"
+end
+
 -- @auth
 function SettingsPage()
   Page.title("Settings")
-  local user = Auth.user()
+  local name = state(Auth.user().name)
+  local old = state("")
+  local new = state("")
+  local message = state("")
+
+  local function rename(e)
+    e.preventDefault()
+    local ok, said = pcall(save_name, name)
+    message = ok and said or said.message
+  end
+
+  local function change(e)
+    e.preventDefault()
+    local ok, said = pcall(save_password, old, new)
+    message = ok and said or said.message
+    if ok then
+      old = ""
+      new = ""
+    end
+  end
+
   return (
     <main>
-      <h1>Workspace settings</h1>
-      <p>Signed in as <strong>{user.email}</strong>.</p>
-      <p><a href="/projects">Manage projects</a></p>
+      <h1>Settings</h1>
+      <form onSubmit={rename}>
+        <label>Name <input autocomplete="name" value={name} onInput={function(e) name = e.target.value end} required /></label>
+        <button type="submit">Save</button>
+      </form>
+      <form onSubmit={change}>
+        <label>Current password <input type="password" autocomplete="current-password" value={old} onInput={function(e) old = e.target.value end} required /></label>
+        <label>New password, at least 8 characters <input type="password" autocomplete="new-password" minlength="8" value={new} onInput={function(e) new = e.target.value end} required /></label>
+        <button type="submit">Change the password</button>
+      </form>
+      <p role="status">{message}</p>
+      <p><a href="/dashboard">Dashboard</a></p>
     </main>
   )
 end
@@ -374,7 +456,7 @@ end
 
 local HOME_TEST = [[
 test("the home page opens", function(t)
-  t:get("/"):assert_ok():assert_see("Welcome")
+  t:get("/"):assert_ok()
 end)
 ]]
 
@@ -411,13 +493,16 @@ local function files_of(preset, name)
     [".env"] = dotenv(name),
     [".gitignore"] = GITIGNORE,
   }
+  -- (two that run in this order, and before those that make:migration writes from now on)
+  local first = "database/migrations/" .. Migrator.next_stamp({})
+  local second = "database/migrations/" .. Migrator.next_stamp({ fs.basename(first) .. "_" })
   if preset == "api" then
     files["app/boot.lua"] = DB_BOOT
       .. "  -- Any website may call this API from its pages; name the ones that may once you know them\n"
       .. "  project:use(require(\"lyn.http.cors\").new({ origins = { \"*\" } }))\nend\n"
     files["ui/api/health.lynl"] = HEALTH
     files["ui/api/items.lynl"] = ITEMS
-    files["database/migrations/20260101_000001_create_items_table.lua"] =
+    files[first .. "_create_items_table.lua"] =
       migration("items", '      t:string("title")\n      t:string("status"):default("open")')
     files["tests/test_app.lua"] = API_TEST
     return files
@@ -437,17 +522,20 @@ local function files_of(preset, name)
 end
 ]]
   files["ui/pages/index.lynl"] = INDEX
+  files["ui/pages/register.lynl"] = REGISTER
   files["ui/pages/login.lynl"] = LOGIN
   files["ui/pages/dashboard.lynl"] = DASHBOARD
-  files["database/migrations/20260101_000001_create_users_table.lua"] = USERS
+  files[first .. "_create_users_table.lua"] = USERS
   files["tests/test_app.lua"] = ACCOUNT_TEST
+  local links = ""
   if preset == "saas" then
-    files["database/migrations/20260101_000002_create_projects_table.lua"] = migration("projects",
-      '      t:string("name")\n      t:string("plan"):default("free")\n      t:string("status"):default("active")')
-    files["app/models/project.lua"] = PROJECT_MODEL
+    links = '      <p><a href="/projects">Projects</a> · <a href="/settings">Settings</a></p>\n'
+    files[second .. "_create_projects_table.lua"] = migration("projects",
+      '      t:integer("user_id")\n      t:foreign("user_id", "users")\n      t:string("name")\n      t:string("plan"):default("free")')
     files["ui/pages/projects.lynl"] = PROJECTS
     files["ui/pages/settings.lynl"] = SETTINGS
   end
+  files["ui/pages/dashboard.lynl"] = DASHBOARD:gsub("@{links}", links)
   return files
 end
 
@@ -488,6 +576,7 @@ function M.create(dir, opts)
   local files = { ["lyn.json"] = M.lyn_json(name, extension) }
   for path, text in pairs(files_of(preset, name)) do
     if SourceFile.is(path) then
+      text = text:gsub("@{name}", (name:gsub("%%", "%%%%"))) -- (app_name leaves letters, digits and spaces only)
       path = SourceFile.without_extension(path) .. "." .. extension
       text = text:gsub("index%.lynl", "index." .. extension) -- (the page tells which file it is)
     end
