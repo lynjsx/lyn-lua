@@ -12,7 +12,7 @@ Waiting seconds for a bundler or manually hitting Refresh and losing all your op
 
 ## Mental Model: Push-First SSE with Zero External Binaries
 
-When you run `./bin/lynlua serve my-app --port=8000`, `App:hot()` initializes `Hmr.new(project, public_dir)` and `DevServer` runs a single non-blocking `poll()` event loop over LuaJIT FFI POSIX sockets:
+When you run `./bin/lynlua serve my-app`, `App:hot()` initializes `Hmr.new(project, public_dir)` and `DevServer` runs a single non-blocking `poll()` event loop over LuaJIT FFI POSIX sockets:
 
 ```text
 Your Editor saves ui/pages/index.lynl
@@ -32,7 +32,7 @@ Your Editor saves ui/pages/index.lynl
 
 | File You Save | What `Hmr` Detects | Browser Behavior | Client State Preserved? |
 | --- | --- | --- | --- |
-| `ui/pages/*.lynl` or `ui/components/*.lynl` | `code` hash changes | Re-fetches current page, swaps body & component scripts, re-hydrates islands | Yes (for matching variable names and value shapes, plus `context()` and scroll position) |
+| `ui/pages/*.lynl` or `ui/components/*.lynl` (`.llua` files too) | `code` hash changes | Re-fetches current page, swaps body & component scripts, re-hydrates islands | Yes (for matching variable names and value shapes, plus `context()` and scroll position) |
 | `public/*.css` | Only `css` hash changes | Appends `?lyn-hmr=<timestamp>` to same-origin `<link rel="stylesheet">` tags | Yes (100% — zero page fetch, DOM untouched) |
 | `ui/pages/foo.lynl` with syntax/JSX error | Server returns HTTP `500` `ErrorPage` | Displays Ignition-style dark error overlay with exact `.lynl` line | Restored cleanly on next valid save |
 | `runtime/dist/*.js` (framework dev) | `code` hash changes | Swaps updated page cleanly | Yes |
@@ -47,8 +47,9 @@ If you save a `.lynl` file with an unclosed JSX tag, Lua syntax mistake, or runt
 
 - **Mapped `.lynl` source snippet**: Maps compiled `.lyn-cache/compiled/*.lua` file paths back to your original `.lynl` source file via `project:source_of_compiled()` and highlights the exact offending line with ±8 lines of surrounding context.
 - **Stack trace & SQL queries**: Displays every Lua stack frame alongside the SQL queries executed during the failing request (with milliseconds and row counts).
-- **Redacted request headers**: Automatically masks `Cookie`, `Authorization`, `X-CSRF-TOKEN`, `X-API-KEY`, and `Proxy-Authorization` as `••••••••` so you can safely share screenshots in class or team chats.
+- **Without secrets**: `Cookie`, `Authorization` and every other header with a secret's name, the values of `?token=` and the like in addresses, passwords in database addresses and the values of secret settings in `.env` show as `••••••••`, in the message, the source, the stack and the SQL too. Read a screenshot once before you share it all the same: your own data can be in it.
 - **JSON-aware errors**: If the failing request expects JSON (`Accept: application/json`), `ErrorPage.render` returns structured HTTP `500` JSON (`{ error, exception, file, line }`) instead of HTML.
+- **For you only**: the details are for a browser on this computer, by the same rule as Lyn Studio. With `lynlua serve --host=0.0.0.0` or a tunnel, everybody else gets a `500` page that says "Something went wrong" (JSON for server functions and endpoints), also with `ServerRegistry.configure({ debug = true })`. The terminal has every error.
 
 ## Programmatic Setup & CLI Inspection
 
@@ -62,7 +63,7 @@ local app = Lyn.App.new(project)
 
 -- Activates HMR (/_lyn/hmr), Lyn Studio (/_lyn/studio), and dev Admin Console (/_lyn/admin)
 app:hot()
-app:serve({ host = "127.0.0.1", port = 8000 })
+app:serve({ host = "127.0.0.1", port = 8080 })
 ```
 
 Inspect the current HMR source and CSS fingerprint JSON directly from the CLI:
@@ -88,23 +89,23 @@ Inspect the current HMR source and CSS fingerprint JSON directly from the CLI:
 - **Refused in production**: Calling `app:hot()` when `APP_ENV=production` or `LYN_ENV=production` immediately throws `"Hot reloading (app:hot()) cannot be enabled when APP_ENV/LYN_ENV is production"`.
 - **Disabled with `--no-hot`**: Run `./bin/lynlua serve my-app --no-hot` to serve without HMR, Studio, or the dev error overlay (`GET /_lyn/hmr` returns `404`).
 - **DNS-rebinding & cross-site protection**: `/_lyn/hmr` enforces the Studio host allow-list (`localhost`, `*.localhost`, literal IP addresses, or `LYN_STUDIO_HOSTS`) and rejects `Sec-Fetch-Site: cross-site` or cross-origin requests with HTTP `403`.
-- **This machine only**: like Studio, `/_lyn/hmr` answers only connections from loopback with nothing forwarded behind them, so `serve --host=0.0.0.0` doesn't expose your file fingerprints to the network. To use HMR on a remote dev box, tunnel the port (`ssh -L 8000:127.0.0.1:8000 devbox`) and open `http://localhost:8000`.
+- **This machine only**: like Studio, `/_lyn/hmr` answers only this computer ([the same rule as Studio's](studio.md#security-architecture-strictly-development-only)), so `serve --host=0.0.0.0` doesn't expose your file fingerprints to the network. To use HMR on a remote dev box, tunnel the port (`ssh -L 8080:127.0.0.1:8080 devbox`) and open `http://localhost:8080`.
 
 ## Common Mistakes & Troubleshooting
 
 - **Editing a `.lynl` file does not hot-reload**: Confirm you did not pass `--no-hot` to `./bin/lynlua serve`, and check in browser DevTools Network tab that `GET /_lyn/hmr` is open (`200 text/event-stream`).
 - **State resets after a refactor**: Remember HMR only restores state variables whose name and shape still match. Renaming `local count = 0` to `local total = 0` starts `total` from its new default value.
-- **Stylesheet edits do not reload**: Confirm your CSS file lives inside `publicDir` (configured in `lyn.json`, default `public/`) and is loaded via a same-origin `<link rel="stylesheet" href="/style.css">`.
-- **Changes to `bootstrap.lua` do not re-run automatically**: `bootstrap.lua` executes once on process boot (`project:boot()`). After editing `bootstrap.lua` (for example adding a new `Queue.register` or `Admin.group`), restart `./bin/lynlua serve` with `Ctrl+C` and re-run.
+- **Stylesheet edits do not reload**: Confirm your CSS file lives in the `public` folder (configured in `lyn.json`, default `public/`) and is loaded via a same-origin `<link rel="stylesheet" href="/style.css">`.
+- **Changes to `app/boot.lua` do not re-run automatically**: `app/boot.lua` executes once on process boot (`project:boot()`). After editing `app/boot.lua` (for example adding a new `Queue.register` or `Admin.group`), restart `./bin/lynlua serve` with `Ctrl+C` and re-run.
 
 ## Try It Yourself
 
-1. Start `./bin/lynlua serve examples/kanban --port=8000` and open `http://127.0.0.1:8000/`.
+1. Start `./bin/lynlua serve examples/kanban` and open `http://127.0.0.1:8080/`.
 2. Type half a task title into the quick-add input without clicking Add.
 3. Edit the page heading in `examples/kanban/ui/pages/index.lynl` and save — watch the heading update live while your typed input stays untouched.
 4. Intentionally delete a closing `</section>` tag and save to see the Ignition error overlay, then put it back and save to watch the overlay clear automatically!
 
 ## Next Steps
 
-- Take a complete tour of all 8 tabs in [Lyn Studio (`/_lyn/studio`)](studio.md).
+- Take a complete tour of all 9 tabs in [Lyn Studio (`/_lyn/studio`)](studio.md).
 - Wire up live compiler errors inside your editor with [Editor Support & LSP Server](editors.md).

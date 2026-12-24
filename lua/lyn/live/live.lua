@@ -6,6 +6,7 @@ local json = require("lyn.util.json")
 local crypto = require("lyn.util.crypto")
 local Env = require("lyn.config.env")
 local str = require("lyn.util.str")
+local fs = require("lyn.util.fs")
 
 local M = {}
 
@@ -22,6 +23,7 @@ end)
 local connection = "default"
 local token_secret = nil
 local hub_url = nil
+local stream_counter = nil
 
 -- Automatic pruning of _lyn_live_events: every `every` events this process publishes on a connection (and on its
 -- first one), rows older than `max_age` seconds are deleted, and all but the newest `max_events`. A client that
@@ -49,6 +51,7 @@ end
 
 function M.ensure_table(conn)
   conn = conn or connection
+  Db.look_for_replaced_file(conn)
   if tables_ready[conn] then return true end
   if not Db.has(conn) then return false end
   Db.execute([[
@@ -60,7 +63,8 @@ function M.ensure_table(conn)
     )
   ]], nil, conn)
   Db.execute("CREATE INDEX IF NOT EXISTS idx_lyn_live_ch_id ON _lyn_live_events (channel, id)", nil, conn)
-  tables_ready[conn] = true
+  -- (inside a transaction, the app's own BEGIN too, the table may still be taken back)
+  tables_ready[conn] = not Db.in_transaction(conn) or nil
   return true
 end
 
@@ -172,15 +176,7 @@ function M.notify_table(table_name, op, ctx, conn_name)
     clean.columns = json.array(cols)
     ctx = clean
   end
-  local c = conn_name or connection
-  local emit = function()
-    M.publish("table:" .. table_name, { table = table_name, op = op or "write", ctx = ctx }, c)
-  end
-  if Db.in_transaction(c) then
-    Db.after_commit(emit, c)
-  else
-    emit()
-  end
+  M.publish("table:" .. table_name, { table = table_name, op = op or "write", ctx = ctx }, conn_name or connection)
 end
 
 function M.use_transport(transport)
@@ -204,41 +200,191 @@ function M.set_hub_url(url)
   hub_url = url
 end
 
--- Publishes an event. Inside a transaction (framework or raw BEGIN) the event is held until the outermost COMMIT
--- and dropped on ROLLBACK (B1); the return value is then { pending = true, channel = ..., payload = ... }.
-function M.publish(channel, payload, conn)
-  conn = conn or connection
-  if Db.has(conn) and Db.is_connected(conn) and Db.in_transaction(conn) then
-    Db.after_commit(function() M.publish(channel, payload, conn) end, conn)
-    return { pending = true, channel = channel, payload = payload or {} }
-  end
-  local now = os.time()
-  local encoded = json.encode(payload or {})
-  local event_id = now
+-- An event's number is the time in ms, and always more than the last one's: a cursor must not pass two events by
+-- because they came in one millisecond, and a page that is open while the database is made anew (or the server starts
+-- again, without one) must not wait until the numbers have got to its own again.
+local last_id = 0
 
+local INSERT = [[INSERT INTO _lyn_live_events (id, channel, payload, created_at) VALUES (
+  MAX(?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM sqlite_sequence WHERE name = '_lyn_live_events')), ?, ?, ?)]]
+
+-- Stores the event where pages look for it, on the connection of the live events, and hands it to the transport and the
+-- open streams. Returns it, and why the transport failed.
+local function deliver(channel, payload)
+  local conn = connection
+  local now, clock = os.time(), math.floor(fs.hrtime_ms())
+  local event_id
   if Db.has(conn) and M.ensure_table(conn) then
-    Db.execute(
-      "INSERT INTO _lyn_live_events (channel, payload, created_at) VALUES (?, ?, ?)",
-      { channel, encoded, now },
-      conn
-    )
+    local encoded = json.encode(payload)
+    if Db.driver(conn) == "sqlite" then
+      Db.execute(INSERT, { clock, channel, encoded, now }, conn)
+    else -- (a driver of the app's own: its table counts by itself)
+      Db.execute("INSERT INTO _lyn_live_events (channel, payload, created_at) VALUES (?, ?, ?)", { channel, encoded, now }, conn)
+    end
     event_id = Db.last_insert_id(conn)
     auto_prune(conn)
+  else
+    json.encode(payload) -- (what can't be sent fails here too)
+    event_id = math.max(last_id + 1, clock)
+    last_id = event_id
   end
 
-  local ev = {
-    id = event_id,
-    channel = channel,
-    payload = payload or {},
-    ts = now,
-  }
+  local ev = { id = event_id, channel = channel, payload = payload, ts = now }
+  local failure
   if active_transport and active_transport.publish then
-    pcall(active_transport.publish, active_transport, channel, ev)
+    local ok, result, why = pcall(active_transport.publish, active_transport, channel, ev)
+    if not ok then why = result or "the transport failed" end
+    failure = why ~= nil and tostring(why) or nil
   end
   for i = 1, #publish_listeners do
     pcall(publish_listeners[i], ev)
   end
+  return ev, failure
+end
+
+-- fn() once each of these connections has committed; never when one of them rolls back
+local function after_commits(names, fn)
+  local waiting = #names
+  if waiting == 0 then return fn() end
+  for _, name in ipairs(names) do
+    Db.after_commit(function()
+      waiting = waiting - 1
+      if waiting == 0 then fn() end
+    end, name)
+  end
+end
+
+-- Publishes an event. Inside a transaction (framework or raw BEGIN) the event is held until the outermost COMMIT
+-- and dropped on ROLLBACK (B1); the return value is then { pending = true, channel = ..., payload = ... }. A transport
+-- that fails doesn't fail the app: the event is stored, and pages that poll get it.
+-- written_on: the connection of the write the event tells of, when only its transaction counts. Without it the event
+-- belongs to every transaction that is open now, on whatever connection.
+function M.publish(channel, payload, written_on)
+  payload = payload or {}
+  local open = Db.open_transactions()
+  local names = {}
+  for name in pairs(open) do
+    if written_on == nil or name == Db.actual_name(written_on) then names[#names + 1] = name end
+  end
+  local pending = { pending = true, channel = channel, payload = payload }
+  if #names == 0 and not open[Db.actual_name(connection)] then return (deliver(channel, payload)) end
+  after_commits(names, function()
+    -- What it tells of has happened. A transaction that is still open where events are kept has nothing to do with
+    -- it, and could take the event back with it: the event goes in when that one is over, however it ends.
+    if Db.in_transaction(connection) then
+      Db.after_transaction(function() deliver(channel, payload) end, connection)
+    else
+      deliver(channel, payload)
+    end
+  end)
+  return pending
+end
+
+-- publish() for Lyn Studio, which wants to know: raises when the transport didn't take the event
+function M.publish_or_fail(channel, payload)
+  local ev, failure = deliver(channel, payload)
+  if failure then error(failure, 0) end
   return ev
+end
+
+-- ---------------------------------------------------------------------------------------------------------------
+-- For Lyn Studio's Live Hub. Nothing here makes a table.
+-- ---------------------------------------------------------------------------------------------------------------
+
+-- fn() tells how many open streams follow each channel, as { [channel] = number }: the server that holds them sets it.
+-- nil when nobody can count them, such as one of several OpenResty workers.
+function M.count_streams(fn) stream_counter = fn end
+
+-- Whether a name stands for many channels: it holds a {placeholder}
+function M.is_pattern(name) return name:find("{[A-Za-z0-9_]+}") ~= nil end
+
+local function rule_for(channel)
+  for _, rule in ipairs(channel_rules) do
+    if channel:find(rule.lua_pat) then return rule end
+  end
+end
+
+-- Whether any page can follow a channel, if its guard lets it
+function M.is_registered(channel)
+  return channel:find("^job:%d+$") ~= nil or rule_for(channel) ~= nil
+end
+
+local TRANSPORTS = { ["lyn.live.redis_transport"] = "redis", ["lyn.live.mercure_transport"] = "mercure" }
+
+-- "memory", "database", "redis", "mercure", or for a transport of the app's own what its metatable says in __name, or "custom"
+function M.transport_name()
+  if active_transport then
+    local class = getmetatable(active_transport)
+    for module, name in pairs(TRANSPORTS) do
+      if class ~= nil and class == package.loaded[module] then return name end
+    end
+    local name = type(class) == "table" and rawget(class, "__name")
+    return type(name) == "string" and name ~= "" and name or "custom"
+  end
+  return Db.has(connection) and "database" or "memory"
+end
+
+-- The newest events on every channel, and the channels of the newest 1,000 with the latest event first. Returns
+-- { events = { { id, channel, payload (JSON text), ts }, ... }, channels = { name, ... }, shared = true when they are
+-- every process's }; events is nil, and `why` says why, when they are kept nowhere.
+function M.recent(limit)
+  local events, channels = {}, {}
+  if Db.has(connection) then
+    if require("lyn.db.schema").has_table("_lyn_live_events", connection) then
+      -- (the start of the payload is enough to show; it can be of any length)
+      events = Db.select("SELECT id, channel, substr(payload, 1, " .. M.PAYLOAD_SHOWN .. ") AS payload, created_at AS ts "
+        .. "FROM _lyn_live_events ORDER BY id DESC LIMIT ?", { limit }, connection)
+      for i, row in ipairs(Db.select("SELECT channel, MAX(id) AS latest FROM (SELECT id, channel FROM _lyn_live_events "
+        .. "ORDER BY id DESC LIMIT 1000) AS newest GROUP BY channel ORDER BY latest DESC", nil, connection)) do
+        channels[i] = row.channel
+      end
+    end
+    return { events = events, channels = channels, shared = true }
+  end
+  local ring = active_transport and active_transport._ring
+  if type(ring) ~= "table" then
+    return { channels = channels, shared = false, why = active_transport
+      and "This transport keeps no events that can be listed. With a database connected, they are kept there."
+      or "No event is kept: that takes a database or a transport." }
+  end
+  local seen = {}
+  for i = #ring, 1, -1 do
+    local ev = ring[i]
+    if #events < limit then events[#events + 1] = { id = ev.id, channel = ev.channel, payload = json.encode(ev.payload), ts = ev.ts } end
+    if not seen[ev.channel] then
+      seen[ev.channel] = true
+      channels[#channels + 1] = ev.channel
+    end
+  end
+  return { events = events, channels = channels, shared = false }
+end
+M.PAYLOAD_SHOWN = 8200 -- characters of a payload that recent() reads
+
+-- Every channel there is something to say about, at most `limit`: the names and patterns the app registered, in order,
+-- then `active` ones, then those somebody follows. { { name, pattern, subscribers = number or nil }, ... }
+function M.channels(active, limit)
+  local counts = stream_counter and stream_counter() or nil
+  local out, seen = {}, {}
+  local function add(name)
+    if seen[name] or #out >= limit then return end
+    seen[name] = true
+    out[#out + 1] = { name = name, pattern = M.is_pattern(name) }
+  end
+  for _, rule in ipairs(channel_rules) do add(rule.pattern) end
+  for _, name in ipairs(active) do add(name) end
+  if counts then
+    local followed = str.keys(counts)
+    table.sort(followed)
+    for _, name in ipairs(followed) do add(name) end
+    for _, channel in ipairs(out) do
+      channel.subscribers = 0
+      local pat = compile_pattern(channel.name)
+      for name, n in pairs(counts) do
+        if name:find(pat) then channel.subscribers = channel.subscribers + n end
+      end
+    end
+  end
+  return out
 end
 
 function M.latest_cursor(channels, conn)
@@ -257,6 +403,24 @@ function M.latest_cursor(channels, conn)
   )
   return (row and row.m) or 0
 end
+
+local page_number = nil
+
+-- The number that the live values of the page being rendered start with: that of the newest event before any of them was
+-- read, asked for once. A page without live values never asks.
+function M.page_cursor()
+  if not page_number then
+    local ok, newest = pcall(M.latest_cursor)
+    if not ok then
+      require("lyn.runtime.server_registry").report(newest, "live events")
+      newest = 0 -- (the page still shows; an older number only repeats what the page has)
+    end
+    page_number = newest
+  end
+  return page_number
+end
+
+function M.begin_request() page_number = nil end
 
 function M.since(channels, cursor, limit, conn)
   conn = conn or connection
@@ -304,15 +468,13 @@ function M.prune(older_than_seconds, conn)
   return Db.execute("DELETE FROM _lyn_live_events WHERE created_at < ?", { cutoff }, conn)
 end
 
--- Keeps the newest `max_events` rows (ids only grow, so this is one indexed delete).
+-- Keeps the newest `max_events` rows. (They are counted: the numbers have gaps.)
 function M.prune_to(max_events, conn)
   conn = conn or connection
   max_events = tonumber(max_events)
   if not max_events or max_events < 0 or not (Db.has(conn) and M.ensure_table(conn)) then return 0 end
-  local row = Db.select_one("SELECT MAX(id) AS m FROM _lyn_live_events", nil, conn)
-  local top = row and tonumber(row.m)
-  if not top or top <= max_events then return 0 end
-  return Db.execute("DELETE FROM _lyn_live_events WHERE id <= ?", { top - math.floor(max_events) }, conn)
+  return Db.execute("DELETE FROM _lyn_live_events WHERE id <= (SELECT id FROM _lyn_live_events ORDER BY id DESC LIMIT 1 OFFSET ?)",
+    { math.floor(max_events) }, conn)
 end
 
 -- Live.retention({ max_age = 86400, max_events = 100000, every = 1000 }): how much of _lyn_live_events publish()
@@ -380,6 +542,8 @@ function M.reset()
   connection = "default"
   token_secret = nil
   hub_url = nil
+  stream_counter = nil
+  page_number = nil
   for k, v in pairs(RETENTION_DEFAULTS) do retention[k] = v end
   published_since_prune = {}
 end

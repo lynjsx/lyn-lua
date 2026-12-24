@@ -30,6 +30,7 @@ local function clone_query(q)
     off = q.off,
     lock_mode = q.lock_mode,
     has_or = q.has_or,
+    is_exact = q.is_exact,
   }, M)
 end
 
@@ -69,6 +70,13 @@ end
 function M:distinct()
   local q = clone_query(self)
   q.is_distinct = true
+  return q
+end
+
+-- Whole numbers past 2^53, which a Lua number would round, come as text: ids that go to the browser and back
+function M:exact()
+  local q = clone_query(self)
+  q.is_exact = true
   return q
 end
 
@@ -343,6 +351,7 @@ function M:get()
     Live.record_read(self.table_name, self:simple_where_map())
   end
   local sql, bindings = self:to_sql()
+  if self.is_exact then return Db.read(sql, bindings, { connection = self.conn_name }).rows end
   return Db.select(sql, bindings, self.conn_name)
 end
 

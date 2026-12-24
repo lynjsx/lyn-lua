@@ -156,6 +156,11 @@ T.test("Mail Message MIME, RFC 2047, header injection rejection, SMTP/HTTP/Log/A
   })
   Mailer.send(msg)
   T.contains(table.concat(written), "AUTH PLAIN")
+  -- The server took the mail and hung up: it is sent, and the queue must not send it again
+  replies[11], ridx = nil, 0
+  T.eq(Mailer.send(msg).ok, true)
+  replies[10], ridx = "554 No", 0
+  T.err(function() Mailer.send(msg) end, "554")
 end)
 
 T.test("Queue priorities, unique_key dedup, retries/backoff, dead-letter retry/forget, progress, JobGuard", function()

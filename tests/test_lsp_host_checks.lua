@@ -91,7 +91,7 @@ end)
 
 T.test("LSP host check: functions and globals of the project's other files are defined", function()
   local dir = fs.mkdtemp("lyn-lsp-host")
-  fs.write_file(fs.join(dir, "lyn.json"), '{"sourceDir":"ui"}')
+  fs.write_file(fs.join(dir, "lyn.json"), '{"sources": ["ui"]}')
   fs.mkdir_p(fs.join(dir, "ui", "pages"))
   fs.mkdir_p(fs.join(dir, "ui", "actions"))
   fs.mkdir_p(fs.join(dir, "app"))

@@ -1,19 +1,6 @@
 -- Minimal Sprint Board components (Avatar, Pill, Checklist, TaskCard) + team RPC.
-local fs = require("lyn.util.fs")
-local json = require("lyn.util.json")
-
 function load_team_members()
-  local raw = fs.read_file(fs.join(fs.cwd(), "examples/board/data/team.json"))
-    or fs.read_file("data/team.json")
-  if raw then
-    local dec = json.decode(raw)
-    if type(dec) == "table" then return dec end
-  end
-  return {
-    { name = "Ada", role = "Lead", color = "#4f5b93" },
-    { name = "Linus", role = "Systems", color = "#059669" },
-    { name = "Grace", role = "Compiler", color = "#d97706" },
-  }
+  return require("app.team")
 end
 
 function Avatar(name, color)

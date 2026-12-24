@@ -248,6 +248,11 @@ function M.url_decode(s)
   end))
 end
 
+-- What raw_url_encode() made of a text: "+" stays
+function M.raw_url_decode(s)
+  return (tostring(s or ""):gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end))
+end
+
 -- A query string (or urlencoded body) as a table. A repeated key keeps its last value; keys ending in "[]" collect
 -- their values, in order, in a list under the name without "[]" (tags[]=a&tags[]=b -> tags = { "a", "b" }), as
 -- multipart forms do.
@@ -515,6 +520,12 @@ end
 -- `s` as a Lua pattern that matches exactly `s`
 function M.lua_pattern(s)
   return (s:gsub("%%", "%%%%"):gsub("[%^%$%(%)%.%[%]%*%+%-%?]", "%%%0"):gsub("%z", "%%z"))
+end
+
+-- s with every `find` in it, taken as it is, replaced by `by`
+function M.replace_all(s, find, by)
+  if find == "" or not s:find(find, 1, true) then return s end
+  return table.concat(M.split(s, find), by)
 end
 
 function M.contains_value(list, value)

@@ -15,7 +15,7 @@ end
 local function app(extra)
   local dir = fs.realpath(fs.mkdtemp("lyn-build"))
   local files = {
-    ["lyn.json"] = '{ "bootstrap": "bootstrap.lua", "cacheDir": ".lyn/cache" }',
+    ["lyn.json"] = '{ "bootstrap": "bootstrap.lua", "cache": ".lyn/cache" }',
     ["bootstrap.lua"] = 'return function(project)\n  Db.connect("sqlite:" .. project.root .. "/storage/app.sqlite")\nend\n',
     ["database/migrations/001_notes.lua"] = 'local Schema = require("lyn.db.schema")\nreturn { up = function() Schema.create("notes", function(t) t:id() end) end }\n',
     ["ui/pages/index.lynl"] = 'function HomePage()\n  return (<b>{db("notes"):count()} notes, {require("app.words").hello}</b>)\nend\n',
@@ -25,7 +25,9 @@ local function app(extra)
     ["storage/app.sqlite"] = "", [".git/config"] = "g", ["tests/test_a.lua"] = "", ["ui/dev.log"] = "l",
   }
   for k, v in pairs(extra or {}) do files[k] = v end
-  for rel, src in pairs(files) do fs.write_file(fs.join(dir, rel), src) end
+  for rel, src in pairs(files) do
+    if src then fs.write_file(fs.join(dir, rel), src) end
+  end
   return dir
 end
 
@@ -73,17 +75,27 @@ T.test("build --out never writes over something else", function()
   fs.rm_rf(dir)
 end)
 
-T.test("the build runs somewhere else, in production", function()
-  local dir = app()
+-- Both layouts: a bootstrap.lua with storage/, and app/boot.lua with lyn.json's database
+local LAYOUTS = {
+  older = {},
+  standard = {
+    ["lyn.json"] = '{ "name": "Shop", "bootstrap": "app/boot.lua", "database": "database/app.sqlite" }', ["bootstrap.lua"] = false,
+    ["app/boot.lua"] = "return function(project)\n  Page = Page\nend\n", ["database/app.sqlite"] = "", ["storage/app.sqlite"] = false,
+  },
+}
+for layout, extra in pairs(LAYOUTS) do
+T.test("the build runs somewhere else, in production (" .. layout .. " layout)", function()
+  local dir = app(extra)
   T.eq(lynlua(T.root, "build", dir, "--out=" .. dir .. "/dist").code, 0)
   local home = fs.realpath(fs.mkdtemp("lyn-server"))
   T.eq(ChildProcess.run({ "mv", dir .. "/dist", home .. "/site" }).code, 0)
   fs.rm_rf(dir)
   local site = home .. "/site"
-  local function run(cmd) return ChildProcess.run({ "env", "LUAJIT=" .. LUAJIT, "sh", "-c", "cd / && " .. cmd }, { timeout = 30 }) end
+  local function run(cmd) return ChildProcess.run({ "env", "-u", "APP_KEY", "LUAJIT=" .. LUAJIT, "sh", "-c", "cd / && " .. cmd }, { timeout = 30 }) end
   local res = run(site .. "/start --port=0")
   T.ok(res.code ~= 0, "no APP_KEY")
   T.contains(res.output, "APP_KEY")
+  T.ok(not fs.exists(site .. "/app/database/app.sqlite"), "a local database isn't in it")
   fs.write_file(site .. "/app/.env", "APP_KEY=" .. ("k1"):rep(20) .. "\n")
   res = run(site .. "/lynlua migrate")
   T.contains(res.output, "Migrated 1 file(s)")
@@ -110,3 +122,4 @@ T.test("the build runs somewhere else, in production", function()
   fs.rm_rf(home)
   if not ok then error(err, 0) end
 end)
+end

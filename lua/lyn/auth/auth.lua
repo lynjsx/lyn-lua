@@ -18,6 +18,7 @@ local config = {
   connection = "default",
   login_redirect = "/login",
   loader = nil,
+  accounts_resolver = nil, -- function(limit) -> the accounts Studio can switch to (default: the users table)
   token_secret = nil,
   revocations = nil,
   pbkdf2_iterations = nil, -- Auth.configure's value, else LYN_PBKDF2_ITERATIONS (read at each hash), else the default
@@ -68,6 +69,7 @@ function M.configure(opts)
   if opts.connection then config.connection = opts.connection end
   if opts.login_redirect then config.login_redirect = opts.login_redirect end
   if opts.loader ~= nil then config.loader = opts.loader end
+  if opts.accounts_resolver ~= nil then config.accounts_resolver = opts.accounts_resolver end
   if opts.token_secret ~= nil then config.token_secret = opts.token_secret end
   if opts.revocations ~= nil then config.revocations = opts.revocations end
   if opts.pbkdf2_iterations then
@@ -119,6 +121,8 @@ local function fingerprint(row)
   return Signing.mac("auth-session", tostring(row[config.id_column]) .. "\n" .. stored)
 end
 
+M.fingerprint = fingerprint
+
 local function put_fingerprint(key, row)
   local fp = fingerprint(row)
   if fp then Session.put(key, fp) else Session.forget(key) end
@@ -145,6 +149,28 @@ function M.public_row(user)
   return out
 end
 
+-- Whether `password` is this account's. Without an account, or for one without a password (social login), it takes the
+-- same time: how long a refusal takes says nothing about who has an account.
+function M.check_password(row, password)
+  password = tostring(password or "")
+  local stored = row and row[config.password_column]
+  if type(stored) ~= "string" or stored == "" then
+    M.verify(password, get_dummy_hash())
+    return false
+  end
+  if not M.verify(password, stored) then return false end
+  if M.needs_rehash(stored) then
+    local fresh = M.hash(password)
+    pcall(function()
+      require("lyn.db.db").table(config.table, config.connection)
+        :where(config.id_column, row[config.id_column])
+        :update({ [config.password_column] = fresh })
+    end)
+    row[config.password_column] = fresh
+  end
+  return true
+end
+
 function M.attempt(identity, password)
   local Db = require("lyn.db.db")
   if not Db.has(config.connection) then return nil end
@@ -153,28 +179,7 @@ function M.attempt(identity, password)
   local row = Db.table(config.table, config.connection)
     :where(config.identity_column, identity)
     :first()
-  if not row then
-    -- Constant-time dummy verify prevents user-enumeration timing attacks
-    M.verify(tostring(password or ""), get_dummy_hash())
-    return nil
-  end
-  local stored = row[config.password_column]
-  if type(stored) ~= "string" or stored == "" then -- an account without a password (social login): same time, no login
-    M.verify(tostring(password or ""), get_dummy_hash())
-    return nil
-  end
-  if not M.verify(tostring(password or ""), stored) then
-    return nil
-  end
-  if M.needs_rehash(stored) then
-    local fresh = M.hash(tostring(password))
-    pcall(function()
-      Db.table(config.table, config.connection)
-        :where(config.id_column, row[config.id_column])
-        :update({ [config.password_column] = fresh })
-    end)
-    row[config.password_column] = fresh
-  end
+  if not M.check_password(row, password) then return nil end
   M.login(row)
   return row
 end
@@ -364,8 +369,8 @@ function M.gates()
   return gates
 end
 
-function M.can(ability, ...)
-  local user = M.user()
+-- What Auth.can() says of the user who is signed in, for any user
+function M.user_can(user, ability, ...)
   if not user then return false end
   if gates[ability] then
     return gates[ability](user, ...) == true
@@ -373,6 +378,10 @@ function M.can(ability, ...)
   -- Fallback to granular RBAC Permissions
   local Permissions = require("lyn.permissions")
   return Permissions.allowed(ability, user)
+end
+
+function M.can(ability, ...)
+  return M.user_can(M.user(), ability, ...)
 end
 
 function M.authorize(ability, ...)
@@ -429,18 +438,72 @@ function M.impersonator_id()
   return v
 end
 
-function M.impersonatable_accounts(limit)
+-- What the id column (Auth.configure{ id_column = ... }) holds for a user: what roles, groups and jobs belong to. A
+-- table may have a column "id" besides, which is another number. nil when there is none.
+function M.id_of(user)
+  if type(user) ~= "table" then return user end
+  return user[config.id_column]
+end
+
+-- An account for the tools that list them: no secrets, and as its "id" what the id column holds, whatever its name
+function M.account(row)
+  if type(row) ~= "table" then return nil end
+  local out = M.public_row(row)
+  if row[config.id_column] ~= nil then out.id = row[config.id_column] end
+  return out
+end
+local account = M.account
+
+local function has_users_table()
   local Db = require("lyn.db.db")
-  if not Db.has(config.connection) then return {} end
-  local ok, rows = pcall(function()
-    return Db.table(config.table, config.connection):limit(limit or 50):get()
-  end)
-  if not ok or type(rows) ~= "table" then return {} end
-  local safe = {}
-  for _, r in ipairs(rows) do
-    safe[#safe + 1] = M.public_row(r)
+  return Db.has(config.connection) and require("lyn.db.schema").has_table(config.table, config.connection)
+end
+
+-- The accounts Studio can switch to: those of accounts_resolver, or the first ones of the users table
+function M.impersonatable_accounts(limit)
+  limit = limit or 50
+  local rows, own_table = {}, false
+  if type(config.accounts_resolver) == "function" then
+    rows = config.accounts_resolver(limit) or {}
+  elseif has_users_table() then
+    own_table = true
+    rows = require("lyn.db.db").table(config.table, config.connection):order_by(config.id_column, "asc"):limit(limit):get()
   end
-  return safe
+  local out = {}
+  for _, row in ipairs(rows) do
+    local found = #out < limit and account(row)
+    -- (nobody can sign in as an account without an id)
+    if found and found.id ~= nil and not (own_table and row[config.id_column] == nil) then out[#out + 1] = found end
+  end
+  return out
+end
+
+local function id_text(id) return type(id) == "number" and json.encode_number(id) or tostring(id) end
+
+-- The account with this id or, without an id, this email address (no secrets in it); nil when there is none
+function M.find_account(id, email)
+  local own_table = type(config.accounts_resolver) ~= "function" and has_users_table()
+  if own_table then
+    local users = require("lyn.db.db").table(config.table, config.connection)
+    if id ~= nil then
+      local row = users:where(config.id_column, id):first()
+      -- (SQLite takes "1.0" for the id 1)
+      if row and id_text(row[config.id_column]) == id_text(id) then return account(row) end
+    else
+      for _, column in ipairs(require("lyn.db.schema").columns(config.table, config.connection)) do
+        if column.name == "email" then
+          local row = users:where("email", email):first()
+          if row then return account(row) end
+        end
+      end
+    end
+  end
+  for _, row in ipairs(M.impersonatable_accounts(own_table and 200 or math.huge)) do
+    if id ~= nil and id_text(row.id) == id_text(id) then return row end
+    if id == nil and type(row.email) == "string" and row.email:lower() == tostring(email):lower() then return row end
+  end
+  local row = id ~= nil and type(config.loader) == "function" and config.loader(id) or nil
+  return type(row) == "table" and account(row) or nil
 end
 
 function M.clear_cache()
@@ -461,6 +524,7 @@ function M.reset()
     connection = "default",
     login_redirect = "/login",
     loader = nil,
+    accounts_resolver = nil,
     token_secret = nil,
     revocations = nil,
     pbkdf2_iterations = nil,

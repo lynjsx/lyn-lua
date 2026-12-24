@@ -10,12 +10,12 @@ Every real application eventually needs to send emails — welcome messages, pas
 - How to offload email delivery to the background queue with `Mailer.queue(msg)` so web requests stay fast.
 - How to test email sending cleanly with `Mailer.fake()` and `Mailer.assert_sent()`.
 
-## Step 1: Configure a Transport in `bootstrap.lua`
+## Step 1: Configure a Transport in `app/boot.lua`
 
-By default, `Mailer` uses `LogTransport` so development never accidentally emails real users! In `bootstrap.lua`, choose the transport based on environment variables:
+By default, `Mailer` uses `LogTransport` so development never accidentally emails real users! In `app/boot.lua`, choose the transport based on environment variables:
 
 ```lua
--- bootstrap.lua
+-- app/boot.lua
 local Mailer = require("lyn.mail.mailer")
 local Env = require("lyn.config.env")
 local fs = require("lyn.util.fs")
@@ -67,6 +67,8 @@ Mail goes out through `curl`, as Lyn's other outside calls do. The server's cert
 | `timeout` | `30` | Seconds for one mail |
 | `require_tls` | `false` | Also encrypt to this machine |
 | `allow_insecure_auth` | `false` | Allow `encryption = "none"` with a password to another host (a network you trust) |
+
+`:header("Cc", "ann@example.com, Bob <bob@example.com>")` is the same as `:cc()`: `To`, `Cc`, `Bcc`, `Reply-To`, `From` and `Subject` given as headers go to their methods, so a `Bcc` is delivered and never shown.
 
 The HTTP providers (`use_resend`, `use_postmark`, `use_mailgun`) send `to`, `subject` and the bodies; they ignore `cc`, `bcc` and attachments. SMTP sends all of them.
 
@@ -137,10 +139,10 @@ function send_welcome_email(user)
   local msg = Mailer.message()
     :to(user.email, user.name)
     :subject("Welcome to SprintFlow")
-    :component("ui.emails.WelcomeEmail", {
+    :component("ui.emails.WelcomeEmail.WelcomeEmail", {
       name = user.name,
       workspaceName = "SprintFlow",
-      loginUrl = env("APP_URL", "http://127.0.0.1:8000") .. "/login",
+      loginUrl = env("APP_URL", "http://127.0.0.1:8080") .. "/login",
     })
   return Mailer.queue(msg)
 end
@@ -153,13 +155,19 @@ Sending email synchronously over HTTP/SMTP during a signup request adds 300-800m
 - `Mailer.queue(msg)` automatically registers the `"lyn.mail.send"` handler on `lyn.queue.queue`, serializes the message (including Base64 attachments) via `msg:to_table()`, and dispatches a durable SQLite job.
 - Your HTTP response returns in ~2ms, while `./bin/lynlua queue:work` delivers the email reliably with automatic exponential-backoff retries!
 
-Remember to call `Mailer.ensure_queue_handler()` in `bootstrap.lua` so standalone `queue:work` worker processes always have the `"lyn.mail.send"` handler registered before processing jobs.
+`lynlua queue:work` has the `"lyn.mail.send"` handler by itself. A worker of your own that calls `Queue.work()` needs `Mailer.ensure_queue_handler()` first.
 
 ## Security: Email Header Injection Protection
 
 `lyn.mail.message` runs `assert_safe_header()` on every `from`, `to`, `cc`, `bcc`, `reply_to`, `subject`, `filename`, `content_type`, and custom `:header(k, v)` value. If an attacker tries to inject `\r`, `\n`, or NUL (`\0`) characters (for example sneaking `\r\nBcc: victim@evil.com` into a contact-form subject), `Message` immediately throws an error before anything touches the wire.
 
 Each address is one mailbox (`a@b.c`, or `Name <a@b.c>`): one with a comma, spaces, quotes or a second `@` is refused, so a form field can't add recipients. Display names are quoted where needed. The log transport creates its file readable by your user only, since mails hold reset links.
+
+## Seeing the Mails in Development
+
+[Lyn Studio](studio.md#sent-mail) → **Activity → Sent Mail** shows the last 50 mails that the app sent, or failed to send, with the text and the HTML as it looks, also those of `queue:work`. Nothing is kept in production or in tests.
+
+A transport of your own (`Mailer.use_transport(t)`) is called `custom` there, or what its metatable has as `__name`. It counts as failed when `send` raises, or returns `false`, `nil` and a reason, or `{ ok = false, error = ... }`.
 
 ## Testing Email Sending (`Mailer.fake()`)
 
@@ -182,8 +190,8 @@ Mailer.reset()
 
 ## Common Mistakes & Troubleshooting
 
-- **`No job handler registered for 'lyn.mail.send'` in `queue:work`**: Call `Mailer.ensure_queue_handler()` inside `bootstrap.lua` so worker CLI processes register the mail job handler even if they did not call `Mailer.queue()` themselves.
-- **No emails showing up in local dev**: Remember the default transport is `LogTransport`! Configure `Mailer.use_log({ path = "storage/logs/mail.log" })` so you can inspect the full MIME output in your editor.
+- **`No job handler registered for 'lyn.mail.send'`** from a worker of your own: call `Mailer.ensure_queue_handler()` before `Queue.work()`. (`lynlua queue:work` does.)
+- **No emails showing up in local dev**: the default transport is `LogTransport`, which sends nothing. See them in Studio under **Activity → Sent Mail**, or configure `Mailer.use_log({ path = "storage/logs/mail.log" })` so you can inspect the full MIME output in your editor.
 - **`SMTP: refusing to send AUTH credentials over an unencrypted connection to ...`**: you chose `encryption = "none"`, or your own `stream_factory` gave a plain connection. Use `"tls"` or `"ssl"` ([Encrypting SMTP](#encrypting-smtp-tls-and-starttls)).
 - **`SMTP: the server doesn't offer STARTTLS`**: the port speaks TLS from the start (use `encryption = "ssl"`, port 465), or it has no encryption at all.
 - **`SMTP: the server's certificate could not be verified`**: a private certificate authority needs `ca_file`; a certificate for another name means `host` isn't the name in it.

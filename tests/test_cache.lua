@@ -53,6 +53,18 @@ local function contract(name)
   Cache.put("a/../../b", 1, 60)
   Cache.put("*", 2, 60)
   T.eq(Cache.get("a/../../b"), 1, name)
+
+  -- What Studio lists: keys, sizes and times, never values, the first by name and no more than asked for (Redis has no order: any of them)
+  Cache.put("é +%20\"\n", "value-of-it")
+  Cache.put("gone", 1, 0)
+  local seen = Cache.inspect(200)
+  T.ok(seen.listed and not seen.error, name .. ": " .. tostring(seen.error))
+  local keys, by = {}, {}
+  for i, e in ipairs(seen.entries) do keys[i], by[e.key] = e.key, e end
+  T.same(keys, { "*", "a/../../b", "stats", "é +%20\"\n" }, name)
+  T.same({ by["é +%20\"\n"].expiresAt, by["é +%20\"\n"].bytes }, { nil, #'"value-of-it"' }, name)
+  T.ok(math.abs(by.stats.expiresAt - os.time() - 60) <= 2, name .. ": " .. tostring(by.stats.expiresAt))
+  T.same(#Cache.inspect(2).entries, 2, name)
   T.ok(Cache.flush(), name)
   T.ok(not Cache.has("a/../../b") and not Cache.has("*") and not Cache.has("stats"), name .. ": flushed")
 end
@@ -103,26 +115,26 @@ T.test("Cache: the Redis store over a socket: password, database, long values, a
   quiet(function(errors)
     local redis = NodeServer.start("fake-redis.cjs", { "hunter2secret" })
     local ok, err = pcall(function()
-      Cache.use_redis({ port = redis.port, password = "hunter2secret", db = 3 })
+      Cache.use_redis({ port = redis.port, password = "hunter2secret", db = 3, timeout_ms = 15000 })
       contract("redis")
       T.contains(redis.log(), "SELECT 3")
       local big = string.rep("x", 300000)
       Cache.put("big", big, 60)
       T.ok(Cache.get("big") == big, "a value in many pieces")
-      T.eq(Cache.get("drop"), "back") -- the server hung up; asked again on a new connection
+      T.eq(Cache.get("drop"), "back", errors[1]) -- the server hung up; asked again on a new connection
       T.eq(#errors, 0, errors[1])
 
       -- another prefix in the same Redis is not ours to flush
-      Cache.use_redis({ port = redis.port, password = "hunter2secret", prefix = "shop*:" })
+      Cache.use_redis({ port = redis.port, password = "hunter2secret", timeout_ms = 15000, prefix = "shop*:" })
       for i = 1, 5 do Cache.put("k" .. i, i) end
-      Cache.use_redis({ port = redis.port, password = "hunter2secret", prefix = "shop-b:" })
+      Cache.use_redis({ port = redis.port, password = "hunter2secret", timeout_ms = 15000, prefix = "shop-b:" })
       Cache.put("theirs", 1)
-      Cache.use_redis({ port = redis.port, password = "hunter2secret", prefix = "shop*:" })
+      Cache.use_redis({ port = redis.port, password = "hunter2secret", timeout_ms = 15000, prefix = "shop*:" })
       T.ok(Cache.flush())
       T.ok(not Cache.has("k1") and not Cache.has("k5"))
-      Cache.use_redis({ port = redis.port, password = "hunter2secret", prefix = "shop-b:" })
+      Cache.use_redis({ port = redis.port, password = "hunter2secret", timeout_ms = 15000, prefix = "shop-b:" })
       T.eq(Cache.get("theirs"), 1)
-      Cache.use_redis({ port = redis.port, password = "hunter2secret", prefix = "" })
+      Cache.use_redis({ port = redis.port, password = "hunter2secret", timeout_ms = 15000, prefix = "" })
       T.err(function() Cache.flush() end, "prefix")
 
       -- a Redis that hangs costs one timeout, then nobody waits for a while
@@ -139,6 +151,11 @@ T.test("Cache: the Redis store over a socket: password, database, long values, a
       T.eq(Cache.forget("x"), false)
       T.contains(errors[2], "refused the username or password")
       T.ok(not table.concat(errors):find("secret", 1, true))
+      Cache.use_redis({ port = redis.port, password = "wrongsecret" })
+      local seen = Cache.inspect()
+      T.eq(#seen.entries, 0)
+      T.contains(seen.error, "refused the username or password")
+      T.ok(not seen.error:find("secret", 1, true), seen.error)
     end)
     redis.stop()
     Cache.reset()
@@ -153,6 +170,8 @@ T.test("Cache: an OpenResty shared dictionary, and Cache in a .lynl file", funct
     get = function(_, k) local e = kept[k]; if e and (e[2] == 0 or e[2] > fs.hrtime_ms()) then return e[1] end end,
     set = function(_, k, v, ttl) kept[k] = { v, ttl == 0 and 0 or fs.hrtime_ms() + ttl * 1000 }; return true end,
     delete = function(_, k) kept[k] = nil end,
+    get_keys = function(_, max) local out = {}; for k in pairs(kept) do if #out < max or max == 2 then out[#out + 1] = k end end return out end,
+    ttl = function(_, k) return kept[k][2] == 0 and 0 or (kept[k][2] - fs.hrtime_ms()) / 1000 end,
     flush_all = function() kept = {} end,
   } } })
   local ok, err = pcall(function()
@@ -178,4 +197,46 @@ end
   t:get("/"):assert_ok():assert_see("<p>1</p>")
   t:get("/"):assert_ok():assert_see("<p>1</p>")
   fs.rm_rf(dir)
+end)
+
+-- CI starts one (LYN_TEST_REDIS=host:port in the coverage job); a stand-in answers what we think a Redis answers.
+T.test("a real Redis: what every store must do, only our own keys are flushed, and live events are published", function()
+  local address = os.getenv("LYN_TEST_REDIS")
+  if not address or address == "" then return end
+  quiet(function(errors)
+    local host, port = address:match("^(.*):(%d+)$")
+    local prefix = "lyn-test-" .. fs.getpid() .. "-" .. fs.hrtime_ms() .. "*:" -- (the star is one, not a pattern)
+    local function with(p) Cache.use_redis({ host = host, port = tonumber(port), timeout_ms = 5000, prefix = p }) end
+    with(prefix .. "b:")
+    Cache.put("theirs", 1, 60)
+    with((prefix:gsub("%*", "x")) .. "a:")
+    Cache.put("theirs", 1, 60)
+    with(prefix .. "a:")
+    contract("a real Redis")
+    local big = ("x"):rep(300000)
+    Cache.put("big", big, 60)
+    T.ok(Cache.get("big") == big, "a value in many pieces")
+    T.ok(Cache.flush())
+    T.ok(not Cache.has("big"))
+    for _, p in ipairs({ prefix .. "b:", (prefix:gsub("%*", "x")) .. "a:" }) do
+      with(p)
+      T.eq(Cache.get("theirs"), 1, p)
+      T.ok(Cache.flush())
+    end
+    T.eq(#errors, 0, errors[1])
+
+    local client = require("lyn.util.redis_client").new({ host = host, port = tonumber(port), timeout_ms = 5000 })
+    local replies = {}
+    local transport = require("lyn.live.redis_transport").new({ prefix = prefix, executor = function(...)
+      local reply, why = client:command(...)
+      replies[#replies + 1] = reply
+      return reply, why
+    end })
+    T.eq(transport:publish("orders", { payload = { n = 1 } }).payload.n, 1)
+    T.eq(tonumber(replies[1]), 0, "nobody listens")
+    transport.executor = function() return client:command("PUBLISH", "too few") end
+    local event, why = transport:publish("orders", { payload = 1 })
+    T.eq(event, nil)
+    T.contains(why, "wrong number of arguments")
+  end)
 end)

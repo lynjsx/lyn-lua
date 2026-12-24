@@ -1,10 +1,9 @@
--- LynForum Community Discussion bootstrap.
+-- LynForum Community Discussion: runs once when the app starts.
 local Db = require("lyn.db.db")
 local Schema = require("lyn.db.schema")
-local fs = require("lyn.util.fs")
 
 return function(project)
-  Db.connect("sqlite:" .. fs.join(project.root, "data", "forum.sqlite"), { wal = true })
+  Db.connect("sqlite:" .. project.database_file, { wal = true })
   Schema.create("threads", function(t)
     t:id()
     t:string("title")

@@ -6,6 +6,7 @@ local bit = require("bit")
 local Request = require("lyn.http.request")
 local Response = require("lyn.http.response")
 local Pipeline = require("lyn.http.pipeline")
+local Process = require("lyn.util.process")
 local Security = require("lyn.http.security")
 local ServerRegistry = require("lyn.runtime.server_registry")
 local fs = require("lyn.util.fs")
@@ -50,6 +51,8 @@ pcall(ffi.cdef, [[
   uint32_t inet_addr(const char *cp);
   char *inet_ntoa(struct lyn_in_addr in_addr);
   int close(int fd);
+  int fork(void);
+  void _exit(int status);
 ]])
 
 local AF_INET = 2
@@ -66,6 +69,7 @@ local FD_CLOEXEC = 1
 local SO_NOSIGPIPE = 0x1022
 local SEND_FLAGS = is_osx and 0 or 0x4000
 local EINTR = 4
+local EADDRINUSE = is_osx and 48 or 98
 local POLLIN = 1
 local POLLOUT = 4
 local POLLERR = 8
@@ -128,6 +132,8 @@ M.HEADER_TIMEOUT_MS = 10000   -- the whole request head
 M.BODY_IDLE_TIMEOUT_MS = 10000 -- between two pieces of a body
 M.REQUEST_TIMEOUT_MS = 60000  -- the whole request
 M.WRITE_IDLE_TIMEOUT_MS = 10000 -- a response whose reader takes nothing
+M.MAX_MISSED = 1000           -- events a Live stream begins with
+M.MAX_COPIES = 4              -- requests answered apart at a time (answer_apart)
 
 -- Only one of these may be sent; the others are lists and are joined.
 local SINGLE_HEADERS = {
@@ -193,8 +199,7 @@ function M.parse_http_request(raw, peer_ip)
     uri = head.uri,
     headers = head.headers,
     body = raw:sub(body_start, body_start + head.body_len - 1),
-    ip = peer_ip or "127.0.0.1",
-    raw_peer = peer_ip or "127.0.0.1",
+    raw_peer = peer_ip or "", -- (nobody's address isn't this computer's)
   }), nil
 end
 
@@ -214,6 +219,7 @@ function M.new(app, opts)
     writers = {},          -- fd -> { data, off, close, last_ms } (bytes a client hasn't taken yet)
     sse_clients = {},      -- fd -> { fd, last_ping_ms } (HMR)
     live_sse_clients = {}, -- fd -> { fd, channels = { [ch]=true }, last_ping_ms } (Live push)
+    copies = {},           -- pid -> true: this process's copies that are still answering a request
     unsub_live = nil,
     last_fp = nil,
     last_scan_ms = 0,
@@ -232,11 +238,17 @@ function M:bind()
   addr.sin_family = AF_INET
   addr.sin_port = htons(self.port)
   local ip_str = (self.host == "localhost" or self.host == "") and "127.0.0.1" or self.host
+  if not tostring(ip_str):find("^%d+%.%d+%.%d+%.%d+$") then
+    ffi.C.close(fd)
+    error("Cannot bind to '" .. str.log_safe(self.host, 200) .. "': give an IPv4 address of this computer, or localhost", 0)
+  end
   addr.sin_addr.s_addr = ffi.C.inet_addr(ip_str)
 
   if ffi.C.bind(fd, addr, ffi.sizeof(addr_type)) ~= 0 then
+    local errno = ffi.errno()
     ffi.C.close(fd)
-    error("Cannot bind to " .. self.host .. ":" .. tostring(self.port) .. " (errno " .. ffi.errno() .. ")")
+    self.port_in_use = errno == EADDRINUSE
+    error("Cannot bind to " .. self.host .. ":" .. tostring(self.port) .. " (errno " .. errno .. ")", 0)
   end
   assert(ffi.C.listen(fd, 64) == 0, "listen() failed")
 
@@ -252,6 +264,13 @@ function M:bind()
   if self.unsub_live then self.unsub_live() end
   self.unsub_live = Live.on_publish(function(ev)
     self:broadcast_live(ev)
+  end)
+  Live.count_streams(function()
+    local counts = {}
+    for _, cl in pairs(self.live_sse_clients) do
+      for channel in pairs(cl.channels) do counts[channel] = (counts[channel] or 0) + 1 end
+    end
+    return counts
   end)
   return self.bound_port
 end
@@ -412,6 +431,36 @@ local function open_stream(app, req, channels)
   return false, res
 end
 
+-- Lets the request on `cfd` be answered by a copy of this process while the server goes on with the others: for what
+-- waits for another computer, such as Studio's Remote Library. true in the server, which is done with the request; false
+-- in the copy, which answers it and ends (dispatch_guarded), and when there can't be a copy now.
+function M:answer_apart(cfd)
+  if count(self.copies) >= M.MAX_COPIES then return false end
+  io.stdout:flush()
+  io.stderr:flush()
+  local pid = ffi.C.fork()
+  if pid > 0 then self.copies[pid] = true end
+  if pid ~= 0 then return pid > 0 end
+  -- The others' connections are the server's: one that is open here too would not end when the server closes it
+  self.is_copy = true
+  for _, set in ipairs({ self.pending_clients, self.writers, self.sse_clients, self.live_sse_clients }) do
+    for fd in pairs(set) do if fd ~= cfd then self:close_client(fd) end end
+  end
+  ffi.C.close(self.listen_fd)
+  return false
+end
+
+-- The copy's end, when its answer is sent or nobody takes it. (_exit: the open files and databases are the server's.)
+function M:finish_copy(cfd)
+  local pfd = ffi.new("struct lyn_pollfd[1]")
+  while self.writers[cfd] do
+    pfd[0].fd, pfd[0].events = cfd, POLLOUT
+    if ffi.C.poll(pfd, 1, M.WRITE_IDLE_TIMEOUT_MS) <= 0 then break end
+    self:flush_writer(cfd)
+  end
+  ffi.C._exit(0)
+end
+
 function M:dispatch_request(cfd, req)
   -- The node of one service has no streams (App:handle refuses them)
   if require("lyn.service.mesh").is_isolated_service() then
@@ -469,8 +518,19 @@ function M:dispatch_request(cfd, req)
       self:write(cfd, full_response():to_http_bytes(false), true)
       return
     end
-    local since = str.decimal(req.query.since) or str.decimal(req:header("last-event-id")) or 0
+    -- (a stream that is opened again repeats its address and says in the header how far it came)
+    local since = math.max(str.decimal(req.query.since) or 0, str.decimal(req:header("last-event-id")) or 0)
+    -- All that was missed: the stream goes on with what is new. A page that missed more than this gets the first of it
+    -- and no stream: it asks for the rest bit by bit, and the server has time for the others in between.
     local res_data = Live.since(channels, since, 50)
+    local more, from = res_data, since
+    while #more.events >= 50 and #res_data.events < self.MAX_MISSED and more.cursor ~= from do
+      from = more.cursor
+      more = Live.since(channels, from, 50)
+      for _, ev in ipairs(more.events) do res_data.events[#res_data.events + 1] = ev end
+      res_data.cursor = more.cursor
+    end
+    local too_many = #more.events >= 50
     local chunks = {
       "HTTP/1.1 200 OK\r\n",
       "Content-Type: text/event-stream; charset=utf-8\r\n",
@@ -487,20 +547,31 @@ function M:dispatch_request(cfd, req)
         chunks[#chunks + 1] = "id: " .. tostring(ev.id) .. "\ndata: " .. json.encode(ev) .. "\n\n"
       end
     end
-    if self:write(cfd, table.concat(chunks)) then
+    if self:write(cfd, table.concat(chunks), too_many) and not too_many then
       self.live_sse_clients[cfd] = { fd = cfd, channels = ch_set, names = channels, req = req, ip = req.ip, last_ping_ms = fs.hrtime_ms() }
     end
     return
   end
 
+  local apart = false
+  req.apart = function()
+    apart = self:answer_apart(cfd)
+    req.in_copy = self.is_copy -- (it holds nobody up)
+    return apart
+  end
   local res = self.app:handle(req)
+  if apart then return self:close_client(cfd) end
   self:write(cfd, res:to_http_bytes(req.method == "HEAD"), true)
 end
 
 -- dispatch_request, with an error in it answered with a 500: one bad request never stops the server.
 function M:dispatch_guarded(cfd, req)
   local ok, err = pcall(self.dispatch_request, self, cfd, req)
-  if ok then return end
+  if not ok then self:answer_error(cfd, req, err) end
+  if self.is_copy then self:finish_copy(cfd) end
+end
+
+function M:answer_error(cfd, req, err)
   ServerRegistry.report(err, req.method .. " " .. req.path)
   if not self.writers[cfd] and not self.sse_clients[cfd] and not self.live_sse_clients[cfd] then
     self:write(cfd, Response.json({ ok = false, error = "Internal Server Error" }, 500, { ["Cache-Control"] = "no-store" })
@@ -526,7 +597,7 @@ function M:handle_client(cfd, peer_ip)
   local now = fs.hrtime_ms()
   self.pending_clients[cfd] = {
     fd = cfd,
-    peer_ip = peer_ip or "127.0.0.1",
+    peer_ip = peer_ip or "",
     chunks = {},
     total = 0,
     started_ms = now,
@@ -683,6 +754,9 @@ function M:step(timeout_ms)
   end
 
   self:expire_clients()
+  for pid in pairs(self.copies) do
+    if Process.exited(pid) then self.copies[pid] = nil end
+  end
 
   -- Profiler entries not yet written to disk (it writes at most once a second)
   local profiler = self.app and self.app.profiler and self.app:profiler()
@@ -713,18 +787,21 @@ function M:step(timeout_ms)
   self:tick_hmr()
 end
 
+-- What to say once it listens. Studio and the console are for this computer: with 0.0.0.0 (a phone on the network),
+-- open them at localhost.
+function M:banner()
+  local lines = { string.format("Lyn Lua listening on http://%s:%d", self.host, self.bound_port) }
+  local here = self.host == "0.0.0.0" and "localhost" or self.host
+  local studio, admin = self.app:studio_panel(), self.app:admin_panel()
+  if studio then lines[#lines + 1] = string.format("  Lyn Studio: http://%s:%d/_lyn/studio", here, self.bound_port) end
+  if admin then lines[#lines + 1] = string.format("  Lyn Admin:  http://%s:%d%s", here, self.bound_port, admin.prefix) end
+  return table.concat(lines, "\n")
+end
+
 function M:start(max_steps)
   if not self.listen_fd then self:bind() end
   self.running = true
-  if not self.quiet then
-    io.stderr:write(string.format("Lyn Lua dev server listening on http://%s:%d\n", self.host, self.bound_port))
-    if self.app:studio_panel() then
-      io.stderr:write(string.format("  Lyn Studio: http://%s:%d/_lyn/studio\n", self.host, self.bound_port))
-    end
-    if self.app:admin_panel() then
-      io.stderr:write(string.format("  Lyn Admin:  http://%s:%d/_lyn/admin\n", self.host, self.bound_port))
-    end
-  end
+  if not self.quiet then io.stderr:write(self:banner() .. "\n") end
   local steps = 0
   while self.running do
     self:step(50)
@@ -739,6 +816,7 @@ function M:stop()
   if self.unsub_live then
     self.unsub_live()
     self.unsub_live = nil
+    require("lyn.live.live").count_streams(nil)
   end
   for _, set in ipairs({ self.pending_clients, self.writers, self.sse_clients, self.live_sse_clients }) do
     for _, fd in ipairs(str.keys(set)) do self:close_client(fd) end

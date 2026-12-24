@@ -185,7 +185,7 @@ local function is_valid_date(v)
 end
 
 local function is_numeric_val(v)
-  return str.decimal(v) ~= nil
+  return str.decimal(v) ~= nil and not (type(v) == "string" and v:find("%c")) -- ("12\n" would be stored as it is)
 end
 
 local function is_integer_val(v)

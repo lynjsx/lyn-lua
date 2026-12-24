@@ -6,6 +6,7 @@ local tests_dir = src:match("^(.*)/[^/]+$") or "."
 local root = tests_dir:match("^(.*)/tests$") or (tests_dir == "tests" and ".") or (tests_dir .. "/..")
 package.path = root .. "/lua/?.lua;" .. root .. "/lua/?/init.lua;" .. tests_dir .. "/?.lua;" .. package.path
 
+local close_workspace = require("workspace").open()
 local T = require("harness")
 local port_base = tonumber(os.getenv("LYN_TEST_PORT_BASE") or "")
 if port_base then require("lyn.testing.browser_session").port = port_base + 49 end
@@ -26,6 +27,7 @@ for _, name in ipairs(require("suites")) do
     io.stdout:write(string.format("  %d passed, %d failed (%.1fs cpu)\n", T.passed - p0, T.failed - f0, os.clock() - t0))
   end
 end
+close_workspace()
 if only and ran == 0 then
   io.stderr:write("Unknown suite: " .. only .. "\n")
   os.exit(1)

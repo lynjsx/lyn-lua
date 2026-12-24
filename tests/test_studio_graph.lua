@@ -86,7 +86,7 @@ Context.define("locale", function() return "en" end)
 local function project_dir()
   local dir = fs.mkdtemp("lyn-graph-test")
   write(dir, {
-    ["lyn.json"] = json.encode({ sourceDir = "ui", cacheDir = ".lyn-cache" }),
+    ["lyn.json"] = json.encode({ sources = { "ui" }, cache = ".lyn-cache", bootstrap = "bootstrap.lua" }),
     ["ui/components/card.lynl"] = CARD,
     ["ui/pages/Layout.lynl"] = LAYOUT,
     ["ui/pages/index.lynl"] = INDEX,
@@ -181,7 +181,7 @@ T.test("Studio: Components tab, the shared graph view, and the graph endpoint", 
   t:get("/_lyn/studio/api/graph", { Host = "evil.example" }):assert_status(403)
 
   -- The view is the file every Lyn port carries, inlined as it is
-  local js = assert(fs.read_file(T.root .. "/lua/lyn/dev/studio-graph.js"))
-  T.ok(Studio.page():find(js, 1, true) ~= nil, "studio-graph.js inlined unchanged")
+  local js = assert(fs.read_file(T.root .. "/lua/lyn/dev/ui/studio-graph.js"))
+  T.ok(page.body:find(js, 1, true) ~= nil, "studio-graph.js inlined unchanged")
   fs.rm_rf(dir)
 end)

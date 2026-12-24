@@ -58,9 +58,10 @@ JSX in Lyn Lua feels familiar if you have seen HTML or React, with Lua expressio
 
 - **Parentheses for multi-line JSX**: wrap multi-line JSX expressions in parentheses: `return (<section>...</section>)`.
 - **HTML escaping by default**: `{userInput}` automatically escapes `<`, `>`, `&`, `"`, and `'` to prevent Cross-Site Scripting (XSS).
+- **Comments**: `{/* … */}` in the markup, or a Lua comment (`-- …`, `--[[ … ]]`) in the braces. Nothing of it reaches the page.
 - **No values inside `<script>` (or `<style>`)**: escaping is for HTML, and inside `<script>` the browser reads JavaScript. Text and `{...}` there are HTML-escaped like anywhere else, which doesn't make a value safe JavaScript: `<script>var a = {x}</script>` runs whatever `x` says, and a `\` in a quoted value can end the string early. It also breaks your own code (`"` becomes `&quot;`, `&&` becomes `&amp;&amp;`). This is the same in every Lyn port. Hand data to a script through an attribute, which is escaped correctly, and keep the script itself constant: `<div id="cfg" data-user={user.name}></div>` read with `document.getElementById("cfg").dataset.user`, and the script from a file in `public/` or as `<script html={CONSTANT_JS}></script>`.
 - **Trusted raw HTML**: only when you explicitly have sanitized or trusted HTML (for example rendered Markdown), use `<div html={trustedHtml} />` or `RawHtml.new(str)`. Never pass untrusted user input into `html={...}`.
-- **Conditional rendering**: Lua has no `?:` ternary operator; use Lua's `cond and <Tag /> or nil` (or `or ""`):
+- **Conditional rendering**: write `cond and a or b`, not `cond ? a : b` (many Lua versions have no `?:`, and `a : f(x)` reads as the method call `a:f(x)`). Use Lua's `cond and <Tag /> or nil` (or `or ""`):
 
 ```lua
 {isOpen and <p>Panel is open</p> or nil}
@@ -282,6 +283,8 @@ You can organize complex event logic using top-level `local function name(...) .
 A component may be written on one line (`function Badge(text) return <span class="badge">{text}</span> end`) when its markup is static, as here. A component with state or handlers needs its body on lines of its own, between `function Name(...)` and `end`; with markup on those lines, the compiler stops with `Component X has markup on the same line as ...: put the body on lines of its own` and the line.
 
 ### Important Rule: Top-Level Declarations Only
+
+One `local` can declare several states, each name with a value of its own: `local a, b = state(0), state(1)`. `context()`, `live()` and `call()` need a line of their own.
 
 `state()`, `context()`, `live()`, and `call()` **must** be declared at the top level of a component function — never inside `if`, `for`, or `while` blocks, nor after a `return` that depends on state. The compiler raises a `CompileError` otherwise. (Reading state in an `if` is fine: see [Conditions: `if`](#conditions-if).) Also, reactive variable names cannot collide with a component parameter name. A declaration may span several lines (an options table, say), in a page or in any other component.
 
@@ -509,43 +512,68 @@ for `3`, say), in text bindings and in list rows alike. LuaJIT's `tostring()` an
 way (`%.14g`: `2^53 + 1` is `9.007199254741e+15` on both sides), so a page doesn't change on load. Text that holds a
 different value (a page cached before a change) is brought up to date.
 
+### Text Typed Before the Page Has Started
+
+What a visitor typed or chose in an `<input>` or a `<textarea>` before the page's JavaScript ran, or what the browser
+filled in after a reload, stays, also in markup the browser re-renders, when the server wrote the field for the value the
+state has. The state doesn't know it until an event reports it: the first handler that runs gets it from
+`e.target.value`, and a re-render of that markup before then shows the state again. A `<select>` shows the state from the
+start. A `<textarea value={text}>` keeps a line break at the start of its text.
+
 ## HTML5 Drag-and-Drop
 
 Lyn Lua compiles `onDragStart`, `onDragOver`, `onDrop`, and `onDragEnd` directly to browser DOM listeners with full access to `e.preventDefault()` and `e.dataTransfer`:
 
 ```lua
--- From examples/kanban/ui/pages/index.lynl:
--- On draggable card:
-<article
-  key={t.id}
-  draggable="true"
-  onDragStart={function(e)
-    dragId = t.id
-    if e.dataTransfer then
-      e.dataTransfer.effectAllowed = "move"
-      e.dataTransfer.setData("text/plain", tostring(t.id))
-    end
-  end}
-  onDragEnd={function() dragId = nil; dropCol = nil end}
->
-  {t.title}
-</article>
+-- As in examples/kanban/ui/pages/index.lynl
+function Board(columns, tasks)
+  local cards = tasks
+  local dragId = nil
+  local dropCol = nil
 
--- On drop column:
-<div
-  onDragOver={function(e)
-    e.preventDefault()
-    if e.dataTransfer then e.dataTransfer.dropEffect = "move" end
-    if dropCol ~= col.key then dropCol = col.key end
-  end}
-  onDrop={function(e)
-    e.preventDefault()
-    local rawId = dragId or (e.dataTransfer and tonumber(e.dataTransfer.getData("text/plain")))
-    dragId = nil
-    dropCol = nil
-    if rawId then moveTo(rawId, col.key) end
-  end}
->
+  return <section>
+    {table_map(columns, function(col)
+      return <div
+        key={col.key}
+        class={dropCol == col.key and "column over" or "column"}
+        onDragOver={function(e)
+          e.preventDefault()
+          if dropCol ~= col.key then dropCol = col.key end
+        end}
+        onDrop={function(e)
+          e.preventDefault()
+          local id = dragId or tonumber(e.dataTransfer.getData("text/plain"))
+          dragId = nil
+          dropCol = nil
+          cards = table_map(cards, function(t)
+            if t.id ~= id then return t end
+            return table_merge(t, { status = col.key })
+          end)
+          move_task_card(id, col.key)
+        end}
+      >
+        {table_map(table_filter(cards, function(t) return t.status == col.key end), function(t)
+          return <article
+            key={t.id}
+            draggable="true"
+            onDragStart={function(e)
+              dragId = t.id
+              e.dataTransfer.effectAllowed = "move"
+              e.dataTransfer.setData("text/plain", tostring(t.id))
+            end}
+            onDragEnd={function() dragId = nil; dropCol = nil end}
+          >{t.title}</article>
+        end)}
+      </div>
+    end)}
+  </section>
+end
+
+-- @auth
+function move_task_card(id, status)
+  db("tasks"):where("id", id):update({ status = status })
+  return { ok = true }
+end
 ```
 
 ## Controlling Document Head & Responses (`Page.*`)
@@ -584,7 +612,7 @@ Available helpers in `.lynl` (both SSR and compiled browser JS):
 - `z_index_next("modal")` -> allocates the next stacking value (`501`, `502`, ...) for nested dialogs.
 - `z_index_current("modal")` -> returns the current top value in that layer's stack.
 - `z_index_release("modal", val)` -> pops a closed dialog from the stack.
-- Server config in `bootstrap.lua`: `ZIndex.define("banner", 250)` or `ZIndex.css_vars(":root")` to emit `--z-modal:500;` CSS custom properties.
+- Server config in `app/boot.lua`: `ZIndex.define("banner", 250)` or `ZIndex.css_vars(":root")` to emit `--z-modal:500;` CSS custom properties.
 
 ## Where Does Each Line Run? & What Reaches the Browser?
 

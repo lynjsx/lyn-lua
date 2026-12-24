@@ -1,7 +1,8 @@
 name: tests
 
 # The Lua suite (tests/run.lua: compiler, HTTP, batteries, admin/RBAC, CLI/LSP, demo apps, common hardening) on
-# LuaJIT, plus the browser-runtime tests in Node and a check that runtime/dist is built from runtime/*.js.
+# LuaJIT, the pages of Studio and the Admin Console (tests/js/pages, in Node) and the browser runtime (in Node), and a
+# check that runtime/dist is built from runtime/*.js.
 # Lyn Lua needs LuaJIT (it uses the FFI, bit and jit.util); PUC Lua 5.x can't run it, so there is no 5.x job.
 # The FFI loads libsqlite3 (libsqlite3-dev gives the unversioned .so) and, for PBKDF2, libcrypto (OpenSSL).
 on:
@@ -27,6 +28,9 @@ jobs:
         include:
           # Ubuntu's packaged LuaJIT 2.1 snapshot: the oldest build we claim to support
           - os: ubuntu-latest
+            luajit: distro
+          # The same on ARM64, where the filter of system calls that keeps a component's demo in has other numbers
+          - os: ubuntu-24.04-arm
             luajit: distro
           # The LuaJIT v2.1 rolling branch, built from source at the commit in LUAJIT_V21_COMMIT below: the newest
           - os: ubuntu-latest
@@ -77,6 +81,8 @@ jobs:
           node --version
       - name: live() in several tabs
         run: node tests/live_tabs.mjs
+      - name: Install jsdom (the pages of Studio and the Admin Console run in it)
+        run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Lua tests
         run: luajit tests/run.lua
       - name: Browser runtime tests
@@ -97,13 +103,13 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
-      - run: npm ci --no-audit --no-fund
+      - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: node runtime/build.mjs
       - run: git diff --exit-code -- runtime/dist
 
   coverage:
     # The same suites with every line of lua/lyn counted: fails when a test fails, or when coverage drops below MINIMUM
-    # in tests/coverage.lua (today's coverage rounded down).
+    # in tests/coverage.lua (just under what it was measured at here).
     name: Line coverage
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -111,12 +117,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
       - name: System packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y luajit libsqlite3-dev libssl-dev curl
+          sudo apt-get install -y luajit libsqlite3-dev libssl-dev curl redis-server
+          redis-cli ping
+      - run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Tests with coverage
         shell: bash
+        env:
+          LYN_TEST_REDIS: 127.0.0.1:6379 # the Redis that the package starts: what test_cache.lua does with a real one
         run: luajit tests/coverage.lua | tee coverage.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()

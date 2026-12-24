@@ -245,7 +245,7 @@ end
 
 ## 8. Realtime Auto-Refreshing Board with `live()`
 
-In `bootstrap.lua`, call `Live.watch("tasks")`. In your page, wrap the server query in `live(...)`:
+In `app/boot.lua`, call `Live.watch("tasks")`. In your page, wrap the server query in `live(...)`:
 
 ```lua
 function list_tasks()
@@ -362,7 +362,7 @@ end
 ## 13. Background Job with Live Progress
 
 ```lua
--- In bootstrap.lua:
+-- In app/boot.lua:
 local Queue = require("lyn.queue.queue")
 Queue.register("build_report", function(payload, ctx)
   ctx.progress(20, "Querying rows")
@@ -454,7 +454,7 @@ end
 
 ## Try It Yourself
 
-Copy Snippet #2 (Live Search) and Snippet #3 (Validated Form) into a single `.lynl` page in your starter app, backed by a SQLite table created in `bootstrap.lua`.
+Copy Snippet #2 (Live Search) and Snippet #3 (Validated Form) into a single `.lynl` page in your starter app, backed by a SQLite table created in `app/boot.lua`.
 
 ## Next Steps
 

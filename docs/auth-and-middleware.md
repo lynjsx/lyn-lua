@@ -15,10 +15,10 @@ Security should be built in by default, not bolted on as an afterthought. Lyn Lu
 
 ## 1. Password Hashing & Session Login (`lyn.auth.auth`, `lyn.auth.session`)
 
-Configure `Auth` and `Session` in `bootstrap.lua`:
+Configure `Auth` and `Session` in `app/boot.lua`:
 
 ```lua
--- bootstrap.lua
+-- app/boot.lua
 local Auth = require("lyn.auth.auth")
 local Session = require("lyn.auth.session")
 local Permissions = require("lyn.permissions")
@@ -164,7 +164,7 @@ local Auth = require("lyn.auth.auth")
 local TokenRevocations = require("lyn.auth.token_revocations")
 local fs = require("lyn.util.fs")
 
--- In bootstrap.lua (file-backed so revocations survive restarts):
+-- In app/boot.lua (file-backed so revocations survive restarts):
 Auth.configure({
   revocations = TokenRevocations.new(fs.join(project.root, "storage", "revocations")),
 })
@@ -212,20 +212,20 @@ A verified token can be used again until it expires. Call `Auth.revoke_token(tok
 `lyn.auth.oauth` ships built-in presets for **GitHub**, **Google**, **Discord**, and **Microsoft**, plus custom OpenID Connect (`OAuth.register(...)`). It enforces PKCE `code_challenge_method=S256`, HMAC-signed state cookies (`_lyn_oauth_state`, 10-minute TTL), constant-time state verification, and verified-email checks (`require_verified_email = true` by default).
 
 ```lua
--- bootstrap.lua
+-- app/boot.lua
 local OAuth = require("lyn.auth.oauth")
 local Env = require("lyn.config.env")
 
 OAuth.github({
   client_id = Env.get("GITHUB_CLIENT_ID", ""),
   client_secret = Env.get("GITHUB_CLIENT_SECRET", ""),
-  redirect_uri = Env.get("APP_URL", "http://127.0.0.1:8000") .. "/auth/github/callback",
+  redirect_uri = Env.get("APP_URL", "http://127.0.0.1:8080") .. "/auth/github/callback",
 })
 
 OAuth.google({
   client_id = Env.get("GOOGLE_CLIENT_ID", ""),
   client_secret = Env.get("GOOGLE_CLIENT_SECRET", ""),
-  redirect_uri = Env.get("APP_URL", "http://127.0.0.1:8000") .. "/auth/google/callback",
+  redirect_uri = Env.get("APP_URL", "http://127.0.0.1:8080") .. "/auth/google/callback",
 })
 ```
 
@@ -297,7 +297,7 @@ end
 ### Middleware for Every Request (`project:use`)
 
 ```lua
--- bootstrap.lua
+-- app/boot.lua
 local Cors = require("lyn.http.cors")
 
 return function(project)
@@ -316,7 +316,7 @@ A middleware is a function `function(req, next_fn) ... return next_fn(req) end`,
 ### Middleware for One Route or One Folder (`@middleware`)
 
 ```lua
--- bootstrap.lua
+-- app/boot.lua
 local Attributes = require("lyn.http.attributes")
 
 return function(project)
@@ -337,7 +337,7 @@ end
 
 Write `-- @middleware('members')` above a page, an endpoint or a server function to guard only that one. On a layout it guards the **pages** in the folder, outer layouts first and each name once; the server functions those pages call are routes of their own, so each needs its own guard.
 
-Register named middleware in `bootstrap.lua`, before the first request. A route whose `-- @middleware('name')` was never registered answers `500` and logs `Unknown middleware 'name'`: the guard you wrote is missing, so the route fails closed instead of running unprotected.
+Register named middleware in `app/boot.lua`, before the first request. A route whose `-- @middleware('name')` was never registered answers `500` and logs `Unknown middleware 'name'`: the guard you wrote is missing, so the route fails closed instead of running unprotected.
 
 `Cors.new` checks its options: a misspelled option, or `"*"` (any origin) together with `credentials = true`, raises when the app starts. Origins are compared exactly (scheme, host and port), `null` never matches, and responses carry `Vary: Origin`.
 
@@ -363,7 +363,7 @@ To change one default, add your own `SecurityHeaders` middleware: when the app s
 ```lua
 local SecurityHeaders = require("lyn.http.security_headers")
 
-project:use(SecurityHeaders.new( -- in bootstrap.lua
+project:use(SecurityHeaders.new( -- in app/boot.lua
   { ["Cross-Origin-Opener-Policy"] = "same-origin-allow-popups" },
   { hsts = true } -- your own middleware doesn't read App.new's hsts option, so pass it here
 ))
@@ -428,7 +428,7 @@ In middleware, `req.path` never ends in `/` (except `/` itself), the same as for
 
 `-- @rate_limit` counts per route and client address: other spellings of a path (`/api/x/`) and other path values (`/api/users/2`) share one budget, and an IPv6 `/64` is one address.
 
-Fixed-window rate limiting with atomic POSIX `flock` persistence under `<cacheDir>/ratelimit` (shared across concurrent processes!):
+Fixed-window rate limiting with atomic POSIX `flock` persistence under `<cache>/ratelimit` (shared across concurrent processes!):
 
 ```lua
 local RateLimiter = require("lyn.auth.rate_limiter")
@@ -470,13 +470,13 @@ To call your own internal service on purpose, pass `allow_private = true` on tha
 
 ## Common Mistakes & Troubleshooting
 
-- **Sessions disappear every time you restart the server**: Call `Session.configure({ directory = fs.join(project.root, "storage", "sessions") })` in `bootstrap.lua` and set a stable `APP_KEY` (32+ bytes) in `.env` so HMAC signatures stay valid across restarts!
+- **Sessions disappear every time you restart the server**: Call `Session.configure({ directory = fs.join(project.root, "storage", "sessions") })` in `app/boot.lua` and set a stable `APP_KEY` (32+ bytes) in `.env` so HMAC signatures stay valid across restarts!
 - **`Cors.new: credentials = true needs allowed_origins ...`**: any origin together with cookies would let every website read your visitors' data, so it is an error. List the exact origins. Misspelled options are errors too; `null` never matches.
 - **`Auth.user()` returns `nil` on API requests with a Bearer header**: Remember to call `Auth.use_stateless_token(req)` in a global middleware (or inside the endpoint) for stateless API routes.
 - **Every user was signed out after upgrading, or API tokens stopped working**: tokens from builds before v0.1.0 have no [purpose](#token-purposes). Users sign in again; issue new API tokens. See [Upgrading](upgrading.md).
 - **Sign-in takes seconds**: `libcrypto` isn't loaded; see [Password Hashing Speed](#password-hashing-speed-libcrypto).
 - **A user who changed their password is signed out**: sessions end when the password hash changes. Call `Auth.login(user)` after saving the new hash to keep the current session.
-- **`Unknown middleware '...'` and a `500`**: register the middleware with `Attributes.register_middleware` in `bootstrap.lua`.
+- **`Unknown middleware '...'` and a `500`**: register the middleware with `Attributes.register_middleware` in `app/boot.lua`.
 - **`Invalid cookie value for '...' (encode it first)`**: cookie values can't contain spaces, `;`, `,`, quotes or control characters. Encode them, for example with `require("lyn.util.crypto").base64url_encode(value)`.
 - **`Outbound request to private/loopback ... is blocked`**: the host is internal. Pass `allow_private = true` for a service you trust.
 - **All visitors share one rate limit behind a proxy**: set [`trusted_proxies`](#running-behind-a-proxy-trusted_proxies).

@@ -32,40 +32,33 @@ local LIMITS = {
   { 0, 23 }, -- hour
   { 1, 31 }, -- day of month
   { 1, 12 }, -- month
-  { 0, 6 },  -- day of week (0=Sunday, 7=Sunday)
+  { 0, 7 },  -- day of week (0 and 7 are Sunday)
 }
 
 local function parse_field(field, min_v, max_v, is_dow)
   local allowed = {}
-  for part in field:gmatch("[^,]+") do
-    local base, step_s = part:match("^([^/]+)/?(%d*)$")
-    if not base then error("Invalid cron field segment: " .. part) end
+  local function invalid(what, part) error("Invalid cron expression: " .. what .. " '" .. part .. "'", 0) end
+  for part in (field .. ","):gmatch("([^,]*),") do
+    local base, slash, step_s = part:match("^([^/]+)(/?)(%d*)$")
+    if not base or (slash ~= "") ~= (step_s ~= "") then invalid("can't read", part) end
     local step = step_s ~= "" and tonumber(step_s) or 1
-    if not step or step < 1 then error("Invalid cron step: " .. part) end
+    if step < 1 then invalid("a step of nothing in", part) end
 
     local lo, hi
     if base == "*" then
-      lo, hi = min_v, max_v
+      lo, hi = min_v, is_dow and 6 or max_v
     elseif base:find("-", 1, true) then
       local a, b = base:match("^(%d+)%-(%d+)$")
       lo, hi = tonumber(a), tonumber(b)
-      if not lo or not hi then error("Invalid cron range: " .. part) end
+      if not lo or not hi then invalid("no range of numbers:", part) end
     else
-      lo = tonumber(base)
-      if not lo then error("Invalid cron value: " .. part) end
+      lo = base:match("^%d+$") and tonumber(base)
+      if not lo then invalid("not a number:", part) end
       hi = step_s ~= "" and max_v or lo
     end
 
-    if is_dow and lo == 7 then lo = 0 end
-    if is_dow and hi == 7 then hi = 7 end
-    local max_check = is_dow and 7 or max_v
-    if lo < min_v or hi > max_check or lo > hi then
-      error("Cron value out of range: " .. part)
-    end
-    for v = lo, hi, step do
-      local norm = (is_dow and v == 7) and 0 or v
-      allowed[norm] = true
-    end
+    if lo < min_v or hi > max_v or lo > hi then invalid("out of range:", part) end
+    for v = lo, hi, step do allowed[is_dow and v % 7 or v] = true end
   end
   return allowed
 end
@@ -76,7 +69,7 @@ function M.parse(expr)
   local parts = {}
   for p in resolved:gmatch("%S+") do parts[#parts + 1] = p end
   if #parts ~= 5 then
-    error("Cron expression must have 5 fields: " .. raw)
+    error("Cron expression must have 5 fields: " .. raw, 0)
   end
   local fields = {}
   for i = 1, 5 do
@@ -88,6 +81,22 @@ function M.parse(expr)
     day_star = parts[3]:sub(1, 1) == "*" or parts[5]:sub(1, 1) == "*",
     fixed_time = parts[1]:sub(1, 1) ~= "*" and parts[2]:sub(1, 1) ~= "*",
   }, M)
+end
+
+local ZONES = { "/usr/share/zoneinfo", "/usr/lib/zoneinfo", "/usr/share/lib/zoneinfo", "/etc/zoneinfo" }
+
+-- Whether this computer knows a time zone: a name of its zone files, or a rule such as "CET-1CEST". The C library takes
+-- any other text for UTC, without a word.
+function M.is_zone(tz)
+  if type(tz) ~= "string" or tz:find("%c") or tz:find("..", 1, true) then return false end
+  tz = tz:gsub("^:", "")
+  if tz == "UTC" or tz == "GMT" or tz:find("^%a%a%a+[+-]?%d") or tz:find("^<[%w+-]+>[+-]?%d") then return true end
+  local fs = require("lyn.util.fs")
+  if tz:sub(1, 1) == "/" then return fs.is_file(tz) end
+  for _, dir in ipairs({ fs.getenv("TZDIR") or "", unpack(ZONES) }) do
+    if dir ~= "" and tz ~= "" and fs.is_file(dir .. "/" .. tz) then return true end
+  end
+  return false
 end
 
 -- Runs fn() with the process time zone set to `tz` (TZ + tzset), restoring it afterwards.
@@ -124,11 +133,7 @@ M.offset_at = offset_at
 
 function M:matches_wall_clock(minute, hour, day, month, weekday)
   local f = self.fields
-  if not (f[1][minute] and f[2][hour] and f[4][month]) then return false end
-  if self.day_star then
-    return f[3][day] == true and f[5][weekday] == true
-  end
-  return f[3][day] == true or f[5][weekday] == true
+  return f[1][minute] == true and f[2][hour] == true and self:matches_day(day, month, weekday)
 end
 
 -- Offset change in the 3 hours up to ts (Vixie cron's window): { at, delta, offset_before } or nil.
@@ -172,15 +177,33 @@ function M:is_due(ts, tz)
   end)
 end
 
+-- Whether the entry can match in some minute of this day
+function M:matches_day(day, month, weekday)
+  local f = self.fields
+  if not f[4][month] then return false end
+  if self.day_star then return f[3][day] == true and f[5][weekday] == true end
+  return f[3][day] == true or f[5][weekday] == true
+end
+
+local FOUR_YEARS = 1461 * 86400 -- the 29th of February comes back within them
+
+-- The next minute after from_ts that is_due() says yes to, within four years; nil when there is none
 function M:next_run_date(from_ts, tz)
   local ts = (from_ts or os.time())
   -- Advance to start of next minute
   ts = ts - (ts % 60) + 60
+  local last = ts + FOUR_YEARS
   return M.with_zone(tz, function()
-    -- Scan up to 1 year (527040 minutes)
-    for _ = 1, 527040 do
+    while ts <= last do
       if self:is_due(ts) then return ts end
-      ts = ts + 60
+      local l = os.date("*t", ts)
+      local midnight = ts + 86400 - (l.hour * 3600 + l.min * 60 + l.sec)
+      -- A day that can't match is skipped whole, unless the clocks change in it
+      if not self:matches_day(l.day, l.month, l.wday - 1) and offset_at(ts) == offset_at(midnight) then
+        ts = midnight
+      else
+        ts = ts + 60
+      end
     end
     return nil
   end)

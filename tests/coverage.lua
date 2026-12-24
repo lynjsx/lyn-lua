@@ -1,11 +1,14 @@
 #!/usr/bin/env luajit
--- Exact LuaJIT bytecode line-coverage runner for Lyn Lua.
--- Installs debug.sethook("l") BEFORE loading any lyn.* module and fails when the total is under MINIMUM (only the lines
--- this process runs count, not those of the programs the tests start).
+-- Which lines of lua/lyn the tests run: LuaJIT's own bytecode says which lines there are, a debug hook which ran, in
+-- this process and in the programs the tests start (`lynlua serve`, workers, a component's demo), which get the hook
+-- through LUA_INIT (tests/coverage_hook.lua).
 --
--- Usage: luajit tests/coverage.lua [suite] [--min=PCT]
---   --min=PCT  fail below this many percent (default: MINIMUM, what CI asks for)
-local MINIMUM = 89
+-- Usage: luajit tests/coverage.lua [suite] [--min=PCT] [--hits=DIR] [--report]
+--   --min=PCT   fail below this many percent (default: MINIMUM, what CI asks for)
+--   --hits=DIR  keep the lines that ran in this folder, so that suites can run side by side and add to it
+--   --report    run nothing: only report what is in --hits=DIR
+local MINIMUM = 97.7
+
 jit.off()
 
 local jutil = require("jit.util")
@@ -19,29 +22,49 @@ package.path = abs_root .. "/lua/?.lua;" .. abs_root .. "/lua/?/init.lua;" .. ab
 local lua_root = abs_root .. "/lua/lyn/"
 local lua_root_at = "@" .. lua_root
 
--- Collect line hits keyed by normalized file path
-local hits = {}
-local function line_hook(_, line)
-  local src = debug.getinfo(2, "S").source
-  if src:sub(1, #lua_root_at) == lua_root_at then
-    local f = src:sub(2)
-    local t = hits[f]
-    if not t then t = {}; hits[f] = t end
-    t[line] = true
+local only, min_pct, hits_dir, report_only = nil, MINIMUM, nil, false
+for _, a in ipairs(arg) do
+  min_pct = tonumber(a:match("^%-%-min=([%d%.]+)$")) or min_pct
+  hits_dir = a:match("^%-%-hits=(.+)$") or hits_dir
+  report_only = report_only or a == "--report"
+  if a:sub(1, 2) ~= "--" then only = a end
+end
+local function sh(command)
+  local pipe = io.popen(command)
+  local out = pipe:read("*a")
+  pipe:close()
+  return out
+end
+local temporary = not hits_dir
+hits_dir = hits_dir or sh("mktemp -d"):match("[^\n]+")
+
+if not report_only then
+  local ffi = require("ffi")
+  ffi.cdef("int setenv(const char *name, const char *value, int overwrite);")
+  ffi.C.setenv("LYN_COVERAGE_DIR", hits_dir, 1)
+  ffi.C.setenv("LYN_COVERAGE_ROOT", abs_root, 1)
+  ffi.C.setenv("LUA_INIT", "@" .. abs_root .. "/tests/coverage_hook.lua", 1)
+  dofile(abs_root .. "/tests/coverage_hook.lua")
+end
+
+local close_workspace = require("workspace").open()
+local T = require("harness")
+
+-- A program that gets only the environment named for it (a component's demo) needs to be told
+if not report_only then
+  local Process = require("lyn.util.process")
+  local spawn_apart = Process.spawn_apart
+  function Process.spawn_apart(argv, opts)
+    local env = {}
+    for name, value in pairs(opts.env or {}) do env[name] = value end
+    for _, name in ipairs({ "LUA_INIT", "LYN_COVERAGE_DIR", "LYN_COVERAGE_ROOT" }) do env[name] = os.getenv(name) end
+    opts.env = env
+    return spawn_apart(argv, opts)
   end
 end
 
-debug.sethook(line_hook, "l")
+local suites = report_only and {} or require("suites")
 
-local T = require("harness")
-
-local suites = require("suites")
-
-local only, min_pct = nil, MINIMUM
-for _, a in ipairs(arg) do
-  local m = a:match("^%-%-min=([%d%.]+)$")
-  if m then min_pct = tonumber(m) else only = a end
-end
 for _, name in ipairs(suites) do
   if not only or only == name then
     io.stdout:write("Running " .. name .. "...\n")
@@ -55,6 +78,20 @@ for _, name in ipairs(suites) do
 end
 
 debug.sethook()
+close_workspace()
+
+-- file -> line -> true, of every process that ran
+local hits = {}
+for name in sh("ls '" .. hits_dir .. "'"):gmatch("[^\n]+") do
+  for line in io.lines(hits_dir .. "/" .. name) do
+    local file, number = line:match("^(.*):(%d+)$")
+    if file then
+      hits[file] = hits[file] or {}
+      hits[file][tonumber(number)] = true
+    end
+  end
+end
+if temporary then sh("find '" .. hits_dir .. "' -name '*.hits' -exec unlink {} ';'; rmdir '" .. hits_dir .. "'") end
 
 -- Discover all lua/lyn/**/*.lua files
 local files = {}
@@ -93,7 +130,7 @@ local low_files = {}
 io.stdout:write("\n=== Lyn Lua Line Coverage Report ===\n")
 for _, file in ipairs(files) do
   local exec = exec_lines_of(file)
-  local fhits = hits[file] or {}
+  local fhits = hits[file:sub(#abs_root + 2)] or {}
   local total, hit = 0, 0
   local missed = {}
   for l in pairs(exec) do
@@ -119,9 +156,8 @@ if #low_files > 0 then
   io.stdout:write("\nMissed lines:\n")
   for _, lf in ipairs(low_files) do
     local shown = {}
-    for i = 1, math.min(20, #lf.missed) do shown[i] = tostring(lf.missed[i]) end
-    local more = #lf.missed > 20 and (" ... +" .. (#lf.missed - 20)) or ""
-    io.stdout:write(string.format("  %-48s %5.1f%%  missed: %s%s\n", lf.rel, lf.pct, table.concat(shown, ","), more))
+    for i = 1, #lf.missed do shown[i] = tostring(lf.missed[i]) end
+    io.stdout:write(string.format("  %-48s %5.1f%%  missed: %s\n", lf.rel, lf.pct, table.concat(shown, ",")))
   end
 end
 

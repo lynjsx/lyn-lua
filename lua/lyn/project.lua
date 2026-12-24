@@ -6,9 +6,11 @@ local str = require("lyn.util.str")
 local crypto = require("lyn.util.crypto")
 local FileCompiler = require("lyn.compiler.file_compiler")
 local CompileError = require("lyn.compiler.compile_error")
+local SourceFile = require("lyn.compiler.source_file")
 local RouteTable = require("lyn.routing.route_table")
 local ComponentRegistry = require("lyn.runtime.component_registry")
 local ServerRegistry = require("lyn.runtime.server_registry")
+local ProjectConfig = require("lyn.config.project_config")
 local Version = require("lyn.version")
 
 local M = {}
@@ -25,66 +27,29 @@ function M.find_config(start_dir)
   end
 end
 
-function M.from_config(lyn_json_path)
-  local cfg_path = lyn_json_path
-  if fs.is_dir(cfg_path) then
-    cfg_path = fs.join(cfg_path, "lyn.json")
-  end
-  local raw = assert(fs.read_file(cfg_path), "Cannot read lyn.json at " .. tostring(cfg_path))
-  local cfg = json.decode_strict(raw)
-  local base_path = fs.realpath(fs.dirname(cfg_path)) or fs.dirname(cfg_path)
-
-  local sources = {}
-  if type(cfg.sources) == "table" then
-    if str.is_list(cfg.sources) then
-      for _, dir in ipairs(cfg.sources) do
-        sources[fs.join(base_path, dir)] = dir
-      end
-    else
-      for dir, ns in pairs(cfg.sources) do
-        sources[fs.join(base_path, dir)] = ns
-      end
-    end
-  elseif type(cfg.sourceDir) == "string" and cfg.sourceDir ~= "" then
-    sources[fs.join(base_path, cfg.sourceDir)] = cfg.sourceDir
-  else
-    sources[fs.join(base_path, "ui")] = "ui"
-  end
-
-  local pages_dir = nil
-  if cfg.pages ~= false then
-    if type(cfg.pages) == "string" and cfg.pages ~= "" then
-      pages_dir = fs.join(base_path, cfg.pages)
-    else
-      local first_src = next(sources)
-      if first_src then
-        local p_lower = fs.join(first_src, "pages")
-        local p_upper = fs.join(first_src, "Pages")
-        pages_dir = fs.is_dir(p_upper) and p_upper or p_lower
-      end
-    end
-  end
-
-  local public_dir = (cfg.public or cfg.publicDir) and fs.join(base_path, cfg.public or cfg.publicDir) or fs.join(base_path, "public")
-  local cache_dir = fs.join(base_path, cfg.cache or cfg.cacheDir or ".lyn-cache")
-  local bootstrap_file = nil
-  if type(cfg.bootstrap) == "string" and cfg.bootstrap ~= "" then
-    bootstrap_file = fs.join(base_path, cfg.bootstrap)
-  elseif fs.is_file(fs.join(base_path, "bootstrap.lua")) then
-    bootstrap_file = fs.join(base_path, "bootstrap.lua")
-  end
-
+local function open_project(base_path, cfg_path)
+  local c = ProjectConfig.resolve(base_path, cfg_path)
+  local sources = {} -- abs folder -> its path from the root
+  for _, dir in ipairs(c.sources) do sources[dir] = fs.relpath(dir, base_path) end
   return setmetatable({
     root = base_path,
     base_path = base_path,
     config_path = cfg_path,
-    config = cfg,
+    config = c.values,
+    config_problems = c.problems, -- wrong keys of lyn.json: `lynlua check` fails, the app runs with the defaults
+    name = c.name,
+    port = c.port,
     sources = sources,
-    pages_dir = pages_dir,
-    public_dir = fs.is_dir(public_dir) and public_dir or nil,
-    cache_dir = cache_dir,
-    navigation = cfg.navigation or "spa",
-    bootstrap_file = bootstrap_file,
+    source_list = c.sources,
+    pages_dir = c.pages,
+    components_dir = c.components,
+    public_dir = c.public,
+    cache_dir = c.cache,
+    database_file = c.database,
+    migrations_dir = c.migrations,
+    navigation = c.navigation,
+    extension = c.extension, -- of the files the generators write, without the dot
+    bootstrap_file = c.bootstrap,
     last_compile_info = nil,
     _booted = false,
     _frozen = false,
@@ -99,67 +64,47 @@ function M.from_config(lyn_json_path)
   }, M)
 end
 
+function M.from_config(lyn_json_path)
+  local cfg_path = lyn_json_path
+  if fs.is_dir(cfg_path) then
+    cfg_path = fs.join(cfg_path, "lyn.json")
+  end
+  return open_project(fs.realpath(fs.dirname(cfg_path)) or fs.dirname(cfg_path), cfg_path)
+end
+
+-- The project in a folder; without a lyn.json, with the defaults
 function M.new(dir)
   local base_path = fs.realpath(dir) or fs.normalize(dir)
   local cfg_path = fs.join(base_path, "lyn.json")
-  if fs.is_file(cfg_path) then return M.from_config(cfg_path) end
-  local ui_dir = fs.is_dir(fs.join(base_path, "ui")) and fs.join(base_path, "ui") or base_path
-  local pages_dir = fs.is_dir(fs.join(ui_dir, "pages")) and fs.join(ui_dir, "pages") or nil
-  local public_dir = fs.join(base_path, "public")
-  local boot_f = fs.join(base_path, "bootstrap.lua")
-  return setmetatable({
-    root = base_path,
-    base_path = base_path,
-    config_path = nil,
-    config = {},
-    sources = { [ui_dir] = "ui" },
-    pages_dir = pages_dir,
-    public_dir = fs.is_dir(public_dir) and public_dir or nil,
-    cache_dir = fs.join(base_path, ".lyn-cache"),
-    navigation = "spa",
-    bootstrap_file = fs.is_file(boot_f) and boot_f or nil,
-    last_compile_info = nil,
-    _booted = false,
-    _frozen = false,
-    _files = {},
-    _compiled = {},
-    _mtimes = {},
-    _compiled_to_src = {},
-    _recompiled = {},
-    _problems = {},
-    _routes = RouteTable.new(),
-    _loaded_chunks = {},
-  }, M)
+  return open_project(base_path, fs.is_file(cfg_path) and cfg_path or nil)
 end
 
 function M:base_dir() return self.base_path end
 function M:cache_path() return self.cache_dir end
 function M:navigation_mode() return self.navigation end
 function M:source_dirs() return self.sources end
-function M:source_dir() local d = next(self.sources); return d or fs.join(self.base_path, "ui") end
+function M:source_dir() return self.source_list[1] or fs.join(self.base_path, "ui") end
 function M:public_path() return self.public_dir end
 function M:pages_path() return self.pages_dir end
 function M:files() return self._files end
 function M:source_files() return self._files end
-function M:components()
-  local out = {}
-  for _, comp in pairs(self._compiled) do
-    for _, c in ipairs(comp.components or {}) do
-      out[c.fqn or c.name] = c
-    end
-  end
-  return out
-end
 function M:build()
   local t0 = fs.hrtime_ms()
   self:refresh()
   local dur = math.floor((fs.hrtime_ms() - t0) * 100) / 100
-  local count = #self._files
-  self.last_compile_info = { compiledFiles = count, durationMs = dur, time = os.date("%H:%M:%S") }
-  return { compiled_files = count, duration_ms = dur, problems = self._problems }
+  return { compiled_files = #self._files, duration_ms = dur, problems = self:all_problems() }
 end
 function M:recompiled() return self._recompiled end
 function M:problems() return self._problems end
+
+-- problems(), and the wrong keys of lyn.json: the app runs without those, but `lynlua check` and a build don't pass
+function M:all_problems()
+  local out = {}
+  for _, list in ipairs({ self.config_problems, self._problems }) do
+    for _, p in ipairs(list) do out[#out + 1] = p end
+  end
+  return out
+end
 function M:routes() return self._routes end
 
 function M:display(abs_path)
@@ -182,8 +127,8 @@ end
 
 -- Loads the project's .env into the environment. Variables that are already set (the real environment of the
 -- process, or an earlier Env.load/Env.set) win; the file never overrides them. App.new calls this before it reads
--- any setting, and boot() before bootstrap.lua runs, so APP_KEY, LYN_ENV and the LYN_* options work from .env.
--- Calling it again (or Env.load on the same file in bootstrap.lua) changes nothing.
+-- any setting, and boot() before app/boot.lua runs, so APP_KEY, LYN_ENV and the LYN_* options work from .env.
+-- Calling it again (or Env.load on the same file in app/boot.lua) changes nothing.
 function M:load_env()
   if self._env_loaded then return self._env_path end
   self._env_loaded = true
@@ -195,36 +140,59 @@ function M:load_env()
   return self._env_path
 end
 
+-- The app's own modules: require("app.models.post"), or require("models.post") for one in app/
+function M:add_module_paths()
+  for _, p in ipairs({ self.base_path .. "/?.lua", self.base_path .. "/?/init.lua", self.base_path .. "/app/?.lua" }) do
+    if not package.path:find(p, 1, true) then package.path = p .. ";" .. package.path end
+  end
+end
+
+-- fn(), whose errors name the line of the bootstrap file that led to them: "app/boot.lua:7: file is not a database"
+local function naming_line(shown, fn)
+  local pattern = fs.basename(shown):gsub("%p", "%%%0") .. ":(%d+): "
+  local ok, res = xpcall(fn, function(e)
+    local message = type(e) == "table" and e.message or e
+    if type(message) ~= "string" then return e end
+    local line = message:match("^[^\n:]*" .. pattern)
+    if line then
+      message = message:gsub("^[^\n:]*" .. pattern, "") -- (Lua shortens a long path in front)
+    else
+      line = debug.traceback("", 2):match(pattern .. "in ")
+      message = message:gsub("^[^\n:]*lua/lyn/[%w_/]+%.lua:%d+: ", "") -- a place in Lyn's own files says nothing
+    end
+    if line then message = shown .. ":" .. line .. ": " .. message end
+    if type(e) ~= "table" then return message end
+    e.message = message
+    return e
+  end)
+  if not ok then error(res, 0) end
+end
+
 function M:boot()
   if self._booted then return end
   self:load_env()
   self._booted = true
-  -- Ensure project root and lua/ are on package.path for bootstrap.lua requires
-  local add_paths = {
-    self.base_path .. "/?.lua",
-    self.base_path .. "/?/init.lua",
-    self.base_path .. "/app/?.lua",
-  }
-  for _, p in ipairs(add_paths) do
-    if not package.path:find(p, 1, true) then
-      package.path = p .. ";" .. package.path
-    end
-  end
+  self:add_module_paths()
   if self.bootstrap_file and fs.is_file(self.bootstrap_file) then
     local chunk, err = loadfile(self.bootstrap_file, "t")
-    if not chunk then error("Bootstrap syntax error (" .. self.bootstrap_file .. "): " .. tostring(err)) end
+    if not chunk then error("Bootstrap syntax error (" .. self:display(self.bootstrap_file) .. "): " .. tostring(err), 0) end
     setfenv(chunk, require("lyn.runtime.helpers").script_scope())
     require("lyn.permissions").for_startup(function()
-      local ret = chunk(self)
-      if type(ret) == "function" then ret(self) end
+      naming_line(self:display(self.bootstrap_file), function()
+        local ret = chunk(self)
+        if type(ret) == "function" then ret(self) end
+      end)
     end)
+  end
+  -- lyn.json's "database", when the bootstrap connected none: opened (and created) by the first query
+  local Db = require("lyn.db.db")
+  if self.database_file and not Db.has_connection() then
+    Db.register("sqlite:" .. self.database_file, { wal = true })
   end
 end
 
 function M:module_prefix_for(abs_path)
-  local rel = self:display(abs_path)
-  local no_ext = rel:gsub("%.lynl$", ""):gsub("%.lyn$", "")
-  return (no_ext:gsub("[/\\]+", "."))
+  return (SourceFile.without_extension(self:display(abs_path)):gsub("[/\\]+", "."))
 end
 
 function M:discover_files()
@@ -232,8 +200,8 @@ function M:discover_files()
   local seen = {}
   for src_dir in pairs(self.sources) do
     if fs.is_dir(src_dir) then
-      for _, f in ipairs(fs.walk(src_dir, { extensions = { lynl = true } })) do
-        if not seen[f] then
+      for _, f in ipairs(fs.walk(src_dir, { extensions = SourceFile.SET })) do
+        if not seen[f] and SourceFile.is(f) then
           seen[f] = true
           found[#found + 1] = f
         end
@@ -244,19 +212,27 @@ function M:discover_files()
   return found
 end
 
-function M:compile_file(abs_path, global_fns, global_comps)
+-- names: { functions, components } of the whole app, name -> fqn
+local function compile_with(self, abs_path, src, names)
+  return FileCompiler.compile(src, {
+    path = self:display(abs_path),
+    module_prefix = self:module_prefix_for(abs_path),
+    resolve_server_fn = function(name) return names.functions[name] end,
+    resolve_component = function(name) return names.components[name] end,
+  })
+end
+
+function M:compile_file(abs_path, names)
+  names = names or { functions = {}, components = {} }
   local src = assert(fs.read_file(abs_path), "Cannot read " .. abs_path)
   local prefix = self:module_prefix_for(abs_path)
-  local compiled = FileCompiler.compile(src, {
-    path = self:display(abs_path),
-    module_prefix = prefix,
-    resolve_server_fn = function(name) return global_fns and global_fns[name] or nil end,
-    resolve_component = function(name) return global_comps and global_comps[name] or nil end,
-  })
+  local compiled = compile_with(self, abs_path, src, names)
   -- Write compiled Lua file into .lyn-cache/compiled/
   local compiled_dir = fs.join(self.cache_dir, "compiled")
   fs.mkdir_p(compiled_dir)
   local slug = prefix:gsub("[^A-Za-z0-9_]", "_")
+  -- (Card.lynl and Card.llua: two files, also while one is renamed to the other)
+  if SourceFile.extension(abs_path) ~= SourceFile.EXTENSIONS[1] then slug = slug .. "." .. (SourceFile.extension(abs_path) or "lua") end
   local hash8 = crypto.sha256(src):sub(1, 10)
   local out_path = fs.join(compiled_dir, slug .. "." .. hash8 .. ".lua")
   fs.write_atomic(out_path, compiled.lua_code)
@@ -266,10 +242,68 @@ function M:compile_file(abs_path, global_fns, global_comps)
   return compiled
 end
 
+-- Compiles `source` as the file `abs_path` of this project would be, without writing anything: it may use the app's
+-- other components and functions. Raises a CompileError when it doesn't compile here, or has a name another file has.
+-- Call refresh() first.
+function M:compile_source(abs_path, source)
+  local names, where = { functions = {}, components = {} }, {}
+  local own = self:display(abs_path)
+  for _, c in pairs(self._compiled) do
+    if c.path ~= own then
+      for _, f in ipairs(c.functions) do names.functions[f.name], where[f.name] = f.fqn, c.path end
+      for _, f in ipairs(c.components) do names.components[f.name], where[f.name] = f.fqn, c.path end
+    end
+  end
+  for _, fqn in ipairs(self._wrappers or {}) do where[fqn:match("[^%.]+$")] = nil end -- (found by file, not by name)
+  local compiled = compile_with(self, abs_path, source, names)
+  for _, list in ipairs({ compiled.components, compiled.functions }) do
+    for _, f in ipairs(list) do
+      if where[f.name] then
+        error(CompileError.new("This app already has a " .. (f.name:find("^%u") and "component" or "function")
+          .. " called " .. f.name .. ", in " .. where[f.name] .. ": names are shared by the whole app", own, f.line or 1, 1), 0)
+      end
+    end
+  end
+  return compiled
+end
+
+-- Adds a source file to the project, or replaces one with opts.overwrite. A file the app can't be built with (see
+-- compile_source; or a page at a URL that is taken) isn't kept. Never writes through a symbolic link: that would change
+-- a file somewhere else. opts.what is what messages call it.
+function M:add_file(path, source, opts)
+  opts = opts or {}
+  local what = opts.what or "File"
+  self:refresh()
+  if fs.is_symlink(path) then error(path .. " is a symbolic link; not writing through it", 0) end
+  local before = fs.is_file(path) and fs.read_file(path) or nil
+  if before and not opts.overwrite then
+    error(what .. " already exists: " .. path .. " (pass --force to overwrite)", 0)
+  end
+  self:compile_source(path, source)
+  local known = {}
+  for _, p in ipairs(self._problems) do known[tostring(p)] = true end
+
+  if not fs.mkdir_p(fs.dirname(path)) then error("Cannot create " .. fs.dirname(path), 0) end
+  local ok
+  if before then ok = fs.write_atomic(path, source) else ok = fs.write_new_file(path, source) end
+  if not ok then
+    -- (of two at the same time, one creates it)
+    if not before and fs.lstat(path) then error(what .. " already exists: " .. path .. " (pass --force to overwrite)", 0) end
+    error("Cannot write " .. path, 0)
+  end
+  self:refresh()
+  for _, p in ipairs(self._problems) do
+    if not known[tostring(p)] then
+      if before then fs.write_atomic(path, before) else fs.remove(path) end
+      self:refresh()
+      error("The " .. what:lower():match("%a+$") .. " would not work here, so it was not kept: " .. tostring(p), 0)
+    end
+  end
+end
+
 -- Convert page file relative path under pages_dir to URL path (e.g. Products/Show.lynl -> /products/show/{param})
 local function page_url_for(rel_under_pages, params)
-  local no_ext = rel_under_pages:gsub("%.lynl$", "")
-  local segs = str.split(no_ext, "/")
+  local segs = str.split(SourceFile.without_extension(rel_under_pages), "/")
   local parts = {}
   for i, seg in ipairs(segs) do
     local slug = str.snake_case(seg):gsub("_", "-")
@@ -293,7 +327,7 @@ local function page_url_for(rel_under_pages, params)
 end
 
 -- Middleware for every request of this app (pages, endpoints, server functions, live updates, files in public/),
--- from bootstrap.lua: functions (req, next_fn) or tables with :handle(req, next_fn). The first one is the outermost.
+-- from app/boot.lua: functions (req, next_fn) or tables with :handle(req, next_fn). The first one is the outermost.
 function M:use(...)
   self.middlewares = self.middlewares or {}
   for i = 1, select("#", ...) do
@@ -330,15 +364,25 @@ function M:rebuild_routes()
   -- Pass 1: find Layout.lynl / layout.lynl and NotFound.lynl / not_found.lynl
   if self.pages_dir and fs.is_dir(self.pages_dir) then
     local pages_real = fs.realpath(self.pages_dir) or self.pages_dir
+    local only = {} -- "layouts <folder>" -> the file
     for _, abs in ipairs(self._files) do
       local comp = self._compiled[abs]
       if comp then
         local abs_real = fs.realpath(abs) or abs
         if str.starts_with(abs_real, pages_real .. "/") then
           local rel = abs_real:sub(#pages_real + 2)
-          local base_low = fs.basename(rel, ".lynl"):lower()
+          local base_low = SourceFile.name(rel):lower()
           local dir_key = fs.dirname(rel)
           if dir_key == "." then dir_key = "" end
+          -- A folder has one layout and one 404 page: which of two files counted would be a matter of their names
+          local kind = base_low == "layout" and "layouts" or (base_low == "notfound" or base_low == "not_found") and "404 pages"
+          local place = kind and kind .. " " .. dir_key
+          if place and only[place] then
+            self:add_problem("Two " .. kind .. " are in " .. fs.dirname(comp.path) .. ": " .. only[place] .. " and " .. comp.path
+              .. ". A folder has one: remove the other", comp.path)
+          elseif place then
+            only[place] = comp.path
+          end
           if base_low == "layout" and comp.components[1] then
             layouts_by_dir[dir_key] = comp.components[1].fqn
           elseif (base_low == "notfound" or base_low == "not_found") and comp.components[1] then
@@ -390,7 +434,7 @@ function M:rebuild_routes()
       local abs_real = fs.realpath(abs) or abs
       local in_pages = pages_real and str.starts_with(abs_real, pages_real .. "/")
       local rel = in_pages and abs_real:sub(#pages_real + 2) or nil
-      local base_low = rel and fs.basename(rel, ".lynl"):lower() or ""
+      local base_low = rel and SourceFile.name(rel):lower() or ""
 
       -- Register explicit @route endpoints
       for _, r in ipairs(comp.routes) do
@@ -426,7 +470,7 @@ function M:rebuild_routes()
           end
         end
         if not had_explicit then
-          local expected = str.pascal_case(fs.basename(rel, ".lynl")):lower()
+          local expected = str.pascal_case(SourceFile.name(rel)):lower()
           local main_c = nil
           for _, c in ipairs(comp.components) do
             if c.name ~= "Layout" and c.name:lower() == expected then main_c = c; break end
@@ -577,7 +621,7 @@ M.lua_error_at = lua_error_at
 
 function M:load_compiled(comp)
   if not comp or not comp.cache_path then return end
-  local code = fs.read_file(comp.cache_path) or ""
+  local code = fs.read_file(comp.cache_path) or comp.lua_code -- (a cache folder that can't be written to)
   -- Named after the .lynl file (and text only: bytecode can crash the VM), so Lua's errors and tracebacks point at
   -- the source, not at the cache
   local chunk, err = load(code, "@" .. comp.path, "t")
@@ -599,13 +643,14 @@ function M:refresh(force)
     return self._recompiled
   end
 
+  self:add_module_paths() -- (`check` and `build` compile without running the bootstrap)
+  local t0 = fs.hrtime_ms()
   local files = self:discover_files()
   self._files = files
   self._recompiled = {}
 
   -- Pre-scan file declarations so cross-file server functions and components resolve cleanly
-  local global_fns = {}
-  local global_comps = {}
+  local names = { functions = {}, components = {} }
   local need_compile = {}
 
   -- What each file declares, kept while its mtime and size stay the same (DC-23: reading and hashing every file on
@@ -632,9 +677,9 @@ function M:refresh(force)
     for _, fn_name in ipairs(scan.decls) do
       local fqn = scan.prefix .. "." .. fn_name
       if fn_name:sub(1, 1):match("[A-Z]") then
-        global_comps[fn_name] = fqn
+        names.components[fn_name] = fqn
       else
-        global_fns[fn_name] = fqn
+        names.functions[fn_name] = fqn
       end
     end
     if force or self._mtimes[abs] ~= scan.sig or not self._compiled[abs] then
@@ -658,8 +703,10 @@ function M:refresh(force)
   -- Remove deleted files from cache
   local current_set = {}
   for _, abs in ipairs(files) do current_set[abs] = true end
-  for abs in pairs(self._compiled) do
+  for abs, compiled in pairs(self._compiled) do
     if not current_set[abs] then
+      fs.remove(compiled.cache_path)
+      self._compiled_to_src[compiled.cache_path] = nil
       self._compiled[abs] = nil
       self._mtimes[abs] = nil
       self._loaded_chunks[abs] = nil
@@ -668,7 +715,7 @@ function M:refresh(force)
 
   for _, abs in ipairs(files) do
     if need_compile[abs] then
-      local ok, res = pcall(self.compile_file, self, abs, global_fns, global_comps)
+      local ok, res = pcall(self.compile_file, self, abs, names)
       if ok then
         self._compiled[abs] = res
         self._mtimes[abs] = need_compile[abs]
@@ -702,13 +749,21 @@ function M:refresh(force)
   self:check_unreachable_guards()
   self:check_duplicates()
   self._routes_built = true
+  if #self._recompiled > 0 or not self.last_compile_info then
+    self.last_compile_info = {
+      durationMs = math.floor((fs.hrtime_ms() - t0) * 100) / 100,
+      compiledFiles = #self._recompiled,
+      totalFiles = #files,
+      time = os.date("%H:%M:%S"),
+      timestamp = os.time(),
+    }
+  end
   return self._recompiled
 end
 
 function M:check()
   self:refresh(true)
-  local problems = {}
-  for _, p in ipairs(self._problems) do problems[#problems + 1] = p end
+  local problems = self:all_problems()
   -- Check Lua syntax of compiled files as an additional safeguard
   for _, abs in ipairs(self._files) do
     local c = self._compiled[abs]
@@ -739,6 +794,9 @@ function M:freeze()
   fs.write_atomic(fs.join(self.cache_dir, "manifest.json"), json.encode(manifest, { pretty = true }))
   return {}
 end
+
+-- Whether the source files are looked at no more
+function M:is_frozen() return self._frozen end
 
 function M:clear()
   self._frozen = false
@@ -790,11 +848,14 @@ function M:server_functions()
     local c = self._compiled[abs]
     if c then
       for _, fqn in ipairs(c.server_functions) do
-        local info = all_fns[fqn] or { fqn = fqn, path = c.path, line = 0, params = {}, meta = {} }
+        local info = out[fqn] or all_fns[fqn] or { fqn = fqn, path = c.path, line = 0, params = {}, meta = {} }
+        info.callers = info.callers or {}
+        for _, caller in ipairs(c.callers[fqn] or {}) do info.callers[#info.callers + 1] = caller end
         out[fqn] = info
       end
     end
   end
+  for _, info in pairs(out) do table.sort(info.callers) end
   return out
 end
 

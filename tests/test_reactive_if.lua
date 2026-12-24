@@ -11,7 +11,7 @@ local AppTester = require("lyn.testing.app_tester")
 local BrowserSession = require("lyn.testing.browser_session")
 
 local FILES = {
-  ["lyn.json"] = [[{ "name": "reactive-if", "sourceDir": "ui", "publicDir": "public", "cacheDir": ".lyn-cache" }]],
+  ["lyn.json"] = [[{ "name": "reactive-if", "sources": ["ui"], "public": "public", "cache": ".lyn-cache" }]],
   ["ui/components/Parts.lynl"] = [[
 function Shell(title, children)
   return <section class="shell"><h2>{title}</h2>{children}</section>
@@ -81,6 +81,15 @@ function Note(text)
   local shown = state(true)
   if not shown then return end
   return <div id="note">{text}<button id="hide" onClick={function() shown = false end}>x</button></div>
+end
+
+-- @route('GET', '/pairs')
+function PairsPage()
+  local a, plain, b, c = state(1), "p", state({ n = 2 })
+  local twice, word = a * 2, state()
+  return <main>
+    <button id="pairs" onClick={function() a = a + 1; b.n = b.n + a; word = "w" .. a end}>{a}-{plain}-{b.n}-{c or "nil"}-{twice}-{word or "nil"}</button>
+  </main>
 end
 
 -- @route('GET', '/note')
@@ -486,6 +495,8 @@ end)
 
 T.test("if: every return is an island, whichever the server picks", function()
   browse("/both?which=a", "assert.equal(see('a'), 'a0'); await click('a'); assert.equal(see('a'), 'a1'); assert.equal(see('b'), null);")
+  -- several state() in one local
+  browse("/pairs", "assert.equal(see('pairs'), '1-p-2-nil-2-nil'); await click('pairs'); assert.equal(see('pairs'), '2-p-4-nil-4-w2');")
   browse("/both?which=b", "assert.equal(see('b'), 'b0'); await click('b'); assert.equal(see('b'), 'b10'); assert.equal(see('a'), null);")
   T.ok(html("/both?which=a"):find("data%-pe%-id"))
 end)
@@ -785,6 +796,21 @@ local ERRORS = {
     end
   end
   return <p>{n}</p>]] },
+  { "context() beside another value", 4, "context() needs a line of its own: local b = context(...)", [[
+  local a, b = state(0), context("k")
+  return <p>{a}{b}</p>]] },
+  { "state() without a name", 4, "state() needs a line of its own: local x = state(...)", [[
+  local a = 1, state(0)
+  return <p>{a}{n}</p>]] },
+  { "two state() in a branch", 5, "state() must be declared at the top level of a component", [[
+  if rows then
+    local a, b = state(0), state(1)
+  end
+  return <p>{n}</p>]] },
+  { "two state() after a return that depends on state", 5, "'a' is declared after a return that depends on state", [[
+  if n > 1 then return <p>a</p> end
+  local a, b = state(0), state(1)
+  return <p>{a}{b}</p>]] },
   { "state assigned under a condition on state", 5, "'n' is state", [[
   if n > 3 then
     n = 3

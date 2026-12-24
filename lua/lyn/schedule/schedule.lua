@@ -1,5 +1,6 @@
 -- Cron Task Scheduler with fluent Task builder and flock-backed without_overlapping() guard.
 local CronExpression = require("lyn.schedule.cron_expression")
+local Db = require("lyn.db.db")
 local fs = require("lyn.util.fs")
 local crypto = require("lyn.util.crypto")
 
@@ -18,17 +19,22 @@ function Task.new(name, fn)
   }, Task)
 end
 
+-- (One that can't be read stops neither the app nor the other tasks: problem() says what is wrong with it.)
 function Task:cron(expr)
-  CronExpression.parse(expr)
-  self.expression = expr
+  self.expression = type(expr) == "string" and expr or tostring(expr)
+  self.bad_time = nil
   return self
 end
 function Task:every_minute() return self:cron("* * * * *") end
 function Task:every_five_minutes() return self:cron("*/5 * * * *") end
 function Task:hourly() return self:cron("0 * * * *") end
 function Task:daily(hhmm)
-  local h, m = (hhmm or "00:00"):match("^(%d+):(%d+)$")
-  return self:cron((tonumber(m) or 0) .. " " .. (tonumber(h) or 0) .. " * * *")
+  local h, m = tostring(hhmm or "00:00"):match("^(%d%d?):(%d%d)$")
+  h, m = tonumber(h), tonumber(m)
+  if h and h <= 23 and m <= 59 then return self:cron(m .. " " .. h .. " * * *") end
+  self.expression = tostring(hhmm)
+  self.bad_time = "'" .. tostring(hhmm) .. "' isn't a time of the day (HH:MM, 00:00 to 23:59)"
+  return self
 end
 function Task:weekly() return self:cron("0 0 * * 0") end
 function Task:monthly() return self:cron("0 0 1 * *") end
@@ -41,8 +47,35 @@ function M.timezone(tz)
   return zone or fs.getenv("LYN_SCHEDULE_TZ")
 end
 
-function Task:is_due(ts) return CronExpression.parse(self.expression):is_due(ts, self.tz or M.timezone()) end
-function Task:next_run(ts) return CronExpression.parse(self.expression):next_run_date(ts, self.tz or M.timezone()) end
+-- Its expression, read, and its time zone; or nil and why it can't be told when the task runs
+local function when(task)
+  if task.bad_time then return nil, task.bad_time end
+  local ok, expression = pcall(CronExpression.parse, task.expression)
+  if not ok then return nil, expression end
+  local tz = task.tz or M.timezone()
+  if tz ~= nil and tz ~= "" and not CronExpression.is_zone(tz) then
+    return nil, "'" .. tostring(tz) .. "' isn't a time zone this computer knows (such as Europe/Prague, from the system's tzdata package)"
+  end
+  return expression, tz
+end
+
+-- Why it can't be told when the task runs (an expression, a time or a time zone that can't be read), or nil. Such a task
+-- fails at each run of the scheduler, and the others run.
+function Task:problem()
+  local expression, why = when(self)
+  return not expression and why or nil
+end
+
+function Task:is_due(ts)
+  local expression, tz = when(self)
+  if not expression then error(tz, 0) end
+  return expression:is_due(ts, tz)
+end
+function Task:next_run(ts)
+  local expression, tz = when(self)
+  if not expression then error(tz, 0) end
+  return expression:next_run_date(ts, tz)
+end
 function Task:timezone(tz) self.tz = tz; return self end
 
 local tasks = {}
@@ -83,36 +116,58 @@ local function due_between(task, from, to)
   return false
 end
 
+local watcher = nil
+
+-- fn(tasks, index) is called before each task runs, and what it returns after it: fn("ran" | "failed", time in ms, error).
+-- nil: nobody watches. The workers note each task's last run for Lyn Studio this way (lyn.dev.activity_store).
+function M.watch(fn) watcher = fn end
+
+-- The file that is locked while a task without_overlapping() runs; nil for one that may overlap
+function M.lock_file(task)
+  return task.no_overlap and fs.join(get_lock_dir(), crypto.sha256(task.name) .. ".lock") or nil
+end
+
+-- Runs a task now, due or not, unless another run of it holds its lock. Returns { name, status = "ok" | "error" |
+-- "skipped_overlap", result, error, duration_ms }. A transaction it leaves open is rolled back: the next task would write
+-- into it.
+function M.run_task(index)
+  local task = tasks[index]
+  local lock = M.lock_file(task)
+  local fd
+  if lock then
+    fs.mkdir_private(fs.dirname(lock))
+    local impossible
+    fd, impossible = fs.flock_try(lock)
+    if impossible then -- (not "it is still running", which would hide it for ever)
+      return { name = task.name, status = "error", error = "Can't open the lock file " .. lock, duration_ms = 0 }
+    end
+    if not fd then return { name = task.name, status = "skipped_overlap" } end
+  end
+  local before = Db.open_transactions()
+  local noted, done = pcall(watcher or function() end, tasks, index)
+  local started = fs.hrtime_ms()
+  local ok, res = pcall(task.fn)
+  local took = fs.hrtime_ms() - started
+  Db.rollback_leftover(before)
+  -- (before the run shows as ended: somebody who sees that may start the next one)
+  if fd then fs.flock_unlock(fd) end
+  if noted and done then pcall(done, ok and "ran" or "failed", took, not ok and res or nil) end
+  return { name = task.name, status = ok and "ok" or "error", result = ok and res or nil,
+    error = not ok and (res == nil and "The task failed" or tostring(res)) or nil, duration_ms = took }
+end
+
 -- Runs the tasks due in the minute of `ts` (default: now). With `since`, also those that were due in an earlier
--- minute from `since` on, each once.
+-- minute from `since` on, each once. One whose expression can't be read fails, and the others run.
 function M.run_due(ts, since)
   ts = ts or os.time()
+  Db.look_for_replaced_files()
   local ran = {}
-  for _, t in ipairs(tasks) do
-    if due_between(t, since or ts, ts) then
-      local fd = nil
-      local skipped = false
-      if t.no_overlap then
-        local dir = get_lock_dir()
-        fs.mkdir_private(dir)
-        local lpath = fs.join(dir, crypto.sha256(t.name) .. ".lock")
-        fd = fs.flock_try(lpath)
-        if not fd then
-          skipped = true
-        end
-      end
-      if skipped then
-        ran[#ran + 1] = { name = t.name, status = "skipped_overlap" }
-      else
-        local ok, res = pcall(t.fn)
-        if fd then fs.flock_unlock(fd) end
-        ran[#ran + 1] = {
-          name = t.name,
-          status = ok and "ok" or "error",
-          result = ok and res or nil,
-          error = not ok and tostring(res) or nil,
-        }
-      end
+  for i, t in ipairs(tasks) do
+    local readable, due = pcall(due_between, t, since or ts, ts)
+    if not readable then
+      ran[#ran + 1] = { name = t.name, status = "error", error = tostring(due) }
+    elseif due then
+      ran[#ran + 1] = M.run_task(i)
     end
   end
   return ran

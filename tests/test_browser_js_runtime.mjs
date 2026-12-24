@@ -17,6 +17,10 @@ const runtimeNav = fs.readFileSync(path.join(root, 'runtime/dist/nav.js'), 'utf8
 const runtimeHmr = fs.readFileSync(path.join(root, 'runtime/dist/hmr.js'), 'utf8');
 const luaHelpers = JSON.parse(fs.readFileSync(path.join(root, 'runtime/dist/lua.json'), 'utf8'));
 
+// Everything the tests write goes here, that of the programs they start too, and with it when they end
+process.env.TMPDIR = fs.mkdtempSync(path.join(os.tmpdir(), 'lyn-tests-js-'));
+process.on('exit', () => fs.rmSync(process.env.TMPDIR, { recursive: true, force: true }));
+
 let passed = 0;
 async function test(name, fn) {
   await fn();
@@ -31,7 +35,7 @@ function renderCompiledPage(lynluaSource, urlPath = '/') {
     local fs = require("lyn.util.fs")
     local dir = fs.mkdtemp("lyn-js-e2e")
     fs.mkdir_p(dir .. "/ui/pages")
-    fs.write_file(dir .. "/lyn.json", '{"name":"js-e2e","sourceDir":"ui","navigation":"spa"}')
+    fs.write_file(dir .. "/lyn.json", '{"name":"js-e2e","sources":["ui"],"navigation":"spa"}')
     ${Object.entries(typeof lynluaSource === 'string' ? { 'index.lynl': lynluaSource } : lynluaSource)
       .map(([name, code]) => `fs.write_file(dir .. "/ui/pages/${name}", ${JSON.stringify(code)})`).join('\n')}
     local proj = Lyn.Project.from_config(dir .. "/lyn.json")
@@ -686,7 +690,7 @@ end
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lyn-lua-check-'));
     try {
       fs.mkdirSync(path.join(dir, 'ui/pages'), { recursive: true });
-      fs.writeFileSync(path.join(dir, 'lyn.json'), '{"name":"check","sourceDir":"ui"}');
+      fs.writeFileSync(path.join(dir, 'lyn.json'), '{"name":"check","sources": ["ui"]}');
       for (const [name, code] of Object.entries(files)) fs.writeFileSync(path.join(dir, 'ui/pages', name), code);
       const res = spawnSync(path.join(root, 'bin/lynlua'), ['check', dir], { encoding: 'utf8' });
       assert.notEqual(res.status, 0, 'lynlua check finds it');

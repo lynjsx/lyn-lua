@@ -1,4 +1,4 @@
-// A Redis small enough for the cache tests: AUTH, SELECT, GET, SET [PX], DEL, SCAN MATCH over RESP2.
+// A Redis small enough for the cache tests: AUTH, SELECT, GET, SET [PX], PTTL, STRLEN, DEL, SCAN MATCH over RESP2.
 // node fake-redis.cjs <port file> [password]. Writes its port to the file; every command goes to <port file>.log.
 // GET lyn:cache:slow answers nothing, GET lyn:cache:drop hangs up, GET lyn:cache:big comes in many small pieces.
 const net = require('node:net');
@@ -7,7 +7,7 @@ const [portFile, password] = process.argv.slice(2);
 const data = new Map();
 const bulk = (s) => (s == null ? '$-1\r\n' : '$' + s.length + '\r\n' + s + '\r\n');
 const glob = (p) => new RegExp('^' + p.replace(/\\(.)|([*])|([.+?^${}()|[\]])/g, (m, esc, star, special) =>
-  star ? '.*' : '\\' + (esc || special)) + '$');
+  star ? '.*' : '\\' + (esc || special)) + '$', 's');
 
 const server = net.createServer((sock) => {
   let buf = '';
@@ -55,6 +55,11 @@ const server = net.createServer((sock) => {
       } else if (cmd === 'SET') {
         data.set(args[1], { v: args[2], until: args[3] === 'PX' ? Date.now() + Number(args[4]) : 0 });
         sock.write('+OK\r\n');
+      } else if (cmd === 'PTTL') {
+        const e = data.get(args[1]);
+        sock.write(':' + (!e || (e.until && e.until <= Date.now()) ? -2 : e.until ? e.until - Date.now() : -1) + '\r\n');
+      } else if (cmd === 'STRLEN') {
+        sock.write(':' + (data.get(args[1])?.v ?? '').length + '\r\n');
       } else if (cmd === 'DEL') {
         let n = 0;
         for (const k of args.slice(1)) if (data.delete(k)) n++;

@@ -1,17 +1,37 @@
--- Ignition-style developer error page matching Lyn\Dev\ErrorPage verbatim (dark GitHub/rose aesthetic).
--- Maps compiled Lua paths back to .lynl source files with code snippet, stack trace, SQL queries & redacted headers.
+-- The error page of development: the .lynl file and line, its source, the stack, the SQL queries and the request's
+-- headers, all without passwords.
+--
+-- Only a visitor at this computer sees it. `lynlua serve --host=0.0.0.0` and tunnels let others in too: they get a
+-- plain page, and the details are in the terminal.
 local Response = require("lyn.http.response")
 local CompileError = require("lyn.compiler.compile_error")
+local Env = require("lyn.config.env")
 local Html = require("lyn.runtime.html")
+local LocalVisitor = require("lyn.http.local_visitor")
+local Mask = require("lyn.dev.mask")
 local fs = require("lyn.util.fs")
 local str = require("lyn.util.str")
 
 local M = {}
 
-local REDACT_HEADERS = {
-  cookie = true, authorization = true, ["x-csrf-token"] = true,
-  ["x-api-key"] = true, ["proxy-authorization"] = true,
-}
+-- Whether the visitor may see what an error tells: the rule of Lyn Studio without a guard, whatever the app's debug
+-- setting says. dev_server: the app runs with hot reloading.
+function M.is_allowed(req, dev_server)
+  local dev = dev_server or require("lyn.runtime.server_registry").is_debug()
+  return dev and req ~= nil and not Env.is_production() and LocalVisitor.is_local_request(req) or false
+end
+
+-- What everybody else gets for an error on a development server. It says nothing about it, only where the developer
+-- finds it. (The title and the line breaks: a page that is open shows this text over itself, see errorText() in hmr.js.)
+function M.plain(json_answer)
+  if json_answer then
+    return Response.json({ ok = false, error = "Internal Server Error" }, 500, { ["Cache-Control"] = "no-store" })
+  end
+  return Response.new(500, { ["Content-Type"] = "text/html; charset=utf-8", ["Cache-Control"] = "no-store" },
+    '<!DOCTYPE html>\n<html lang="en">\n<head><meta charset="utf-8"><title>Lyn error</title></head>\n'
+    .. "<body>\n<h1>Something went wrong</h1>\n<p>The details are in the terminal of the development server, and in a browser"
+    .. " on the developer's own computer.</p>\n</body>\n</html>\n")
+end
 
 local function code_snippet(file_path, target_line, radius)
   if not file_path or not fs.is_file(file_path) then
@@ -25,7 +45,7 @@ local function code_snippet(file_path, target_line, radius)
   for n = start_l, end_l do
     local cls = (n == target_line) and "line active" or "line"
     out[#out + 1] = '<div class="' .. cls .. '"><span class="ln">' .. tostring(n) .. '</span><span>'
-      .. Html.escape(lines[n] or "") .. "</span></div>"
+      .. Html.escape(Mask.secrets(lines[n] or "")) .. "</span></div>"
   end
   return table.concat(out)
 end
@@ -59,6 +79,8 @@ function M.render(err_obj, project, req, queries, traceback, json_only)
     if fs.is_file(candidate) then file = candidate end
   end
 
+  msg = Mask.secrets(msg)
+
   if json_only or (req and req:expects_json()) then
     return Response.json({
       ok = false,
@@ -66,7 +88,7 @@ function M.render(err_obj, project, req, queries, traceback, json_only)
       exception = err_class,
       file = file,
       line = line,
-    }, 500)
+    }, 500, { ["Cache-Control"] = "no-store" })
   end
 
   local snippet = code_snippet(file, line, 8)
@@ -77,7 +99,7 @@ function M.render(err_obj, project, req, queries, traceback, json_only)
     local tr = str.trim(fline)
     if tr ~= "" and not tr:match("^stack traceback:") then
       frames[#frames + 1] = '<div class="frame"><span class="idx">#' .. tostring(fidx) .. '</span>'
-        .. '<span class="fn">' .. Html.escape(tr) .. '</span>'
+        .. '<span class="fn">' .. Html.escape(Mask.secrets(tr)) .. '</span>'
         .. '<span class="loc"></span></div>'
       fidx = fidx + 1
     end
@@ -88,19 +110,18 @@ function M.render(err_obj, project, req, queries, traceback, json_only)
     local hkeys = str.keys(req.headers)
     table.sort(hkeys)
     for _, k in ipairs(hkeys) do
-      local v = REDACT_HEADERS[k:lower()] and "••••••••" or req.headers[k]
-      hrows[#hrows + 1] = "<tr><td>" .. Html.escape(k) .. "</td><td>" .. Html.escape(v) .. "</td></tr>"
+      hrows[#hrows + 1] = "<tr><td>" .. Html.escape(k) .. "</td><td>" .. Html.escape(Mask.header(k, req.headers[k])) .. "</td></tr>"
     end
   end
 
   local qrows = {}
   for _, q in ipairs(queries) do
-    qrows[#qrows + 1] = '<div class="q"><code>' .. Html.escape(q.sql) .. '</code><span class="meta">'
+    qrows[#qrows + 1] = '<div class="q"><code>' .. Html.escape(Mask.secrets(q.sql)) .. '</code><span class="meta">'
       .. tostring(q.durationMs or 0) .. " ms · " .. tostring(q.rows or 0) .. " rows</span></div>"
   end
   local queries_html = #qrows > 0 and table.concat(qrows) or '<p class="muted">No SQL queries executed.</p>'
 
-  local req_line = req and (req.method .. " " .. req.uri) or "GET /"
+  local req_line = req and (req.method .. " " .. Mask.secrets(Mask.url(req.uri))) or "GET /"
   local loc = (file ~= "" and (file .. ":" .. tostring(line)) or "unknown")
 
   local html = '<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n'

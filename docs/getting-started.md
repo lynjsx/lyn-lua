@@ -6,7 +6,7 @@ Welcome to **Lyn Lua**. In this 15-minute tutorial you will install LuaJIT, gene
 
 - Why Lyn Lua requires **LuaJIT 2.1+** and zero external LuaRocks packages.
 - How to scaffold and start a project using `./bin/lynlua new` and `./bin/lynlua serve`.
-- What `lyn.json`, `bootstrap.lua`, `ui/pages/`, and `public/` do.
+- What `lyn.json`, `app/boot.lua`, `ui/pages/`, and `public/` do.
 - How `.env` parsing, secret masking, and `Config` dot-notation settings work.
 - How to write your first static page, interactive page, server RPC, and URL-parameter page.
 
@@ -69,7 +69,7 @@ Verify the Lyn Lua CLI works from your checkout of `lyn-lua`:
 Expected output:
 
 ```text
-lyn-lua 0.8.2 (LuaJIT 2.1.1741730670)
+lyn-lua 0.9.0 (LuaJIT 2.1.1741730670)
 ```
 
 Tip: You can add `lyn-lua/bin` to your `PATH` (for example `export PATH="/path/to/lyn-lua/bin:$PATH"`) so you can type `lynlua` from any directory. Throughout these docs we show `./bin/lynlua` so commands work immediately from the repository root.
@@ -78,10 +78,10 @@ Tip: You can add `lyn-lua/bin` to your `PATH` (for example `export PATH="/path/t
 
 Create a new project using `./bin/lynlua new`. Lyn Lua offers four presets:
 
-- default (no flag): starter SPA page with interactive counter, `lyn.json`, `bootstrap.lua`, and `public/style.css`.
-- `--minimal`: lightweight starter structure.
-- `--api`: creates `ui/api.lynl` with a `GET /api/health` JSON endpoint instead of an HTML page.
-- `--saas`: includes everything in default plus `database/migrations/001_init.lua` with a `users` table schema.
+- default (no flag): a home page with a counter, a sign-in and a dashboard, and the `users` table they need.
+- `--minimal`: a layout, a home page and a counter, without a database.
+- `--api`: JSON endpoints in `ui/api/` (`GET /api/health`, `/api/items`) instead of pages.
+- `--saas`: the default plus projects (with a model in `app/models/`) and a settings page.
 
 Run the scaffold command:
 
@@ -92,21 +92,38 @@ Run the scaffold command:
 Expected output:
 
 ```text
-Created Lyn Lua app (default) at /path/to/my-app
+Created My App (default) in /path/to/my-app
+
+  cd my-app
+  lynlua serve      http://127.0.0.1:8080, with Lyn Studio at /_lyn/studio
+  lynlua test       its tests, in tests/
 ```
 
 Inspect the generated directory tree:
 
 ```text
 my-app/
-├── bootstrap.lua         # Runs once when the app boots: connects SQLite (Lyn has loaded .env by then)
-├── lyn.json              # Project config (sourceDir, publicDir, cacheDir, navigation)
+├── lyn.json              # Project settings: folders, database, port
+├── .env                  # APP_NAME, APP_ENV, APP_KEY (a random secret); never committed
+├── app/
+│   └── boot.lua          # Runs once when the app starts: database, migrations, auth
+├── database/
+│   └── migrations/       # The users table
 ├── public/
-│   └── style.css         # Static assets served directly at /style.css
+│   └── style.css         # Static files, served at /style.css
+├── tests/
+│   └── test_app.lua      # Run with ./bin/lynlua test
 └── ui/
+    ├── components/
+    │   └── Counter.lynl  # <Counter />, used on the home page
     └── pages/
-        └── index.lynl    # Home page mapped automatically to GET /
+        ├── Layout.lynl   # Wraps every page
+        ├── index.lynl    # GET /
+        ├── login.lynl    # GET /login
+        └── dashboard.lynl
 ```
+
+This layout and its `lyn.json` are the same in every Lyn port: see [Project structure and lyn.json](project-structure.md).
 
 Let's examine each generated file so nothing feels magical.
 
@@ -114,29 +131,40 @@ Let's examine each generated file so nothing feels magical.
 
 ```json
 {
-  "name": "my-app",
-  "sourceDir": "ui",
-  "publicDir": "public",
-  "cacheDir": ".lyn/cache",
+  "name": "My App",
+  "sources": ["ui"],
+  "pages": "ui/pages",
+  "components": "ui/components",
+  "extension": "lynl",
+  "public": "public",
+  "cache": ".lyn-cache",
   "navigation": "spa",
-  "bootstrap": "bootstrap.lua"
+  "bootstrap": "app/boot.lua",
+  "database": "database/app.sqlite",
+  "migrations": "database/migrations",
+  "port": 8080
 }
 ```
 
-| Field | Purpose | Default |
+Every key may be left out, and paths are relative to this file. The most used ones:
+
+| Key | Purpose | Default |
 | --- | --- | --- |
-| `name` | Human-readable application name | Folder basename |
-| `sourceDir` | Root folder scanned recursively for `.lynl` files (also supports `sources` array or map) | `"ui"` |
-| `pages` | Optional explicit path to page components, or `false` to disable file-based pages | `<sourceDir>/pages` |
-| `publicDir` | Folder for static files (`/style.css`, `/favicon.svg`, images); also accepts `public` | `"public"` |
-| `cacheDir` | Where compiled Lua chunks and rate-limit buckets are stored; also accepts `cache` | `".lyn-cache"` |
+| `name` | The app's name; the [Admin Console](admin.md) is titled `<name> Admin` | none |
+| `sources` | The folders scanned recursively for `.lynl` files | `["ui"]` |
+| `public` | Folder for static files (`/style.css`, `/favicon.svg`, images) | `"public"` |
 | `navigation` | `"spa"` for partial in-place navigation swaps, or `"mpa"` for full page loads | `"spa"` |
-| `bootstrap` | Lua script executed once on boot to configure DB, Auth, Storage, Queue, and Admin | `"bootstrap.lua"` |
-| `env` | The `.env` file Lyn loads before `App.new`'s checks and before `bootstrap.lua` (a path from the project root, or absolute); `false` loads none | `".env"` |
+| `bootstrap` | The Lua file that runs once on start to configure DB, Auth, Storage, Queue, and Admin | `"app/boot.lua"` when it exists |
+| `database` | The SQLite file `db(...)` uses when the bootstrap connects none | none |
+| `port` | The port of `lynlua serve` | `8080` |
+| `env` | The `.env` file Lyn loads before `App.new`'s checks and before `app/boot.lua`; `false` loads none | `".env"` |
+
+[Project structure and lyn.json](project-structure.md#lynjson) has them all, with what happens when a value is wrong and
+the names older projects use (`sourceDir`, `publicDir`, `cacheDir`).
 
 ### What `public/` Serves
 
-Every file under `publicDir` is served at the same path (`public/img/logo.svg` is `/img/logo.svg`), with three exceptions that answer `404`, because those files are almost never meant for visitors:
+Every file under `public/` is served at the same path (`public/img/logo.svg` is `/img/logo.svg`), with three exceptions that answer `404`, because those files are almost never meant for visitors:
 
 - **Dotfiles and dot-folders** (`/.env`, `/.git/config`, `/.htpasswd`), except `/.well-known/` (used by Let's Encrypt and `security.txt`).
 - **Paths with `//` or a backslash.**
@@ -144,42 +172,50 @@ Every file under `publicDir` is served at the same path (`public/img/logo.svg` i
 
 Keep secrets out of `public/` anyway, and remember `public/` is copied as-is: anything you put there is public.
 
-### `bootstrap.lua`
+With `lynlua serve --freeze` (or after `project:freeze()`), a page's own address (`/about`) is looked for in `public/` once and not again. Restart the app when you add a file at the address of a page.
+
+### `app/boot.lua`
 
 ```lua
-local Lyn = require("lyn")
-local fs = require("lyn.util.fs")
-
--- Lyn has loaded the project's .env before this runs (variables already set in the environment win).
+-- Runs once when the app starts, for every way it is started. The project's .env is loaded by then.
 return function(project)
-  Lyn.Db.connect("sqlite:" .. fs.join(project.root, "storage", "app.sqlite"), { wal = true })
+  Db.connect(env("DB_DSN", "sqlite:" .. project.database_file), { wal = true })
+  require("lyn.db.migrator").migrate(project.migrations_dir)
+  Auth.configure({ login_redirect = "/login" })
+  Auth.define_gate("admin", function(user) return user.role == "admin" end)
 end
 ```
 
-Notice three helpful details here:
-- Lyn loads `<root>/.env` itself, before `Lyn.App.new` checks `APP_KEY` and before `bootstrap.lua` runs, so every setting can live there (see [Environment Variables Lyn Reads](#environment-variables-lyn-reads)). Apps made with an older `lynlua new` call `Lyn.Env.load(...)` here too: that is harmless, and you can delete the line.
-- `project:boot()` automatically adds `<root>/?.lua`, `<root>/?/init.lua`, and `<root>/app/?.lua` to Lua's `package.path`, so you can `require("app.models")` or `require("app.board_engine")` from any `.lynl` file.
-- `Lyn.Db.connect("sqlite:...", { wal = true })` creates parent folders automatically (`storage/`), enables `PRAGMA foreign_keys = ON`, sets `busy_timeout = 5000`, and enables SQLite **WAL (Write-Ahead Logging)** mode so readers and writers do not block each other.
+Notice four helpful details here:
+- Lyn loads `<root>/.env` itself, before `Lyn.App.new` checks `APP_KEY` and before `app/boot.lua` runs, so every setting can live there (see [Environment Variables Lyn Reads](#environment-variables-lyn-reads)). Apps made with an older `lynlua new` call `Lyn.Env.load(...)` here too: that is harmless, and you can delete the line.
+- `app/boot.lua` sees the names `.lynl` files have (`Db`, `Auth`, `env`, `Queue`, ...). Other Lua files `require` what they use.
+- `project:boot()` automatically adds `<root>/?.lua`, `<root>/?/init.lua`, and `<root>/app/?.lua` to Lua's `package.path`, so you can `require("app.models.product")` or `require("app.board_engine")` from any `.lynl` file.
+- `Db.connect("sqlite:...", { wal = true })` creates parent folders automatically, enables `PRAGMA foreign_keys = ON`, sets `busy_timeout = 5000`, and enables SQLite **WAL (Write-Ahead Logging)** mode so readers and writers do not block each other. An app that needs no more than the database of `lyn.json` can leave this line out.
 
 ## Step 2: Start the Development Server
 
 Start the built-in non-blocking HTTP + SSE Hot Module Replacement (HMR) server:
 
 ```bash
-./bin/lynlua serve my-app --port=8000
+./bin/lynlua serve my-app
 ```
 
 Expected output:
 
 ```text
-Lyn Lua dev server listening on http://127.0.0.1:8000 (Studio: /_lyn/studio, Admin: /_lyn/admin)
+Lyn Lua listening on http://127.0.0.1:8080
+  Lyn Studio: http://127.0.0.1:8080/_lyn/studio
+  Lyn Admin:  http://127.0.0.1:8080/_lyn/admin
+Press Ctrl+C to stop.
 ```
+
+The port comes from `lyn.json`; `--port=9000` uses another one, for example when `lynlua` says that the port is already in use.
 
 Open these three URLs in your browser:
 
-- Your app: `http://127.0.0.1:8000/`
-- **Lyn Studio** (dev dashboard): `http://127.0.0.1:8000/_lyn/studio`
-- **Lyn Admin Console**: `http://127.0.0.1:8000/_lyn/admin`
+- Your app: `http://127.0.0.1:8080/`
+- **Lyn Studio** (dev dashboard): `http://127.0.0.1:8080/_lyn/studio`
+- **Lyn Admin Console**: `http://127.0.0.1:8080/_lyn/admin`
 
 Click the counter button on the home page. Leave the server running while you edit files below — saving any `.lynl` or `public/*.css` file pushes an instant hot reload over Server-Sent Events (SSE) without restarting the server. Stop the server anytime with `Ctrl+C`.
 
@@ -215,7 +251,7 @@ function AboutPage()
 end
 ```
 
-Visit `http://127.0.0.1:8000/about`. Because `about.lynl` is inside `ui/pages/`, Lyn Lua automatically maps it to `GET /about`. Open your browser DevTools Network tab: `AboutPage` ships no component JavaScript at all because none of its variables mutate on the client and it attaches no `onClick` or `onInput` handlers.
+Visit `http://127.0.0.1:8080/about`. Because `about.lynl` is inside `ui/pages/`, Lyn Lua automatically maps it to `GET /about`. Open your browser DevTools Network tab: `AboutPage` ships no component JavaScript at all because none of its variables mutate on the client and it attaches no `onClick` or `onInput` handlers.
 
 ## Step 4: Build an Interactive Page with Direct Server RPC
 
@@ -321,7 +357,7 @@ function GreetPage(name)
 end
 ```
 
-Visit `http://127.0.0.1:8000/greet/Ada`. Lyn Lua extracts `name = "Ada"` and passes it as the first argument to `GreetPage(name)`.
+Visit `http://127.0.0.1:8080/greet/Ada`. Lyn Lua extracts `name = "Ada"` and passes it as the first argument to `GreetPage(name)`.
 
 Verify all routes your app has discovered using the CLI:
 
@@ -333,14 +369,19 @@ Verify all routes your app has discovered using the CLI:
 Expected output:
 
 ```text
-OK — 0 problems across 4 file(s)
-Pages (4):
-  GET  /              -> ui.pages.index.HomePage
-  GET  /about         -> ui.pages.about.AboutPage
+OK — 0 problems across 8 file(s)
+Pages (6):
+  GET  /  -> ui.pages.index.HomePage
   GET  /greet/{name}  -> ui.pages.greet.GreetPage
-  GET  /notes         -> ui.pages.notes.NotesPage
+  GET  /about  -> ui.pages.about.AboutPage
+  GET  /dashboard  -> ui.pages.dashboard.DashboardPage
+  GET  /login  -> ui.pages.login.LoginPage
+  GET  /notes  -> ui.pages.notes.NotesPage
 Endpoints (0):
-RPC Functions (1):
+RPC Functions (4):
+  RPC  ui.pages.dashboard.sign_out
+  RPC  ui.pages.login.register_user
+  RPC  ui.pages.login.sign_in
   RPC  ui.pages.notes.save_note
 ```
 
@@ -348,17 +389,17 @@ RPC Functions (1):
 
 ### Environment Variables (`lyn.config.env`)
 
-Create a `.env` file in your project root (and add `.env` to `.gitignore` so secrets are never committed):
+`lynlua new` writes a `.env` file with a random `APP_KEY` and keeps it out of git. An older project can add one (with `.env` in its `.gitignore`):
 
 ```dotenv
 APP_NAME="My Lyn Lua App"
 APP_ENV=development
-APP_URL=http://127.0.0.1:8000
+APP_URL=http://127.0.0.1:8080
 # Signs sessions, tokens and links. Required in production: generate with `openssl rand -hex 32`
 APP_KEY=
 
 # Interpolation with fallback default:
-DB_PATH=${APP_DATA_DIR:-storage}/app.sqlite
+UPLOADS_DIR=${APP_DATA_DIR:-storage}/uploads
 FEATURE_BETA=true
 ```
 
@@ -387,11 +428,11 @@ Env.check_secret(key, "APP_KEY")            -- enforces >= 32 bytes when APP_ENV
 
 ### Environment Variables Lyn Reads
 
-Every setting below can come from the project's `.env` or from the real environment of the server process (`export`, systemd `Environment=`, `docker run -e`, `env` lines in `nginx.conf` for OpenResty). When a variable is in both, **the real environment wins**: `.env` never overrides it. `Lyn.App.new` loads `.env` before it reads anything, so the **When** column only tells you when a change takes effect: the first group is read once, when the app is created (restart to change it); the second group each time it is used. Settings that `bootstrap.lua` changes itself (`Env.set`, `Env.load` of another file) come too late for the first group, except `APP_ENV`/`LYN_ENV`: `APP_KEY` is checked again after `bootstrap.lua`.
+Every setting below can come from the project's `.env` or from the real environment of the server process (`export`, systemd `Environment=`, `docker run -e`, `env` lines in `nginx.conf` for OpenResty). When a variable is in both, **the real environment wins**: `.env` never overrides it. `Lyn.App.new` loads `.env` before it reads anything, so the **When** column only tells you when a change takes effect: the first group is read once, when the app is created (restart to change it); the second group each time it is used. Settings that `app/boot.lua` changes itself (`Env.set`, `Env.load` of another file) come too late for the first group, except `APP_ENV`/`LYN_ENV`: `APP_KEY` is checked again after `app/boot.lua`.
 
 | Variable | Default | Meaning | When |
 | --- | --- | --- | --- |
-| `LYN_ENV` / `APP_ENV` | (development) | `production` (or `prod`) turns on the production rules: `APP_KEY` required, Studio/HMR refused, general error messages, `Secure` cookies | at start |
+| `LYN_ENV` / `APP_ENV` | (development) | `production` (or `prod`), and every name other than `development`, `dev`, `local`, `test` and `testing`, turns on the production rules: `APP_KEY` required, Studio/HMR refused, general error messages, `Secure` cookies | at start |
 | `APP_KEY` / `LYN_APP_KEY` | random per process (dev) | Base secret for sessions, API tokens, Live tokens, OAuth state and storage URLs. Production: at least 32 bytes, or the app won't start | at start |
 | `LYN_TRUSTED_PROXIES` | none | Comma-separated IPs/CIDR ranges of your reverse proxies ([details](auth-and-middleware.md#running-behind-a-proxy-trusted_proxies)) | at start |
 | `LYN_ALLOWED_ORIGINS` | none | Other origins that may send `POST`/`PUT`/`PATCH`/`DELETE` to endpoints ([details](endpoints.md#cross-site-requests)) | at start |
@@ -405,16 +446,16 @@ Every setting below can come from the project's `.env` or from the real environm
 | `LYN_SQLITE_LIB` | search | Path to `libsqlite3` | when used |
 | `LYN_SCHEDULE_TZ` | process zone | Time zone for [scheduled tasks](schedule.md#time-zone-daylight-saving-and-the-day-rule) | when used |
 | `LYN_SERVICE_SECRET`, `LYN_SERVICE_MAP`, `LYN_SERVICE_NAME` | none | [Service mesh](microservices.md) secret (32 bytes in production) and topology | when used |
-| `LYN_ADMIN_PASSWORD_HASH`, `LYN_ADMIN_PASSWORD`, `LYN_ADMIN_EMAIL`, `LYN_ADMIN_HOSTS` | none | [Admin console](admin.md) sign-in and host allow-list | when used |
+| `LYN_ADMIN_PASSWORD_HASH`, `LYN_ADMIN_PASSWORD`, `LYN_ADMIN_EMAIL`, `LYN_ADMIN_USER`, `LYN_ADMIN_HOSTS` | none | [Admin console](admin.md) sign-in and host allow-list | when used |
 | `LYN_STUDIO_HOSTS` | none | Extra host names [Studio](studio.md) answers (dev only) | when used |
 
 ### Security & Secret Masking
 
-`Env.is_secret_key(key)` automatically treats any variable name containing `SECRET`, `KEY`, `PASSWORD`, `PASS`, `TOKEN`, `AUTH`, `PRIVATE`, `CREDENTIAL`, `DSN`, or `WEBHOOK` as sensitive. When Lyn Studio displays environment variables via `Env.masked()`, those values are replaced with `••••••••`. Never pass secrets read via `env(...)` into JSX text or reactive client variables, because anything rendered into HTML or reactive island state is visible to the browser.
+`Env.is_secret_key(key)` automatically treats any variable name containing `SECRET`, `KEY`, `PASSWORD`, `PASS`, `TOKEN`, `AUTH`, `PRIVATE`, `CREDENTIAL`, `DSN`, or `WEBHOOK` as sensitive. Lyn Studio shows only the ends of those values until you ask for one ([Studio](studio.md#5-reviewing-masked-env-values-safely)), and `Env.masked()` replaces them with `••••••••`. Never pass secrets read via `env(...)` into JSX text or reactive client variables, because anything rendered into HTML or reactive island state is visible to the browser.
 
 ### Hierarchical Configuration (`lyn.config.config`)
 
-For structured app settings, store Lua tables in a `config/` folder (for example `config/app.lua` returning `{ name = "My App", pagination = { per_page = 20 } }`) and load them in `bootstrap.lua`:
+For structured app settings, store Lua tables in a `config/` folder (for example `config/app.lua` returning `{ name = "My App", pagination = { per_page = 20 } }`) and load them in `app/boot.lua`:
 
 ```lua
 local Config = require("lyn.config.config")
@@ -438,9 +479,9 @@ local per_page = config("app.pagination.per_page", 15)
 
 ## Try It Yourself
 
-1. Add a shared header to `my-app` by creating `my-app/ui/pages/Layout.lynl` that accepts `children`, links to `/`, `/about`, and `/notes`, and renders `<main>{children}</main>`.
+1. Add a shared header to `my-app` by giving `my-app/ui/pages/Layout.lynl` links to `/`, `/about`, and `/notes` around `{children}`.
 2. Run `./bin/lynlua list my-app` to confirm your layout and pages are detected.
-3. Open `http://127.0.0.1:8000/_lyn/studio` and test `save_note` interactively in the **Routes & RPC** tab.
+3. Open `http://127.0.0.1:8080/_lyn/studio` and test `save_note` interactively in the **Routes & RPC** tab.
 
 ## Next Steps
 

@@ -20,10 +20,12 @@ local FAILED_JOB_COLUMNS = {
   { "unique_key", "TEXT" },
   { "priority", "INTEGER NOT NULL DEFAULT 0" },
   { "max_attempts", "INTEGER NOT NULL DEFAULT 3" },
+  { "error_type", "TEXT" },
 }
 
 function M.ensure_tables(connection)
   connection = connection or "default"
+  Db.look_for_replaced_file(connection)
   if tables_ready[connection] then return true end
   if not Db.has(connection) then return false end
   local stmts = {
@@ -39,7 +41,8 @@ function M.ensure_tables(connection)
       reserved_at INTEGER,
       reserved_until INTEGER,
       unique_key TEXT,
-      created_at INTEGER NOT NULL
+      created_at INTEGER NOT NULL,
+      last_error TEXT
     )]],
     [[CREATE INDEX IF NOT EXISTS idx_lyn_jobs_ready ON _lyn_jobs (queue, reserved_until, priority, available_at, id)]],
     [[CREATE TABLE IF NOT EXISTS _lyn_job_unique_keys (
@@ -58,7 +61,8 @@ function M.ensure_tables(connection)
       owner_id TEXT,
       unique_key TEXT,
       priority INTEGER NOT NULL DEFAULT 0,
-      max_attempts INTEGER NOT NULL DEFAULT 3
+      max_attempts INTEGER NOT NULL DEFAULT 3,
+      error_type TEXT
     )]],
     [[CREATE TABLE IF NOT EXISTS _lyn_job_progress (
       job_id INTEGER PRIMARY KEY,
@@ -82,7 +86,12 @@ function M.ensure_tables(connection)
       Db.execute("ALTER TABLE _lyn_failed_jobs ADD COLUMN " .. col[1] .. " " .. col[2], nil, connection)
     end
   end
-  tables_ready[connection] = true
+  -- Why the last attempt of a job that is tried again failed: for Studio, not for the job's owner (public_error)
+  if not pcall(Db.select, "SELECT last_error FROM _lyn_jobs LIMIT 0", nil, connection) then
+    Db.execute("ALTER TABLE _lyn_jobs ADD COLUMN last_error TEXT", nil, connection)
+  end
+  -- (inside a transaction, the app's own BEGIN too, the tables may still be taken back)
+  tables_ready[connection] = not Db.in_transaction(connection) or nil
   return true
 end
 
@@ -106,8 +115,8 @@ function M.can_view_job(progress_row, user)
   -- H-19: a job without an owner (dispatched by a guest or the scheduler) is not public: job ids are sequential,
   -- so anyone could read every such job's progress. Use Queue.job_guard(fn) to open them on purpose.
   if progress_row.owner_id == nil or progress_row.owner_id == "" then return false end
-  if type(user) == "table" and tostring(user.id) == tostring(progress_row.owner_id) then return true end
-  return false
+  local id = type(user) == "table" and require("lyn.auth.auth").id_of(user) or nil
+  return id ~= nil and tostring(id) == tostring(progress_row.owner_id)
 end
 
 function M.dispatch(name, payload, opts)
@@ -173,12 +182,19 @@ function M.dispatch_after(delay_seconds, name, payload, opts)
   return M.dispatch(name, payload, opts)
 end
 
--- What a job's owner sees when it failed. Raw errors carry SQL, paths and upstream answers: in production only an
--- RpcError's message is shown; the full text stays in _lyn_failed_jobs and the log (H-40).
+-- What a job's owner sees when it failed. Raw errors carry SQL, paths and upstream answers, and the visitor may sit
+-- behind a tunnel in development too: only an RpcError's message is shown. The full text stays in _lyn_failed_jobs, Studio
+-- and the log (H-40).
 local function public_error(err)
-  if require("lyn.runtime.rpc_error").is_error(err) then return tostring(err.message or "Job failed") end
-  if require("lyn.config.env").is_production() then return "Job failed" end
-  return tostring(err)
+  if require("lyn.runtime.rpc_error").is_error(err) and err.message then return tostring(err.message) end
+  return "The job failed"
+end
+
+-- What kind of error a job failed with, for the list of failed jobs
+local function error_type(err)
+  if require("lyn.validation.validation_error").is_validation_error(err) then return "ValidationError" end
+  if require("lyn.runtime.rpc_error").is_error(err) then return "RpcError" end
+  return "error"
 end
 
 -- Ends a job for good: removes it (only while this worker's reservation, identified by `attempts`, still holds),
@@ -202,9 +218,9 @@ local function fail_job(job, conn, err)
     local owner = Db.select_one("SELECT owner_id FROM _lyn_job_progress WHERE job_id = ?", { job.id }, conn)
     Db.execute(
       [[INSERT INTO _lyn_failed_jobs (queue, name, payload, error, attempts, failed_at, owner_id, unique_key, priority,
-          max_attempts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)]],
+          max_attempts, error_type) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)]],
       { job.queue, job.name, job.payload, tostring(err), job.attempts, now, owner and owner.owner_id or json.null,
-        job.unique_key or json.null, tonumber(job.priority) or 0, tonumber(job.max_attempts) or 3 },
+        job.unique_key or json.null, tonumber(job.priority) or 0, tonumber(job.max_attempts) or 3, error_type(err) },
       conn
     )
     Db.execute(
@@ -224,18 +240,23 @@ function M.reserve(queue, lease_seconds, connection)
   local job = nil
 
   Db.transaction(function()
-    job = Db.select_one([[
-      SELECT * FROM _lyn_jobs
-      WHERE queue = ? AND available_at <= ? AND (reserved_until IS NULL OR reserved_until <= ?)
-      ORDER BY priority DESC, available_at ASC, id ASC
-      LIMIT 1
-    ]], { queue, now, now }, connection)
-    if not job then return end
-    Db.execute(
-      "UPDATE _lyn_jobs SET attempts = attempts + 1, reserved_at = ?, reserved_until = ? WHERE id = ?",
-      { now, now + lease_seconds, job.id },
-      connection
-    )
+    local taken = false
+    for _ = 1, 100 do
+      job = Db.select_one([[
+        SELECT * FROM _lyn_jobs
+        WHERE queue = ? AND available_at <= ? AND (reserved_until IS NULL OR reserved_until <= ?)
+        ORDER BY priority DESC, available_at ASC, id ASC
+        LIMIT 1
+      ]], { queue, now, now }, connection)
+      if not job then return end
+      -- (only while it is still free: another worker may have taken it since, and then the next one is looked for)
+      taken = Db.execute([[
+        UPDATE _lyn_jobs SET attempts = attempts + 1, reserved_at = ?, reserved_until = ?
+        WHERE id = ? AND available_at <= ? AND (reserved_until IS NULL OR reserved_until <= ?)
+      ]], { now, now + lease_seconds, job.id, now, now }, connection) == 1
+      if taken then break end
+    end
+    if not taken then job = nil; return end
     job.attempts = (job.attempts or 0) + 1
     job.reserved_at = now
     job.reserved_until = now + lease_seconds
@@ -298,6 +319,7 @@ function M.work_next(opts)
   local queue = opts.queue or "default"
   local lease = opts.lease or 60
   local conn = opts.connection or "default"
+  Db.look_for_replaced_files()
   local job = M.reserve(queue, lease, conn)
   if not job then return nil end
 
@@ -336,7 +358,10 @@ function M.work_next(opts)
     if not eok then encoded, result = "null", nil end
     local mine = finish(job, conn, function()
       Db.execute(
-        "UPDATE _lyn_job_progress SET status = 'completed', progress = 100, message = 'Completed', result = ?, updated_at = ? WHERE job_id = ?",
+        -- (the job's own last message stays; an error is that of an attempt before this one)
+        [[UPDATE _lyn_job_progress SET status = 'completed', progress = 100, error = NULL, result = ?, updated_at = ?,
+            message = CASE WHEN message IN ('', 'Queued') OR message LIKE 'Retry in %' THEN 'Completed' ELSE message END
+          WHERE job_id = ?]],
         { encoded, now, job.id },
         conn
       )
@@ -356,8 +381,8 @@ function M.work_next(opts)
   -- Exponential backoff retry
   local backoff = math.min(3600, math.floor(2 ^ job.attempts))
   local released = Db.execute(
-    "UPDATE _lyn_jobs SET reserved_at = NULL, reserved_until = NULL, available_at = ? WHERE id = ? AND attempts = ?",
-    { now + backoff, job.id, job.attempts },
+    "UPDATE _lyn_jobs SET reserved_at = NULL, reserved_until = NULL, available_at = ?, last_error = ? WHERE id = ? AND attempts = ?",
+    { now + backoff, err_str, job.id, job.attempts },
     conn
   )
   if released == 0 then return { id = job.id, name = job.name, status = "superseded", error = err_str } end
@@ -378,6 +403,23 @@ function M.work(opts)
     local res = M.work_next(opts)
     if not res then break end
     processed[#processed + 1] = res
+  end
+  return processed
+end
+
+-- Works on every queue that has jobs waiting, up to max_jobs in all
+function M.work_all(opts)
+  opts = opts or {}
+  local conn = opts.connection or "default"
+  local left, processed = tonumber(opts.max_jobs) or 100, {}
+  M.ensure_tables(conn)
+  local waiting = Db.select("SELECT DISTINCT queue FROM _lyn_jobs WHERE available_at <= ? ORDER BY queue", { os.time() }, conn)
+  for _, row in ipairs(waiting) do
+    if left <= 0 then break end
+    for _, res in ipairs(M.work({ queue = row.queue, max_jobs = left, lease = opts.lease, connection = conn })) do
+      processed[#processed + 1] = res
+      left = left - 1
+    end
   end
   return processed
 end
@@ -439,8 +481,8 @@ function M.retry_all(connection)
   local rows = M.failed(1000, connection)
   local count = 0
   for _, r in ipairs(rows) do
-    M.retry(r.id, connection)
-    count = count + 1
+    -- (nil when someone else retried or removed it in the meantime)
+    if M.retry(r.id, connection) then count = count + 1 end
   end
   return count
 end

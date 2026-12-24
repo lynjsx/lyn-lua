@@ -78,17 +78,17 @@ T.test("Studio all 28 API endpoints, DNS rebinding guard, CSRF guard, SQL read-o
   -- DB browser, SQL runner read-only guard & write mode, migrations
   t:get("/_lyn/studio/api/db/tables", SH):assert_ok():assert_json({ connected = true })
   t:get("/_lyn/studio/api/db/rows?table=users", SH):assert_ok()
-  t:post("/_lyn/studio/api/db/query", { sql = "SELECT COUNT(*) AS c FROM users" }, SH):assert_ok():assert_json({ ok = true })
+  t:post("/_lyn/studio/api/db/query", { sql = "SELECT COUNT(*) AS c FROM users" }, SH):assert_ok():assert_json({ type = "select", count = 1 })
   t:post("/_lyn/studio/api/db/query", { sql = "DELETE FROM users" }, SH):assert_status(403)
-  t:post("/_lyn/studio/api/db/query", { sql = "UPDATE users SET role='lead'", allowWrite = true }, SH):assert_ok():assert_json({ ok = true })
+  t:post("/_lyn/studio/api/db/query", { sql = "UPDATE users SET role='lead'", allowWrite = true }, SH):assert_ok():assert_json({ type = "statement", affected = 1 })
   t:get("/_lyn/studio/api/migrations", SH):assert_ok()
-  t:post("/_lyn/studio/api/migrations/run", {}, SH):assert_ok()
-  t:post("/_lyn/studio/api/migrations/rollback", {}, SH):assert_ok()
-  t:post("/_lyn/studio/api/migrations/run", {}, SH):assert_ok()
+  t:post("/_lyn/studio/api/migrations/run", json.object({}), SH):assert_ok()
+  t:post("/_lyn/studio/api/migrations/rollback", json.object({}), SH):assert_ok()
+  t:post("/_lyn/studio/api/migrations/run", json.object({}), SH):assert_ok()
 
   -- Queue endpoints
   t:get("/_lyn/studio/api/queue", SH):assert_ok()
-  t:post("/_lyn/studio/api/queue/work", {}, SH):assert_ok():assert_json({ ok = true, processed = 1 })
+  t:post("/_lyn/studio/api/queue/work", "{}", SH):assert_ok():assert_json({ ok = true, processed = 1 })
   t:post("/_lyn/studio/api/queue/retry", { all = true }, SH):assert_ok()
   t:post("/_lyn/studio/api/queue/forget", { all = true }, SH):assert_ok()
 
@@ -101,16 +101,20 @@ T.test("Studio all 28 API endpoints, DNS rebinding guard, CSRF guard, SQL read-o
   t:get("/_lyn/studio/api/ui/catalog", SH):assert_ok()
   t:post("/_lyn/studio/api/ui/add", { name = "Pagination", force = true }, SH):assert_ok():assert_json({ ok = true })
   t:post("/_lyn/studio/api/ui/crud", { model = "Widget", fields = "title:string,price:float", force = true }, SH):assert_ok():assert_json({ ok = true })
-  local exp = t:post("/_lyn/studio/api/ui/export", { file = "ui/components/Pagination.lynl", name = "MyPager" }, SH):assert_ok():json()
+  local exp = t:post("/_lyn/studio/api/ui/export", { file = "ui/components/Pagination.lynl", version = "9.0.0" }, SH):assert_ok():json()
   T.ok(exp.ok and exp.bundle.schema == "lyn-ui/v1")
-  t:post("/_lyn/studio/api/ui/install", { bundle = exp.bundle, force = true }, SH):assert_ok():assert_json({ ok = true })
+  t:post("/_lyn/studio/api/ui/install", { bundle = json.encode(exp.bundle), force = true }, SH):assert_ok():assert_json({ ok = true })
 
   RemoteRegistry.clear_cache()
   RemoteRegistry.use_fetcher(function(url)
+    if url:find("/commits/", 1, true) then return { status = 200, body = json.encode({ sha = ("a1"):rep(20) }) } end
     if url:find("registry.json", 1, true) then
-      return { status = 200, body = json.encode({ commit = "abc123", components = { { name = "Badge", version = "1.0.0", category = "Display", tags = { "ui" }, file = "components/Badge.lynl", demo = "components/Demo.lynl" } } }) }
+      return { status = 200, body = json.encode({ components = { { name = "Badge", version = "1.0.0", category = "Display", tags = { "ui" }, file = "components/Badge.lynl", demo = "components/Demo.lynl" } } }) }
     end
-    return { status = 200, body = "function Badge() return <span>ok</span> end" }
+    if url:find("Demo.lynl", 1, true) then
+      return { status = 200, body = "function Demo()\n  return <p><Badge /></p>\nend\n" }
+    end
+    return { status = 200, body = "function Badge()\n  return <span>ok</span>\nend\n" }
   end)
   t:get("/_lyn/studio/api/ui/remote?repo=org/repo&branch=main", SH):assert_ok()
   t:get("/_lyn/studio/api/ui/remote/preview?repo=org/repo&branch=main&file=components/Badge.lynl", SH):assert_ok()
@@ -138,8 +142,8 @@ T.test("AdminPanel login, localhost dev-login, rate limit, RBAC API, 403 page, i
   Admin.register("bad_form", function() Lyn.ValidationError.raise({ title = { "Required" } }) end, { group = "Reports", type = Admin.FORM, title = "Fail Form" })
 
   local t = AppTester.new(app)
-  -- Unauthenticated HTML gets built-in Login page with Localhost Dev Quick Sign-In picker
-  t:get("/_lyn/admin"):assert_ok():assert_see("Sign in to Test Admin"):assert_see("Quick Admin Sign-In")
+  -- Unauthenticated HTML gets built-in Login page; with a rule about who may come in it lists no accounts
+  T.ok(not t:get("/_lyn/admin"):assert_ok():assert_see("Sign in to Test Admin").body:find("root@t.io", 1, true))
   t:get("/_lyn/admin/login"):assert_ok():assert_see("Admin Authentication")
   t:get("/_lyn/admin/api/schema", AH):assert_status(401)
   -- Non-admin user gets 403 on login
@@ -167,7 +171,10 @@ T.test("AdminPanel login, localhost dev-login, rate limit, RBAC API, 403 page, i
 
   -- Logout + Dev quick sign-in
   t:post("/_lyn/admin/api/logout", {}, AH):assert_ok()
-  t:post("/_lyn/admin/api/dev-login", { id = uid }, AH):assert_ok():assert_json({ ok = true })
+  t:post("/_lyn/admin/api/dev-login", { id = uid }, AH):assert_status(403) -- the app has a rule of its own
+  local open = AppTester.new(Lyn.App.new(proj):admin({ title = "Test Admin" }))
+  open:get("/_lyn/admin"):assert_ok():assert_see("Quick Admin Sign-In"):assert_see("root@t.io")
+  open:post("/_lyn/admin/api/dev-login", { id = uid }, AH):assert_ok():assert_json({ ok = true })
 
   -- 403 Forbidden HTML page when signed in as member without admin ability
   t:clear_cookies():acting_as({ id = m_id, name = "Regular", email = "user@t.io", role = "member" })
@@ -199,6 +206,7 @@ T.test("Profiler secret redaction, ErrorPage rendering, and HMR fingerprinting c
   T.contains(ep.body, "boom at line 1")
 
   -- HMR fingerprinting detects code & CSS changes
+  dir = fs.join(dir, "app") -- (a new app wants an empty folder)
   Scaffold.scaffold_app(dir, { preset = "default" })
   local proj = Lyn.Project.from_config(fs.join(dir, "lyn.json"))
   local hmr = Hmr.new(proj, proj:public_path())
@@ -226,12 +234,12 @@ local app = Lyn.App.new(proj):hot()
 local srv = DevServer.new(app, { host = "127.0.0.1", port = 0, quiet = true })
 local port = srv:bind()
 fs.write_atomic(%q, tostring(port))
-local deadline = fs.hrtime_ms() + 1800
-while fs.hrtime_ms() < deadline do
+local deadline = fs.hrtime_ms() + 120000 -- (until the test is done with it)
+while fs.hrtime_ms() < deadline and not fs.exists(%q) do
   srv:step(20)
 end
 srv:stop()
-]], T.root .. "/lua/?.lua;" .. T.root .. "/lua/?/init.lua", fs.join(dir, "lyn.json"), port_file))
+]], T.root .. "/lua/?.lua;" .. T.root .. "/lua/?/init.lua", fs.join(dir, "lyn.json"), port_file, port_file .. ".done"))
 
   -- B3: run the same interpreter as this test (not whatever "luajit" is on PATH) and keep its stderr for the error.
   local ChildProcess = require("lyn.util.child_process")
@@ -241,24 +249,26 @@ srv:stop()
   local log_file = fs.join(dir, "server.log")
   os.execute(ChildProcess.quote(interp_path) .. " " .. ChildProcess.quote(script) .. " >" .. ChildProcess.quote(log_file) .. " 2>&1 &")
   local port = nil
-  for _ = 1, 150 do
+  for _ = 1, 1500 do
     local raw = fs.read_file(port_file)
     if raw and tonumber(raw) then port = tonumber(raw); break end
     fs.sleep_ms(20)
   end
   T.ok(port and port > 0, "DevServer did not bind ephemeral port (" .. interp_path .. "): " .. tostring(fs.read_file(log_file) or ""))
 
-  local c1 = io.popen("curl -sS -m 2 http://127.0.0.1:" .. port .. "/")
+  local c1 = io.popen("curl -sS -m 30 http://127.0.0.1:" .. port .. "/")
   local body1 = c1:read("*a"); c1:close()
   T.contains(body1, "Welcome to")
 
-  local c2 = io.popen("curl -sS -m 2 http://127.0.0.1:" .. port .. "/_lyn/hmr")
+  local c2 = io.popen("curl -sS -m 30 http://127.0.0.1:" .. port .. "/_lyn/hmr")
   local body2 = c2:read("*a"); c2:close()
   T.contains(body2, '"code"')
 
-  local c3 = io.popen('curl -sS -m 1 -H "Accept: text/event-stream" http://127.0.0.1:' .. port .. "/_lyn/hmr 2>/dev/null || true")
-  local sse = c3:read("*a"); c3:close()
+  local stream = require("sockets").open("127.0.0.1", port, "GET /_lyn/hmr HTTP/1.1\r\nHost: localhost\r\nAccept: text/event-stream\r\n\r\n")
+  local sse = stream.read(30, "data:")
+  stream.close()
   T.contains(sse, "data:")
+  fs.write_file(port_file .. ".done", "")
 
   -- Also exercise DevServer in-process directly for coverage!
   local proj2 = Lyn.Project.from_config(fs.join(dir, "lyn.json"))

@@ -147,15 +147,35 @@ function M.analyze(opts)
     stmt.scope = scope
     if stmt.k == "local" then
       for _, e in ipairs(stmt.exprs) do names_expr(e, scope) end
-      local decl = #stmt.exprs == 1 and stmt.exprs[1].call and not stmt.exprs[1].paren and DECLARATIONS[stmt.exprs[1].callee or ""]
-        and not scope[stmt.exprs[1].callee] and DECLARATIONS[stmt.exprs[1].callee]
-      if decl then
+      local function declaration(e)
+        return e.call and not e.paren and not scope[e.callee or ""] and DECLARATIONS[e.callee or ""] or nil
+      end
+      local function top_only(decl)
         if not ctx.top then
           raise(decl .. "() must be declared at the top level of a component, not inside if, a loop or a block: "
             .. "state(), context(), live() and call() run once for each visit", stmt.s)
         end
-        stmt.decl = decl
         A.interactive = true
+      end
+      if #stmt.exprs == 1 then
+        local decl = declaration(stmt.exprs[1])
+        if decl then
+          top_only(decl)
+          stmt.decl = decl
+        end
+      else
+        -- local a, b = state(0), state(1): each name has a value of its own
+        for i, e in ipairs(stmt.exprs) do
+          local decl = declaration(e)
+          if decl then
+            top_only(decl)
+            local name = stmt.names[i] and stmt.names[i].v
+            if decl ~= "state" or not name then
+              raise(decl .. "() needs a line of its own: local " .. (name or "x") .. " = " .. decl .. "(...)", e.s)
+            end
+            e.state = true
+          end
+        end
       end
       stmt.vars = {}
       for _, nm in ipairs(stmt.names) do
@@ -430,48 +450,61 @@ function M.analyze(opts)
 
   local exec_block
 
+  local function not_late(stmt, var, decl)
+    if late then
+      raise("'" .. var.name .. "' is declared after a return that depends on state, so a page that starts with "
+        .. "that return would not have it. Declare " .. decl .. "() above the first `if` that returns", stmt.s)
+    end
+  end
+
+  -- The variable `var` is reactive from here on
+  local function register(stmt, var, kind, vals)
+    if scope0[var.name] then
+      raise(kind .. "() variable '" .. var.name .. "' collides with component parameter", stmt.s)
+    end
+    if A.state_names[var.name] then raise("Duplicate reactive state variable '" .. var.name .. "'", stmt.s) end
+    A.state_names[var.name] = kind
+    var.kind = kind
+    return set(vals, var, { t = "state", var = var })
+  end
+
+  -- `state(` -> `__pe:state("x", `
+  local function call_as(node, prefix, none)
+    local args = node.args
+    if not args[1] then
+      edit(node.s, node.e, prefix .. none .. ")")
+    else
+      edit(node.s, args[1].s - 1, prefix)
+      if args[#args].e == node.e then around(node.s, node.e, "", ")") end
+    end
+  end
+
+  local function declare_state(stmt, var, node, vals)
+    vals = register(stmt, var, "state", vals)
+    A.states[#A.states + 1] = { name = var.name }
+    call_as(node, "__pe:state(" .. q(var.name) .. ", ", "nil")
+    return vals
+  end
+
   -- Declares state()/context()/live()/call() variables
   local function declare(stmt, vals)
     local node = stmt.exprs[1]
     local decl = stmt.decl
-    if late then
-      raise("'" .. stmt.names[1].v .. "' is declared after a return that depends on state, so a page that starts with "
-        .. "that return would not have it. Declare " .. decl .. "() above the first `if` that returns", stmt.s)
-    end
-    local function register(var, kind)
-      if scope0[var.name] then
-        raise(kind .. "() variable '" .. var.name .. "' collides with component parameter", stmt.s)
-      end
-      if A.state_names[var.name] then raise("Duplicate reactive state variable '" .. var.name .. "'", stmt.s) end
-      A.state_names[var.name] = kind
-      var.kind = kind
-      vals = set(vals, var, { t = "state", var = var })
-    end
     local args = node.args
-    -- `state(` -> `__pe:state("x", `
-    local function call_as(prefix, none)
-      if not args[1] then
-        edit(node.s, node.e, prefix .. none .. ")")
-      else
-        edit(node.s, args[1].s - 1, prefix)
-        if args[#args].e == node.e then around(node.s, node.e, "", ")") end
-      end
-    end
+    not_late(stmt, stmt.vars[1], decl)
     if decl ~= "call" and #stmt.names > 1 then
       raise(decl .. "() gives one value: local " .. stmt.names[1].v .. " = " .. decl .. "(...)", stmt.s)
     end
     local var = stmt.vars[1]
     if decl == "state" then
-      register(var, "state")
-      A.states[#A.states + 1] = { name = var.name }
-      call_as("__pe:state(" .. q(var.name) .. ", ", "nil")
+      vals = declare_state(stmt, var, node, vals)
     elseif decl == "context" then
       local key = args[1] and args[1].lit and text_of(args[1]):match("^['\"]([A-Za-z_][%w_%.%-]*)['\"]$")
       if not key then raise("context() requires a valid string key (letters, digits, _, ., -)", stmt.s) end
-      register(var, "context")
+      vals = register(stmt, var, "context", vals)
       A.contexts[#A.contexts + 1] = { name = var.name, key = key, var = var, default = args[2] and text_of(args[2]) or nil }
       A.context_map[var.name] = key
-      call_as("__pe:context(" .. q(var.name) .. ", ", "nil")
+      call_as(node, "__pe:context(" .. q(var.name) .. ", ", "nil")
     elseif decl == "live" then
       if not args[1] then raise("live() needs a query: live(list_orders()), or live('orders', list_orders())", stmt.s) end
       if args[2] and expr_dep(args[1], node.sink, stmt.scope, vals) then
@@ -479,9 +512,11 @@ function M.analyze(opts)
           .. "channel. Give the component the value as a parameter (a page at /jobs/{job_id}) and go there with "
           .. "navigate()", args[1].s)
       end
-      register(var, "live")
+      vals = register(stmt, var, "live", vals)
       local init = args[2] or args[1]
       local rpc, rpc_args = text_of(init):match("^([a-z_][%w_]*)%s*%((.*)%)$")
+      -- (db("notes"):get() is no call of one function: its "arguments" aren't Lua)
+      if rpc and not loadstring("return {" .. rpc_args .. "}") then rpc, rpc_args = nil, nil end
       A.lives[#A.lives + 1] = { name = var.name, rpc_fn = rpc, channel = args[2] and text_of(args[1]) or nil,
         init = text_of(init), rpc_args = rpc_args, node = node }
     else
@@ -495,7 +530,7 @@ function M.analyze(opts)
           if i == 5 then
             vals = set(vals, v, { t = "run", idx = entry.idx })
           else
-            register(v, "call")
+            vals = register(stmt, v, "call", vals)
           end
         end
       end
@@ -791,9 +826,11 @@ function M.analyze(opts)
           local e = stmt.exprs[i]
           local var = stmt.k == "local" and stmt.vars[i] or (stmt.targets[i].simple and scope[stmt.targets[i].name]) or nil
           local last = stmt.exprs[#stmt.exprs]
-          if e and not (e.multi and i == #stmt.exprs and n > i) then
+          if e and e.state then
+            not_late(stmt, var, "state")
+          elseif e and not (e.multi and i == #stmt.exprs and n > i) then
             values[i] = eval(e, stmt, scope, before, ctx, var)
-          elseif last and last.multi and i >= #stmt.exprs then
+          elseif last and last.multi and not last.state and i >= #stmt.exprs then
             if ctx.reactive or d[#stmt.exprs] then
               values[i] = { t = "bad", pos = stmt.s, msg = "is one of several results of a call, which the browser can't "
                 .. "follow. Return a table and read its fields" }
@@ -808,7 +845,10 @@ function M.analyze(opts)
         for i = 1, n do
           if stmt.k == "local" then
             local var = stmt.vars[i]
-            if var.mutated then
+            local declared = stmt.exprs[i] and stmt.exprs[i].state
+            if declared then
+              vals = declare_state(stmt, var, stmt.exprs[i], vals)
+            elseif var.mutated then
               if not var.top then
                 raise("An event handler changes '" .. var.name .. "', so it is state, and state has to be declared at the top "
                   .. "level of the component: move `local " .. var.name .. "` above, out of the if, loop or block", stmt.s)

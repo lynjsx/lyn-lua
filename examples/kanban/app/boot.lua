@@ -1,4 +1,4 @@
--- SprintFlow Kanban bootstrap: SQLite WAL, Migrations, Seeding, Auth, RBAC, Live, Storage, Queue, Admin groups.
+-- SprintFlow Kanban, run once when the app starts: SQLite WAL, Migrations, Seeding, Auth, RBAC, Live, Storage, Queue, Admin groups.
 local Db = require("lyn.db.db")
 local Migrator = require("lyn.db.migrator")
 local Auth = require("lyn.auth.auth")
@@ -10,13 +10,12 @@ local Admin = require("lyn.admin.admin")
 local fs = require("lyn.util.fs")
 
 return function(project)
-  local db_path = fs.join(project.root, "data", "kanban.sqlite")
-  Db.connect("sqlite:" .. db_path, { wal = true })
-  Migrator.migrate(fs.join(project.root, "database", "migrations"))
+  Db.connect("sqlite:" .. project.database_file, { wal = true })
+  Migrator.migrate(project.migrations_dir)
 
   Storage.configure({
     default = "local",
-    disks = { ["local"] = { root = fs.join(project.root, "data", "storage"), url_prefix = "/storage" } },
+    disks = { ["local"] = { root = fs.join(project.root, "storage"), url_prefix = "/storage" } },
   })
 
   Auth.configure({

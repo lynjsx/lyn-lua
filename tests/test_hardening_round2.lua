@@ -40,7 +40,7 @@ end
 local PROD = { APP_ENV = "production", APP_KEY = ("k"):rep(40) }
 
 local FILES = {
-  ["lyn.json"] = [[{ "name": "round2", "sourceDir": "ui", "publicDir": "public", "cacheDir": ".lyn-cache" }]],
+  ["lyn.json"] = [[{ "name": "round2", "sources": ["ui"], "public": "public", "cache": ".lyn-cache" }]],
   ["public/site.css"] = "a{}\n",
   ["public/big.bin"] = ("x"):rep(4 * 1048576),
   ["ui/pages/index.lynl"] = [[
@@ -394,18 +394,21 @@ T.test("H-40 a multipart error doesn't name a server file", function()
   T.eq(table.concat(r.form.a, ","), "1,2")
 end)
 
-T.test("H-40 in production a failed job shows its owner a general message, not the error", function()
+T.test("H-40 a failed job shows its owner a general message, not the error, in development too", function()
   make_app()
-  with_env(PROD, function()
+  for _, env in ipairs({ PROD, { LYN_ENV = false, APP_ENV = "local" } }) do with_env(env, function()
     Db.connect("sqlite::memory:")
     Queue.register("boom", function() error("SQLSTATE at /srv/app/secret.lua") end)
     local id = Queue.dispatch("boom", {}, { max_attempts = 1, owner_id = "7" })
     Queue.work()
     local p = Queue.progress(id)
-    T.eq(p.status, "failed")
-    T.ok(not (p.error .. p.message):find("secret.lua", 1, true), p.error)
+    T.same({ p.status, p.error, p.message }, { "failed", "The job failed", "The job failed" })
     T.contains(Queue.failed()[1].error, "secret.lua") -- still there for the developer
-  end)
+    Queue.register("says", function() Lyn.RpcError.raise("The file has no rows", 422) end)
+    id = Queue.dispatch("says", {}, { max_attempts = 1, owner_id = "7" })
+    Queue.work()
+    T.eq(Queue.progress(id).error, "The file has no rows")
+  end) end
 end)
 
 T.test("H-40 the profiler file is private and hides form passwords and tokens in URLs", function()
@@ -451,6 +454,7 @@ T.test("H-43 the component registry uses the project's own repository and takes 
   local urls = {}
   Registry.use_fetcher(function(url)
     urls[#urls + 1] = url
+    if url:find("/commits/", 1, true) then return { status = 200, body = json.encode({ sha = ("a1"):rep(20) }) } end
     return { status = 200, body = json.encode({ components = {
       { name = "X", file = "x.lynl", website = "javascript:alert(1)", imageUrl = "https://img.example/a.png", tags = { 1, "t" } },
       { name = "Y", file = "../../etc/passwd" }, "junk",
@@ -459,13 +463,13 @@ T.test("H-43 the component registry uses the project's own repository and takes 
   local ok, err = pcall(function()
     local list = Registry.list(nil, nil, nil, true)
     T.ok(not urls[1]:find("/lyn-framework/", 1, true), "fetches from the old repository name: " .. urls[1])
-    T.eq(#list.items, 2)
-    T.eq(list.items[1].website, nil)
-    T.eq(list.items[1].imageUrl, "https://img.example/a.png")
-    T.eq(list.items[2].file, "")
-    T.ok(Registry.list(nil, "someone/..", nil, true).error, "'..' as a repository name")
-    Registry.use_fetcher(function() return { status = 200, body = ("x"):rep(2 * 1048576) } end)
-    T.contains(tostring(Registry.preview(nil, nil, "x.lynl").error), "too large")
+    T.eq(#list.items, 1)
+    T.eq(list.items[1].website, json.null)
+    T.eq(list.items[1].imageUrl, json.null) -- only a picture in the repository itself, by its path
+    T.eq(list.items[1].file, "x.lynl")
+    T.err(function() Registry.list(nil, "someone/..", nil, true) end, "Invalid GitHub repository") -- '..' as a name
+    Registry.use_fetcher(function() return { status = 200, body = ("x"):rep(Registry.MAX_FILE_BYTES + 1) } end)
+    T.err(function() Registry.preview(nil, ("a1"):rep(20), "x.lynl") end, "is larger than")
   end)
   Registry.use_fetcher(nil)
   Registry.clear_cache()
@@ -573,9 +577,9 @@ T.test("H-45 admin logins are limited per account, whatever address they come fr
 end)
 
 T.test("H-45 the quick sign-in doesn't answer to a website that points its domain at this machine", function()
-  local app = admin_app({ ability = "console" })
-  local function quick(host)
-    return app:handle(Request.new({
+  local open, ruled = admin_app({}), nil
+  local function quick(host, app)
+    return (app or open):handle(Request.new({
       method = "POST", uri = "/_lyn/admin/api/dev-login",
       headers = { Host = host, Origin = "http://" .. host, ["Content-Type"] = "application/json", ["X-Lyn-Admin"] = "1" },
       body = json.encode({ id = 1 }), ip = "127.0.0.1", raw_peer = "127.0.0.1",
@@ -583,6 +587,8 @@ T.test("H-45 the quick sign-in doesn't answer to a website that points its domai
   end
   T.eq(quick("rebind.evil.example:8000"), 403)
   T.eq(quick("localhost:8000"), 200)
+  ruled = admin_app({ ability = "console" })
+  T.eq(quick("localhost:8000", ruled), 403, "nor where the app has a rule about who may come in")
 end)
 
 T.test("H-45 local means local: a forwarded visitor is not the developer", function()
@@ -628,6 +634,53 @@ T.test("H-47 a worker whose lease ran out can't end or requeue the job another w
   Queue.work_next()
   T.eq(#Queue.list(), 1, "the first worker removed the second one's job")
   T.eq(Queue.progress(id).status, "running")
+end)
+
+T.test("H-47 a job that another worker takes between the look and the claim isn't taken twice", function()
+  make_app()
+  local select_one = Db.select_one
+  local function claims(others) -- what reserve() gets when others(job) runs right after it saw a job
+    Db.select_one = function(...)
+      local job = select_one(...)
+      if job then others(job) end
+      return job
+    end
+    local ok, job = pcall(Queue.reserve, "default", 60)
+    Db.select_one = select_one
+    T.ok(ok, job)
+    return job and job.id
+  end
+  local function take(job) Db.execute("UPDATE _lyn_jobs SET attempts = attempts + 1, reserved_until = ? WHERE id = ?", { os.time() + 60, job.id }) end
+  local function attempts() return Db.select("SELECT id, attempts FROM _lyn_jobs ORDER BY id") end
+  local function fresh(n)
+    Db.connect("sqlite::memory:")
+    for _ = 1, n do Queue.dispatch("slow", {}) end
+  end
+
+  fresh(1) -- the only one
+  T.eq(claims(take), nil)
+  T.same(attempts(), { { id = 1, attempts = 1 } })
+  fresh(3) -- the first: the next one is taken instead
+  local first = true
+  T.eq(claims(function(job) if first then first = false; take(job) end end), 2)
+  T.same(attempts(), { { id = 1, attempts = 1 }, { id = 2, attempts = 1 }, { id = 3, attempts = 0 } })
+  fresh(3) -- every time
+  T.eq(claims(take), nil)
+  T.same(attempts(), { { id = 1, attempts = 1 }, { id = 2, attempts = 1 }, { id = 3, attempts = 1 } })
+  fresh(1) -- one whose worker died, taken over by another
+  Db.execute("UPDATE _lyn_jobs SET attempts = 1, reserved_until = ?", { os.time() - 1 })
+  T.eq(claims(take), nil)
+  T.same(attempts(), { { id = 1, attempts = 2 } })
+  T.eq(claims(function() end), nil)
+  Db.execute("UPDATE _lyn_jobs SET reserved_until = ?", { os.time() })
+  T.eq(claims(function() end), 1, "a lease that ends now is over")
+  fresh(1) -- put off, or gone
+  T.eq(claims(function() Db.execute("UPDATE _lyn_jobs SET available_at = ?", { os.time() + 60 }) end), nil)
+  fresh(1)
+  T.eq(claims(function() Db.execute("DELETE FROM _lyn_jobs") end), nil)
+  fresh(101) -- others are always faster: it gives up, and the worker looks again later
+  T.eq(claims(take), nil)
+  T.eq(Queue.reserve("default", 60).id, 101)
 end)
 
 T.test("H-47 a job that kills its worker is given up after max_attempts", function()

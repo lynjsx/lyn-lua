@@ -13,7 +13,7 @@ Lyn Lua ships a complete, zero-dependency relational database stack powered dire
 
 ## Mental Model: Zero-Dependency LuaJIT FFI SQLite
 
-When you call `Db.connect("sqlite:storage/app.sqlite", { wal = true })`, `lyn.db.sqlite_ffi` loads `libsqlite3` directly through `ffi.load` and prepares real C `sqlite3_stmt` statements. Every connection automatically executes:
+When you call `Db.connect("sqlite:" .. project.database_file, { wal = true })`, `lyn.db.sqlite_ffi` loads `libsqlite3` directly through `ffi.load` and prepares real C `sqlite3_stmt` statements. Every connection automatically executes:
 
 ```sql
 PRAGMA foreign_keys = ON;
@@ -25,17 +25,17 @@ PRAGMA journal_mode = WAL; -- when { wal = true } and not :memory:
 
 ## Connecting & Registering Connections (`lyn.db.db`)
 
-Configure your database inside `bootstrap.lua`:
+Configure your database inside `app/boot.lua`:
 
 ```lua
 local Db = require("lyn.db.db")
 local fs = require("lyn.util.fs")
 
 -- Eager connection (creates parent directories automatically)
-Db.connect("sqlite:" .. fs.join(project.root, "storage", "app.sqlite"), { wal = true })
+Db.connect("sqlite:" .. project.database_file, { wal = true })
 
 -- Or lazy registration (only opens SQLite when the first query runs!)
-Db.register("sqlite:" .. fs.join(project.root, "storage", "app.sqlite"), { wal = true })
+Db.register("sqlite:" .. project.database_file, { wal = true })
 
 -- Multiple named connections (e.g., separate analytics DB)
 Db.register("analytics", { database = fs.join(project.root, "storage", "analytics.sqlite"), wal = true })
@@ -44,6 +44,8 @@ local count = db("page_views", "analytics"):count()
 -- In-memory database for blazing-fast unit tests
 Db.connect("sqlite::memory:")
 ```
+
+In development, [Lyn Studio](studio.md#3-inspecting-database-tables-migrations--queue-jobs) lets you choose the connection whose tables, rows, SQL and migrations you see. `lynlua migrate` works on the default one.
 
 ### Raw Parameterized SQL & Query Logging
 
@@ -107,6 +109,9 @@ local any    = db("tasks"):where("email", email):exists()
 
 -- Built-in Pagination (returns items, total, page, perPage, lastPage, hasMore)
 local page1 = db("tasks"):order_by("id", "desc"):paginate(15, 1)
+
+-- Ids beyond 2^53 (9007199254740992), which a Lua number would round: as text, digit by digit
+local rows = db("tasks"):exact():get()            -- { { id = "9007199254740993", ... }, ... }
 ```
 
 `where(column, value)` with two arguments always compares for equality, whatever the value is; a comparison takes three (`where("points", ">=", 5)`). `nil` matches `NULL` in the two-argument form. For OR, use `or_where(...)`, not a fourth argument.
@@ -183,6 +188,7 @@ Key guarantees built into `lyn.db.db`:
 - Automatically retries transient `database is locked` / deadlock errors up to `attempts` (default `3`) with exponential backoff.
 - Nested `Db.transaction(...)` calls automatically use SQL `SAVEPOINT lyn_sp_N` / `RELEASE SAVEPOINT` / `ROLLBACK TO SAVEPOINT` and promote `after_commit` hooks cleanly to the parent transaction!
 - Live notifications wait too: `Live.publish(...)` and the table events of `Live.watch`ed tables are delivered after the outermost `COMMIT` and dropped on rollback (see [Publishing Inside a Transaction](live.md#publishing-inside-a-transaction)).
+- When the database file itself fails in the middle (a full or removed disk, a damaged file), the transaction can't go on: every later query in it is an error, also after a `pcall`, and nothing of it is saved.
 - A transaction that a request leaves open (an early `return` between a raw `BEGIN` and `COMMIT`) is rolled back when the request ends and reported, so its writes never leak into the next visitor's request.
 
 ### Transactions Started with Raw BEGIN
@@ -247,7 +253,7 @@ CREATE TABLE IF NOT EXISTS tags (
 DROP TABLE IF EXISTS tags;
 ```
 
-Run, check, or roll back migrations from the CLI (or programmatically via `Migrator.migrate(dir)` in `bootstrap.lua`):
+Run, check, or roll back migrations from the CLI (or programmatically via `Migrator.migrate(dir)` in `app/boot.lua`):
 
 ```bash
 ./bin/lynlua migrate --dir=my-app
@@ -358,7 +364,7 @@ local u = User.create({ name = "Eve", IS_ADMIN = 1 }) -- IS_ADMIN is dropped: is
 - **`Model 'User' is totally guarded — define fillable columns`**: By default, `Model` is fail-closed (`guarded = { "*" }`) so untrusted input cannot silently overwrite `role` or `is_admin`. Explicitly list allowed column names in `fillable = { ... }`.
 - **N+1 query slowdown in loops**: Reading `task.assignee` inside a loop over 100 tasks runs 101 queries. Switch to `Task.with("assignee"):get()` to load all tasks and all assignees in just **2** batched queries (`WHERE id IN (...)`).
 - **`Invalid SQL identifier`**: Passing SQL expressions like `"COUNT(*)"` or `"name DESC"` into `:select(...)` or `:order_by(...)` is intentionally blocked to prevent injection. Use `:order_by("name", "DESC")` or `Db.select(...)` for aggregate queries.
-- **Database file path disappears when changing working directory**: Always anchor your SQLite path to `project.root` inside `bootstrap.lua`: `fs.join(project.root, "storage", "app.sqlite")`.
+- **Database file path disappears when changing working directory**: Use `"sqlite:" .. project.database_file` in `app/boot.lua`: the file lyn.json names under `database`, as an absolute path.
 
 ## Try It Yourself
 

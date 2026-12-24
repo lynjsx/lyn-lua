@@ -389,7 +389,7 @@ function M.table_merge(a, b)
 end
 
 -- ---------------------------------------------------------------------------------------------------------------
--- bootstrap.lua and test files see the names a .lynl file has (db, dispatch, Queue, Schedule, ...), as their own
+-- app/boot.lua and test files see the names a .lynl file has (db, dispatch, Queue, Schedule, ...), as their own
 -- environment: nothing is added to _G, a global of the app with the same name wins, and what the file assigns is an
 -- ordinary global.
 -- ---------------------------------------------------------------------------------------------------------------

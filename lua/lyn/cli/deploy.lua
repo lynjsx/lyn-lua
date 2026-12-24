@@ -61,7 +61,7 @@ end
 
 local START = [==[
 #!/bin/sh
-# Serves this app: ./start --host=0.0.0.0 --port=8000
+# Serves this app: ./start --host=0.0.0.0 --port=8080 (without --port: "port" in app/lyn.json, else 8080)
 # Needs LuaJIT 2.1, libsqlite3, libcrypto (OpenSSL) and curl. Settings: app/.env or the environment (APP_KEY at least).
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || exit 1
 : "${LYN_ENV:=production}"

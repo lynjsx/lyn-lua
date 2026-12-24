@@ -79,7 +79,8 @@ local FIXTURES = {
   { "tostring floats", 'return { tostring(0.1 + 0.2), tostring(1 / 3), tostring(1e15), tostring(1e100), tostring(2 ^ 53), tostring(1e-5) }' },
   { "tostring integers", 'return { tostring(10 / 2), tostring(-42), tostring(99999999999999), tostring(123456789012346) }' },
   { "tostring infinities", 'return { tostring(1 / 0), tostring(-1 / 0) }' },
-  { "tostring -0", 'return tostring(-0.0)' },
+  -- (not written -0.0: LuaJIT builds that keep whole numbers as integers, as Ubuntu's on ARM64, read that as 0)
+  { "tostring -0", 'return tostring(-1 / math.huge)' },
   { "concat numbers", 'return 1 .. 2 .. "|" .. 0.1 + 0.2 .. "|" .. 1e15' },
   { "tonumber decimal", 'return { tonumber("  10  "), tonumber("1e2"), tonumber(".5"), tonumber("5."), tonumber("10abc"), tonumber(""), tonumber(true) }' },
   { "tonumber hex and binary", 'return { tonumber("0x1p4"), tonumber("-0x10"), tonumber("0x1.8"), tonumber("0b101") }' },
@@ -128,6 +129,22 @@ local FIXTURES = {
   { "DC-03 string helpers on bytes", 'return { strlen("héllo"), substr("héllo", 1, 2), substr("héllo", -3), substr("abc", 1), substr("abc", 5), substr("abcdef", 1, -2), ltrim("  a "), rtrim(" a  "), trim("\\t a \\n"), implode(",", { 1, "b", 2.5 }), implode({ "x", "y" }), explode(",", "a,,b") }' },
   { "DC-03 slugify, humanize, nl2br, htmlspecialchars", [[return { slugify("Hello Wörld!"), slugify("!!"), humanize("due_date"), humanize("firstName"), humanize("HELLO world"), nl2br("a\r\n\rb\n"), htmlspecialchars("<a href=\"x\">&'</a>") }]] },
   { "DC-03 table helpers", 'return { in_array(2, { 1, 2 }), table_unique({ 1, "1", 1, 2, "a", "a" }), array_sum({ 1, "2", 3.5 }), table_count({ a = 1, 2 }), abs(-3), floor(2.7), ceil("2.1"), min(3, 1, 2), max({ 4, 9, 1 }), time() > 0 }' },
+  { "escapes in strings", [[return "\x41\u{41}\u{e9}\u{20AC}\u{1F600}a\z
+    b\65\a\b\f\v"]] },
+  { "long strings and comments", 'return [[\nfirst\nline]] .. [==[a]]b]==] --[==[ not ]] this ]==] .. "c" -- nor this\n .. "d"' },
+  { "calls without parentheses", 'return { len"abc", table_count{ 1, 2 }, ("a-b"):upper() }' },
+  { "math.pi and math.huge", 'return { math.pi, math.huge, -math.huge, 1e3, 0x1F }' },
+  { "a local function that calls itself", 'local function f(n) if n == 0 then return 1 end return n * f(n - 1) end return f(5)' },
+  { "a block of its own", 'local x = 1 do local x = 2 x = x + 1 end return x' },
+  { "nested loops with a break and goto continue", 'local n = 0 for i = 1, 5 do if i == 2 then goto continue end for j = 1, 5 do if j > i then break end n = n + 1 end ::continue:: end return n' },
+  { "while and repeat", 'local n = 0 while true do n = n + 1 if n > 5 then break end end repeat local done = n > 9 n = n + 1 until done return n' },
+  { "steps down", 'local out = "" for i = 5, 1, -2 do out = out .. i end return out' },
+  { "swapping", 'local a, b = 1, 2 a, b = b, a local t = { 1, 2 } t[1], t[2] = t[2], t[1] return { a, b, t }' },
+  { "functions in tables", 'local t = { add = function(a, b) return a + b end } return t.add(1, 2)' },
+  { "a function given a function", 'local function twice(f, x) return f(f(x)) end return twice(function(x) return x * 3 end, 2)' },
+  { "powers go right, minus goes last", 'local n = 3 return { 2 ^ 3 ^ 2, -2 ^ 2, 2 ^ -1, -n ^ 2, 2 * -n ^ 2, not n ^ 2, 2 ^ -n ^ 2 }' },
+  { "array_ names of the helpers", 'return { array_merge({ 1, 2 }, { 3 }), array_slice({ 1, 2, 3, 4 }, 1, 2), array_slice({ 1, 2, 3 }, -2), array_values({ 4, 5 }) }' },
+  { "table_find by value, table_contains nothing", 'return { table_find({ 5, 6 }, 6), table_find({ 5 }, 7) == nil, table_contains({ 1 }, 2), len(nil), len(5) }' },
   { "DC-03 http_build_query", 'return http_build_query({ b = "x y", a = 1, c = true, d = false, e = "é&~" })' },
   { "DC-02 json numbers keep their value", 'return json_encode({ 2 ^ 53, 2 ^ 60, 1 / 3, 0.1, 1e21, 1e-7, 123456789.123, 9007199254740993, -1e300 })' },
   { "DC-13 json NaN and infinities are null", 'return json_encode({ a = 0 / 0, b = 1 / 0, c = -1 / 0, d = { 1 / 0 } })' },
@@ -153,6 +170,12 @@ local STATE = {
 -- What the browser does where JS can't be Lua: Lua's 1 and "1" are different keys, JS has one property "1"
 -- (read back as the number 1); other non-string keys are their string.
 local BROWSER_ONLY = {
+  -- Written as in JS, which Lua itself doesn't take
+  { "arrow functions", 'local twice = x => { return x * 2 } local add = (a, b) => { return a + b } local one = () => { return 1 } return { twice(4), add(1, 2), one() }', "{n1=n8,n2=n3,n3=n1}" },
+  { "an arrow with one statement", 'local n = 0 local inc = by => n = n + by inc(2) inc(3) return n', "n5" },
+  { "an arrow that does nothing", 'local f = () => {} return f() == nil', "true" },
+  { "conditions as in JS", 'return { 1 > 0 ? "yes" : "no", nil ? 1 : ("ab"):upper(), nil || "x", 0 && "y", !nil }', '{n1=s"yes",n2=s"AB",n3=s"x",n4=s"y",n5=true}' },
+  { "+= and -=", 'local n = 5 n += 2 n -= 4 return n', "n3" },
   { "1 and \"1\" are one key", 'return { [1] = "a", ["1"] = "b" }', '{n1=s"b"}' },
   { "json_decode's \"1\" key reads as 1", [[return json_decode('{"1":"a"}')]], '{n1=s"a"}' },
   { "a float key is its string", 'local t = {} t[1.5] = "x" return t', '{s"1.5"=s"x"}' },

@@ -25,7 +25,7 @@ Lyn Lua's `live()` subsystem (`lyn.live.live` + `runtime/live.js`) gives you rea
 This is the simplest and most common pattern (used in `examples/kanban/ui/pages/index.lynl`):
 
 ```lua
--- bootstrap.lua
+-- app/boot.lua
 local Live = require("lyn.live.live")
 Live.watch("tasks")
 Live.watch("sprints")
@@ -66,7 +66,7 @@ end
 For custom rooms, per-user notifications, or background job progress (`"job:" .. job_id`), pass an explicit channel name and initial value:
 
 ```lua
--- bootstrap.lua
+-- app/boot.lua
 local Live = require("lyn.live.live")
 
 -- Deny-by-default! Every custom channel pattern MUST be explicitly registered:
@@ -146,7 +146,7 @@ function transfer(to_id, cents)
 end
 ```
 
-Outside a transaction, `Live.publish` sends at once and returns the event (with its `id`). Inside one, the return value has `pending = true` and no `id`, so don't rely on it there.
+This holds for a transaction on any of the app's databases, not only for the one that stores the events. Outside a transaction, `Live.publish` sends at once and returns the event (with its `id`, a time in milliseconds that only grows). Inside one, the return value has `pending = true` and no `id`, so don't rely on it there.
 
 ### What Table Events Contain
 
@@ -173,10 +173,10 @@ Never expose raw channels to unauthenticated browsers. In `lyn.live.live`:
 Out of the box (using zero extra infrastructure, just your SQLite `_lyn_live_events` table), `runtime/live.js` already scales efficiently:
 
 1. **Single multiplexed connection per page**: Even if 6 islands call `live(...)`, the browser sends only one `/_lyn/live?channels=a,b&since=42` request.
-2. **ETag `304 Not Modified`**: When no new events occurred since `cursor`, the server returns `304` with an empty body.
+2. **ETag `304 Not Modified`**: When no new events occurred since `cursor`, the server returns `304` with an empty body. A page gets what it missed 50 events at a time; a stream from `lynlua serve` begins with up to 1,000, and a page that missed more than that polls for the rest.
 3. **Adaptive backoff + ±15% jitter**: Polling intervals back off smoothly (`1s -> 2s -> 4s -> 8s`) when idle, reset immediately when an event arrives, pause completely when `document.hidden` is true, and add random jitter to avoid thundering herds.
 4. **Cross-tab `BroadcastChannel`**: If a user opens 5 tabs of your app, events received in one tab are broadcast locally over `BroadcastChannel('lyn:live')` to the other 4 tabs.
-5. **Event pruning**: `Live.publish` keeps `_lyn_live_events` bounded by itself. On a process's first event and then every 1,000th, it deletes rows older than a day and all but the newest 100,000. Change that with `Live.retention({ max_age = 3600, max_events = 20000, every = 500 })` in `bootstrap.lua` (`false` turns a limit off, `every = 0` turns automatic pruning off). A page that comes back with a cursor older than what was kept misses those events, so keep `max_age` above the longest time you expect a page to be away. `Live.prune(seconds)` and `Live.prune_to(count)` still prune on demand, for example from `Schedule`.
+5. **Event pruning**: `Live.publish` keeps `_lyn_live_events` bounded by itself. On a process's first event and then every 1,000th, it deletes rows older than a day and all but the newest 100,000. Change that with `Live.retention({ max_age = 3600, max_events = 20000, every = 500 })` in `app/boot.lua` (`false` turns a limit off, `every = 0` turns automatic pruning off). A page that comes back with a cursor older than what was kept misses those events, so keep `max_age` above the longest time you expect a page to be away. `Live.prune(seconds)` and `Live.prune_to(count)` still prune on demand, for example from `Schedule`.
 
 ## Scaling Across Multiple Nodes: Redis RESP2 & Mercure Hubs
 
@@ -216,15 +216,19 @@ Updates are published as **private** (the hub sends them only to subscribers who
 
 `MercureTransport` signs HS256 publisher and subscriber JWTs in pure Lua (`MercureTransport.sign_jwt` / `verify_jwt`), pushes updates to the hub, and hands browsers a signed subscriber token so `runtime/live.js` upgrades automatically to native `EventSource` SSE — and falls back cleanly to cursor polling if the hub ever restarts!
 
+## Seeing the Events in Development
+
+[Lyn Studio](studio.md#live-hub) → **Activity → Live Hub** lists the channels, how many pages follow each, and the last 50 events, and sends a test event to a channel. With a database it shows the events of every process; without one only those of the server itself.
+
 ## Common Mistakes & Troubleshooting
 
-- **Browser gets `403 Forbidden channel: ...` on `/_lyn/live`**: You subscribed to a channel that was not registered with `Live.watch("table")` or `Live.channel("pattern", guard)` in `bootstrap.lua`.
-- **Table updates do not trigger `live()`**: Check that `Live.watch("your_table")` is called in `bootstrap.lua`, and that mutations go through `db("your_table"):insert/update/delete` (raw `Db.execute("UPDATE ...")` bypasses `Query` write hooks unless you also call `Live.notify_table("your_table", "update")`).
+- **Browser gets `403 Forbidden channel: ...` on `/_lyn/live`**: You subscribed to a channel that was not registered with `Live.watch("table")` or `Live.channel("pattern", guard)` in `app/boot.lua`.
+- **Table updates do not trigger `live()`**: Check that `Live.watch("your_table")` is called in `app/boot.lua`, and that mutations go through `db("your_table"):insert/update/delete` (raw `Db.execute("UPDATE ...")` bypasses `Query` write hooks unless you also call `Live.notify_table("your_table", "update")`).
 - **`_lyn_live_events` table grows large**: automatic pruning keeps a day and 100,000 events by default. Lower them with `Live.retention({ max_age = ..., max_events = ... })`, and check that nothing turned it off (`every = 0`).
 
 ## Try It Yourself
 
-Run `./bin/lynlua serve examples/kanban --port=8000`, open `http://127.0.0.1:8000/` in **two browser windows side by side**, drag a task card in Window A, and watch Window B update automatically!
+Run `./bin/lynlua serve examples/kanban`, open `http://127.0.0.1:8080/` in **two browser windows side by side**, drag a task card in Window A, and watch Window B update automatically!
 
 ## Next Steps
 

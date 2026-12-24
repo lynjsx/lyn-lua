@@ -21,6 +21,7 @@ pcall(ffi.cdef, [[
   int unsetenv(const char *name);
   char *getenv(const char *name);
   int getpid(void);
+  uint32_t geteuid(void);
   void *opendir(const char *name);
   uint8_t *readdir(void *dirp);
   int closedir(void *dirp);
@@ -30,6 +31,7 @@ pcall(ffi.cdef, [[
   int __xstat(int ver, const char *path, uint8_t *buf);
   int __lxstat(int ver, const char *path, uint8_t *buf);
   int flock(int fd, int operation);
+  int gethostname(char *name, size_t len);
   struct lyn_timeval { long tv_sec; int tv_usec; };
   int gettimeofday(struct lyn_timeval *tv, void *tz);
   int utimes(const char *filename, const struct lyn_timeval times[2]);
@@ -41,6 +43,8 @@ pcall(ffi.cdef, [[
 local STAT_MODE_OFF, STAT_MTIME_OFF, STAT_SIZE_OFF, DIRENT_NAME_OFF
 local O_CREAT, O_RDWR, LOCK_EX, LOCK_NB, LOCK_UN
 local O_WRONLY, O_EXCL, O_NOFOLLOW = 1, nil, nil
+local O_CLOEXEC = is_osx and 0x1000000 or 0x80000 -- (a program that is started doesn't get the file, nor its lock)
+local STAT_UID_OFF = is_osx and 16 or is_arm64 and 24 or 28
 local STAT_VER = 0
 if is_osx then
   O_EXCL, O_NOFOLLOW = 0x800, 0x100
@@ -111,7 +115,9 @@ local function read_stat(fn, path)
   local size = tonumber(ffi.cast("int64_t*", buf + STAT_SIZE_OFF)[0])
   local ftype = bit.band(mode, S_IFMT)
   return {
+    id = ffi.string(buf, 4) .. ffi.string(buf + 8, 8), -- its device and inode: another file at this path has another one
     mode = mode,
+    uid = tonumber(ffi.cast("uint32_t*", buf + STAT_UID_OFF)[0]),
     size = size,
     mtime = mtime,
     is_dir = ftype == S_IFDIR,
@@ -183,6 +189,24 @@ end
 
 function M.unsetenv(key)
   return ffi.C.unsetenv(tostring(key)) == 0
+end
+
+-- The name of this computer
+function M.host_name()
+  local buf = ffi.new("char[256]")
+  return ffi.C.gethostname(buf, 255) == 0 and ffi.string(buf) or ""
+end
+
+-- A folder that only this user can open: made with its parents when it isn't there, its rights corrected when others
+-- could. false when it can't be, or is a link or somebody else's.
+function M.own_folder(path)
+  if not M.lstat(path) then
+    M.mkdir_p(M.dirname(path))
+    ffi.C.mkdir(path, 0x1C0) -- 0700
+  end
+  local st = M.lstat(path)
+  if not st or not st.is_dir or st.uid ~= ffi.C.geteuid() then return false end
+  return bit.band(st.mode, 0x3F) == 0 or M.chmod(path, 0x1C0)
 end
 
 function M.hrtime_ms()
@@ -491,12 +515,13 @@ function M.mkdtemp(prefix)
   error("mkdtemp: could not create a directory in " .. base)
 end
 
--- Non-blocking POSIX advisory file lock (for RateLimiter & Schedule overlap protection)
+-- Non-blocking POSIX advisory file lock (for RateLimiter & Schedule overlap protection). nil when another has it; nil
+-- and true when there can be no lock, because the file can't be opened.
 function M.flock_try(path)
   local dir = M.dirname(path)
   if dir and dir ~= "." then M.mkdir_p(dir) end
-  local fd = ffi.C.open(path, bit.bor(O_CREAT, O_RDWR), ffi.cast("int", 0x180)) -- 0600
-  if fd < 0 then return nil end
+  local fd = ffi.C.open(path, bit.bor(O_CREAT, O_RDWR, O_CLOEXEC), ffi.cast("int", 0x180)) -- 0600
+  if fd < 0 then return nil, true end
   if ffi.C.flock(fd, bit.bor(LOCK_EX, LOCK_NB)) ~= 0 then
     ffi.C.close(fd)
     return nil
@@ -507,13 +532,46 @@ end
 function M.flock_lock(path)
   local dir = M.dirname(path)
   if dir and dir ~= "." then M.mkdir_p(dir) end
-  local fd = ffi.C.open(path, bit.bor(O_CREAT, O_RDWR), ffi.cast("int", 0x180))
+  local fd = ffi.C.open(path, bit.bor(O_CREAT, O_RDWR, O_CLOEXEC), ffi.cast("int", 0x180))
   if fd < 0 then return nil end
   if ffi.C.flock(fd, LOCK_EX) ~= 0 then
     ffi.C.close(fd)
     return nil
   end
   return fd
+end
+
+-- The same, tried again for at most `ms`
+function M.flock_within(path, ms)
+  local fd = M.flock_try(path)
+  local till = M.hrtime_ms() + ms
+  while not fd and M.hrtime_ms() < till and M.is_dir(M.dirname(path)) do
+    M.sleep_ms(5)
+    fd = M.flock_try(path)
+  end
+  return fd
+end
+
+-- A new file (0600) that this process holds locked until flock_unlock() or its end; empty until the lock is there. nil
+-- when it can't be made.
+function M.flock_new(path)
+  local fd = ffi.C.open(path, bit.bor(O_WRONLY, O_CREAT, O_EXCL, O_NOFOLLOW, O_CLOEXEC), ffi.cast("int", 0x180))
+  if fd < 0 then return nil end
+  ffi.C.flock(fd, LOCK_EX)
+  ffi.C.write(fd, "1", 1)
+  return fd
+end
+
+-- Whether another process, or another file handle, holds a lock on this file; nil when it can't be told: there is no
+-- such file, or the disk knows no locks
+function M.is_locked(path)
+  local fd = ffi.C.open(path, bit.bor(O_NOFOLLOW, O_CLOEXEC))
+  if fd < 0 then return nil end
+  local free = ffi.C.flock(fd, bit.bor(1, LOCK_NB)) == 0 -- 1: LOCK_SH, so that two who look don't see each other
+  local held = not free and ffi.errno() == (is_osx and 35 or 11) -- EWOULDBLOCK
+  ffi.C.close(fd)
+  if free then return false end
+  return held or nil
 end
 
 function M.flock_unlock(fd)

@@ -448,9 +448,33 @@ local function parse_annotations_above(lines, func_line, src, path, applied)
   return meta
 end
 
+-- The code with the head of each top-level function on one line and without comments: `function Name(a, b)`. The lines
+-- the head took stay as empty ones, so everything below keeps its line.
+local function one_line_heads(code)
+  local toks, out, at = BodyParser.lex(code), {}, 1
+  for i, t in ipairs(toks) do
+    if t.v == "function" and t.t == "kw" and (t.s == 1 or code:sub(t.s - 1, t.s - 1) == "\n")
+      and toks[i + 1].t == "name" and toks[i + 2].v == "(" then
+      local names, j = {}, i + 3
+      while toks[j].t == "name" or toks[j].v == "," or toks[j].v == "..." do
+        names[#names + 1] = toks[j].v == "," and ", " or toks[j].v
+        j = j + 1
+      end
+      local close = toks[j]
+      if close.v == ")" then
+        local _, breaks = code:sub(t.s, close.e):gsub("\n", "")
+        out[#out + 1] = code:sub(at, t.s - 1) .. "function " .. toks[i + 1].v .. "(" .. table.concat(names) .. ")"
+          .. ("\n"):rep(breaks)
+        at = close.e + 1
+      end
+    end
+  end
+  return table.concat(out) .. code:sub(at)
+end
+
 -- Find top-level `function Name(...) ... end` declarations in extracted template Lua source.
 function M.discover_functions(template, src, path)
-  local lines = str.split(template:gsub("\r\n", "\n"), "\n")
+  local lines = str.split(one_line_heads((template:gsub("\r\n", "\n"))), "\n")
   local funcs = {}
   local applied = {}
   local i = 1

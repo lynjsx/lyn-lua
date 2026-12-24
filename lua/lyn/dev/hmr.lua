@@ -9,6 +9,9 @@ local BrowserRuntime = require("lyn.runtime.browser_runtime")
 local M = {}
 M.__index = M
 
+local WATCHED = { lua = true }
+for _, ext in ipairs(require("lyn.compiler.source_file").EXTENSIONS) do WATCHED[ext] = true end
+
 M.PATH = "/_lyn/hmr"
 M.RECENT_SECONDS = 2
 M.SKIP_DIRS = { node_modules = true, vendor = true, [".git"] = true, storage = true, [".lyn-cache"] = true }
@@ -84,7 +87,7 @@ function M:fingerprint()
   if type(self.source) == "table" and self.source.source_dirs then
     for root in pairs(self.source:source_dirs()) do
       if fs.is_dir(root) then
-        for _, f in ipairs(fs.walk(root, { extensions = { lynl = true, lua = true }, skip_dirs = M.SKIP_DIRS })) do
+        for _, f in ipairs(fs.walk(root, { extensions = WATCHED, skip_dirs = M.SKIP_DIRS })) do
           add_file(f, code_entries)
         end
       else

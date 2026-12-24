@@ -12,7 +12,9 @@ local ServerRegistry = require("lyn.runtime.server_registry")
 local Context = require("lyn.runtime.context")
 local Env = require("lyn.config.env")
 local Security = require("lyn.http.security")
+local LocalVisitor = require("lyn.http.local_visitor")
 local Signing = require("lyn.auth.signing")
+local SourceMap = require("lyn.compiler.source_map")
 local fs = require("lyn.util.fs")
 local str = require("lyn.util.str")
 
@@ -73,9 +75,9 @@ function M.new(project, opts)
   })
   local RateLimiter = require("lyn.auth.rate_limiter")
   RateLimiter.use_default_directory(fs.join(project:cache_path(), "ratelimit"))
-  require("lyn.service.mesh").boot_from_env() -- LYN_SERVICE_NAME and LYN_SERVICE_MAP; bootstrap.lua can add to it
+  require("lyn.service.mesh").boot_from_env() -- LYN_SERVICE_NAME and LYN_SERVICE_MAP; app/boot.lua can add to it
   project:boot()
-  -- bootstrap.lua may have set LYN_ENV/APP_ENV itself (Env.load of another file, Env.set): check the key again.
+  -- app/boot.lua may have set LYN_ENV/APP_ENV itself (Env.load of another file, Env.set): check the key again.
   Signing.require_app_key()
   local middlewares = {}
   for i, mw in ipairs(project.middlewares or {}) do middlewares[i] = mw end
@@ -85,7 +87,7 @@ function M.new(project, opts)
     runtime_path = opts.runtime_path or "/_lyn/lyn.js",
     live_path = opts.live_path or "/_lyn/live",
     lang = opts.lang or "en",
-    middlewares = middlewares, -- those of project:use() in bootstrap.lua, then those of app:use()
+    middlewares = middlewares, -- those of project:use() in app/boot.lua, then those of app:use()
     security_headers = true,
     hsts = opts.hsts,
     _hmr = nil,
@@ -93,6 +95,7 @@ function M.new(project, opts)
     _admin = nil,
     _profiler = nil,
     _live_sse_push = false,
+    _not_static = {}, -- addresses of pages and endpoints, for which public/ has no file (_answered_by)
   }, M)
 end
 
@@ -135,7 +138,9 @@ function M:studio(opts)
   local Profiler = require("lyn.dev.profiler")
   local Studio = require("lyn.dev.studio")
   local Db = require("lyn.db.db")
-  self._profiler = self._profiler or Profiler.new(self.project:cache_path())
+  self._profiler = self._profiler or Profiler.new(self.project:cache_path(), {
+    params_of = function(path) return select(2, self.project:routes():match_page(path)) end,
+  })
   self._studio = Studio.new(self.project, self._profiler, {
     migrations_dir = opts.migrations_dir,
     guard = opts.guard,
@@ -154,7 +159,7 @@ function M:admin(opts)
     refuse_in_production("Unguarded Lyn Admin (app:admin() without guard, ability, authenticate, or LYN_ADMIN_PASSWORD)")
   end
   self._admin = AdminPanel.new(self.project, {
-    title = opts.title or "Lyn Admin",
+    title = opts.title,
     guard = opts.guard,
     ability = opts.ability,
     authenticate = opts.authenticate,
@@ -163,6 +168,7 @@ function M:admin(opts)
     auto_discover = opts.auto_discover ~= false,
     include_all = opts.include_all == true,
     allow_loopback_dev = not has_auth,
+    development = function() return self._hmr ~= nil end,
     allowed_hosts = opts.allowed_hosts or {},
     prefix = opts.prefix or AdminPanel.PREFIX,
     rpc_path = self.rpc_path,
@@ -230,6 +236,14 @@ function M:serve_static(path)
     ["Content-Type"] = MIME_TYPES[ext] or "application/octet-stream",
     ["Cache-Control"] = self._hmr and "no-cache" or "public, max-age=3600",
   }, data)
+end
+
+-- public/ was asked first and has no file at this address. Once the project is frozen (`serve --freeze`), that is asked
+-- once for each address a route names in full (/about, not /posts/7): such a file comes with a deploy, not in between.
+function M:_answered_by(route, req)
+  if self.project:is_frozen() and route.path == req.path and (req.method == "GET" or req.method == "HEAD") then
+    self._not_static[req.path] = true
+  end
 end
 
 function M:handle_live(req)
@@ -304,6 +318,17 @@ local function guard_caching(res, req)
   return res
 end
 
+-- A page with source maps is for the developer who asked for it: no cache may keep it and no ETag names it. When a
+-- middleware that keeps pages has given one to somebody else, the maps go.
+local function guard_maps(res, req)
+  local Registry = require("lyn.runtime.component_registry")
+  if not Registry.is_debug() or type(res.body) ~= "string" or not SourceMap.has_map(res.body) then return res end
+  if Registry.may_have_maps(req) then return res:with_header("Cache-Control", "no-store"):with_header("ETag", nil) end
+  res = res:with_header("ETag", nil):with_header("Content-Length", nil)
+  res.body = SourceMap.without_maps(res.body)
+  return res
+end
+
 -- The 500 a visitor gets for an unexpected error: JSON for an endpoint, an RPC or a client that asked for JSON
 -- (DC-13), a page for the rest
 local function plain_500(req, kind)
@@ -313,31 +338,50 @@ local function plain_500(req, kind)
   return Response.html("<!doctype html><html><head><meta charset=\"utf-8\"><title>Server Error</title></head><body><h1>500 — Something went wrong</h1></body></html>", 500, { ["Cache-Control"] = "no-store" })
 end
 
+-- The answer to an unexpected error, which the terminal (or the app's error_reporter) has too: the error page for the
+-- developer at this computer, a page that says nothing for everybody else
+function M:_answer_error(err, req, kind, where, traceback)
+  ServerRegistry.report(err, where)
+  local ErrorPage = require("lyn.dev.error_page")
+  local json_answer = kind == "endpoint" or kind == "rpc"
+  if ErrorPage.is_allowed(req, self._hmr ~= nil) then
+    return ErrorPage.render(err, self.project, req, require("lyn.db.db").query_log(), traceback, json_answer)
+  end
+  if self._hmr or ServerRegistry.is_debug() then return ErrorPage.plain(json_answer or (req and req:expects_json())) end
+  return plain_500(req, kind)
+end
+
 -- Core request dispatcher: accepts Request object OR (method, uri, headers, body). Always returns a Response: an
--- error outside the app's own pipeline (session store, Studio, Admin) is reported and answered with a plain 500.
+-- error outside the app's own pipeline (session store, Studio, Admin) is reported and answered with a 500.
 function M:handle(...)
   return require("lyn.permissions").for_request(self.handle_request, self, ...)
 end
 
 function M:handle_request(req_or_method, uri, headers, body)
   local Db = require("lyn.db.db")
+  Db.look_for_replaced_files()
   local open = Db.open_transactions()
-  local ok, res, req = pcall(self._handle, self, req_or_method, uri, headers, body)
+  local traceback
+  local ok, res, req = xpcall(self._handle, function(e)
+    traceback = debug.traceback(tostring(e), 2)
+    return e
+  end, self, req_or_method, uri, headers, body)
   local left = Db.rollback_leftover(open)
   if #left > 0 then
     ServerRegistry.report("a transaction was left open and has been rolled back (" .. table.concat(left, ", ") .. ")",
       "request handling")
   end
-  if ok then return guard_caching(res, req) end
-  ServerRegistry.report(res, "request handling")
+  if ok then return guard_maps(guard_caching(res, req), req) end
   local r = type(req_or_method) == "table" and req_or_method.is_lyn_request and req_or_method or nil
-  return plain_500(r)
+  return self:_answer_error(res, r, nil, "request handling", traceback)
 end
 
 function M:_handle(req_or_method, uri, headers, body)
   local req = (type(req_or_method) == "table" and req_or_method.is_lyn_request)
     and req_or_method
     or Request.new({ method = req_or_method, uri = uri, headers = headers, body = body })
+
+  req.dev_server = self._hmr ~= nil -- (for the answers of server functions, see lyn.dev.error_page)
 
   -- Session request lifecycle
   local Session = require("lyn.auth.session")
@@ -347,6 +391,7 @@ function M:_handle(req_or_method, uri, headers, body)
   Auth.clear_cache()
   Permissions.clear_cache()
   Context.reset()
+  require("lyn.live.live").begin_request()
   require("lyn.runtime.z_index").begin_request()
 
   local path = req.path
@@ -427,7 +472,7 @@ function M:_handle(req_or_method, uri, headers, body)
 
       -- 7. Static files from public/
       if r.method == "GET" or r.method == "HEAD" then
-        local st_res = self:serve_static(r.path)
+        local st_res = not self._not_static[r.path] and self:serve_static(r.path)
         if st_res then
           route_info = { kind = "static", pattern = r.path, handler = "public" }
           return st_res
@@ -448,6 +493,7 @@ function M:_handle(req_or_method, uri, headers, body)
       local ep, ep_params, allowed_methods = rt:match_endpoint(r.method, r.path)
       if ep then
         r.route_params = ep_params
+        self:_answered_by(ep, r)
         route_info = { kind = "endpoint", pattern = ep.path, handler = ep.fn }
         return Endpoints.dispatch(ep, ep_params, r)
       elseif allowed_methods then
@@ -459,6 +505,7 @@ function M:_handle(req_or_method, uri, headers, body)
         local page_route, page_params = rt:match_page(r.path)
         if page_route then
           r.route_params = page_params
+          self:_answered_by(page_route, r)
           route_info = { kind = "page", pattern = page_route.path, handler = page_route.component }
           return Pages.render(self.project, page_route, page_params, r, {
             hot = self._hmr ~= nil,
@@ -487,15 +534,7 @@ function M:_handle(req_or_method, uri, headers, body)
   local err_msg = nil
   if not ok then
     err_msg = tostring(res)
-    -- The dev error page shows source, SQL and headers: with hot reloading on, only to this machine.
-    if ServerRegistry.is_debug() or (self._hmr and Security.is_local_request(req)) then
-      local ErrorPage = require("lyn.dev.error_page")
-      res = ErrorPage.render(res, self.project, req, Db.query_log(), err_traceback,
-        route_info.kind == "endpoint" or route_info.kind == "rpc")
-    else
-      ServerRegistry.report(res, req.method .. " " .. req.path)
-      res = plain_500(req, route_info.kind)
-    end
+    res = self:_answer_error(res, req, route_info.kind, req.method .. " " .. req.path, err_traceback)
   end
 
   -- A file from public/ is the same for everyone and cacheable: it never carries a session cookie.

@@ -375,6 +375,10 @@ function M.handle(req)
     return err.status, body, headers
   end
 
+  -- (what an unexpected error says is for the developer at this computer)
+  local shows_errors = require("lyn.dev.error_page").is_allowed(req, req.dev_server)
+  local Mask = require("lyn.dev.mask")
+
   local function run_one(fn_name, fn_args)
     local ok, res = pcall(M.invoke, fn_name, fn_args, req)
     if ok then
@@ -388,7 +392,7 @@ function M.handle(req)
       return error_body(mapped)
     end
     M.report(res, fn_name)
-    local msg = M.is_debug() and tostring(res) or "Internal Server Error"
+    local msg = shows_errors and Mask.secrets(res) or "Internal Server Error"
     return 500, { ok = false, error = msg }
   end
 
@@ -398,7 +402,7 @@ function M.handle(req)
     local ok, encoded = pcall(json.encode, body)
     if not ok then
       M.report(encoded, fn_name)
-      local msg = M.is_debug() and ("Could not encode the result as JSON: " .. tostring(encoded)) or "Internal Server Error"
+      local msg = shows_errors and Mask.secrets("Could not encode the result as JSON: " .. tostring(encoded)) or "Internal Server Error"
       return Response.json({ ok = false, error = msg }, 500)
     end
     local h = { ["Content-Type"] = "application/json; charset=utf-8" }

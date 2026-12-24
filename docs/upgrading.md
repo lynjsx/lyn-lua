@@ -27,6 +27,7 @@ The **Since** column says when a change arrived:
 - **v0.5.0**: reactive `if`s, and conditions the server decides.
 - **v0.5.1**: the server relates conditions on state to each other.
 - **v0.6.0**: adds the cache, `lynlua test`, `serve --split` and `build --out` (below).
+- **v0.9.0**: the Studio, Admin Console and project layout every Lyn port shares (below).
 
 ---
 
@@ -115,7 +116,7 @@ Also install OpenSSL's `libcrypto` on the server if it isn't there (it almost al
 | **An unregistered `-- @middleware('name')` is a `500`** (it was skipped, so the route ran unprotected). | v0.1.0 | Register it with `Attributes.register_middleware` in `bootstrap.lua`. |
 | **Guarded components can't be used in reactive markup** (`{open and <Salaries /> or nil}`): their content would be part of the page's JavaScript. | v0.3.0 | Render them outside that expression, or load the data from a guarded server function. |
 | **`@auth` and `@rate_limit` on a layout, and guards on the 404 page, are compile errors** (`@middleware` on a layout works again since v0.6.0: it runs for the pages in the folder), and so are guards on a function nobody outside can call. | v0.3.0 | Put them on the pages. ([Where the guard annotations work](auth-and-middleware.md#where-the-guard-annotations-work)) |
-| **`Permissions.grant` and `resolve_using` called while handling a request last only for that request** (they gave the permission to every later visitor). | v0.3.0 | Call them in `bootstrap.lua`. ([Admin & RBAC](admin.md#programmatic-rbac-api-bootstraplua-seeding)) |
+| **`Permissions.grant` and `resolve_using` called while handling a request last only for that request** (they gave the permission to every later visitor). | v0.3.0 | Call them in `bootstrap.lua`. ([Admin & RBAC](admin.md#programmatic-rbac-api-appbootlua-seeding)) |
 | **Annotation arguments are plain values** (strings, numbers, booleans), finite numbers only. | v0.3.0 | Replace expressions with literal values. |
 
 ### Sign-In, Sessions, Passwords and OAuth
@@ -209,7 +210,7 @@ Also install OpenSSL's `libcrypto` on the server if it isn't there (it almost al
 | Change | Since | What you do |
 | --- | --- | --- |
 | **`Lyn.reset_all()` resets every module** (database, session, auth, signing keys, permissions, queue, live, schedule, storage, mail, mesh, OAuth, outbound, security settings, limits, config, env). | v0.1.0 | Call it between tests that set Lyn up differently. ([Resetting Lyn between tests](testing.md#resetting-lyn-between-tests)) |
-| **`luajit tests/run.lua` is the test command**; line coverage (`tests/coverage.lua`) is reported, not gated (about 84% against its 98% default). | v0.1.0 | Use `tests/run.lua` in your CI. ([Testing](testing.md)) |
+| **`luajit tests/run.lua` is the test command**; `tests/coverage.lua` runs the same tests and measures the lines they reach. | v0.1.0 | Use `tests/run.lua` in your CI. ([Testing](testing.md)) |
 | **`libsqlite3` is loaded at the first query**, not when Lyn is required, so `LYN_SQLITE_LIB` can come from `.env`, and an app that never touches the database runs without it. | v0.3.0 | Nothing. |
 | **`load` / `loadfile` accept text only**: bytecode files are refused. | v0.3.0 | Ship `.lua` sources. |
 | **The default component repository is `lynjsx/lua-component`**; `make:crud` leaves out password and token columns. | v0.3.0 | Nothing. ([UI Kit](ui-components.md)) |
@@ -256,6 +257,71 @@ Run `./bin/lynlua check` first: the first three rows can stop pages that worked 
 | **`LYN_SERVICE_NAME` and `LYN_SERVICE_MAP` count without `Mesh.boot_from_env()`.** | v0.6.0 | Unset them where they shouldn't apply. The call may stay. |
 | **`Mailer.use_smtp` without a `stream_factory` sends** through `curl`, encrypted to every host but this one (it raised an error). | v0.6.0 | Nothing. ([Mail](mail.md#encrypting-smtp-tls-and-starttls)) |
 | **Live streams go through the app's middleware** (`app:use`, `project:use`). | v0.6.0 | Let `/_lyn/live` pass where it should. |
+
+### v0.9.0
+
+Studio, the Admin Console, the project layout and `lyn.json` are now the same in every Lyn port. Existing projects run unchanged.
+
+| Change | Since | What you do |
+| --- | --- | --- |
+| `lynlua new` writes the shared layout: `app/boot.lua`, `database/app.sqlite`, `database/migrations/`, `ui/components/`, `.env`, `tests/` | v0.9.0 | Nothing: a `bootstrap.lua` next to lyn.json still runs, and so do `sourceDir`, `publicDir` and `cacheDir`. Each prints one line that names the new one. [Moving a project](project-structure.md#upgrading-an-existing-project) takes a minute |
+| `lynlua serve` listens on lyn.json's `port`, else **8080** (it was 8000) | v0.9.0 | Pass `--port=8000`, or set `"port": 8000`. OAuth callback addresses registered for port 8000 need the same |
+| `lyn.json` with a wrong value: the key is named in the terminal and its default used; `check` and `build` fail. A file that isn't a JSON object, or a wrong `sources` or `bootstrap`, stops every command | v0.9.0 | Fix the key it names |
+| Studio, `/_lyn/hmr` and the Admin Console's sign-in without a password refuse visitors behind a tunnel or proxy, whatever their `Host` | v0.9.0 | Open them at `http://localhost:8080`, or give Studio a `guard`. See [Tunnels, Proxies and Remote Machines](studio.md#tunnels-proxies-and-remote-machines) |
+| A `guard` of `app:studio()` or `app:admin()` must return exactly `true` | v0.9.0 | Return a comparison, not a user or a number |
+| The one-click admin sign-in is gone as soon as a `guard`, `ability`, `authenticate` or `LYN_ADMIN_PASSWORD` is set, and at any host name but `localhost` and loopback addresses | v0.9.0 | Sign in with the password, or open the console at `localhost` |
+| In development, a `LYN_ADMIN_PASSWORD` no longer turns the console's host check off | v0.9.0 | Add the name to `LYN_ADMIN_HOSTS` |
+| 20 sign-ins per account in 5 minutes from unknown devices (it was 30) | v0.9.0 | Nothing |
+| `-- @admin` without `order` has `order` 100, and an unknown `type` is `custom` | v0.9.0 | Set `order` where it matters; correct the type |
+| `make:crud` writes server functions, no `/api/<table>` endpoint, and works on the table that is there: it makes no migration | v0.9.0 | Pages made before keep their code. Write an endpoint where a program needs one |
+| Role and group slugs the console makes have `_` (`tech_lead`); those you have keep theirs | v0.9.0 | Nothing |
+| `RemoteRegistry` and `UiKit.install_bundle` raise when something is wrong, and components larger than 200,000 bytes are refused | v0.9.0 | Wrap calls of your own in `pcall` |
+| Component bundles have no `file` and `language` any more; older bundles install as before | v0.9.0 | Nothing |
+| Markup in a plain function (`local function badge(t) return <b>{t}</b> end`) escapes text once. It was escaped twice: `&` showed as `&amp;` | v0.9.0 | Remove workarounds such as `RawHtml.new` around such text |
+| A model's attribute set to `nil` is saved as `NULL`. It was left as it was | v0.9.0 | Check code that sets attributes to `nil` and saves |
+| `-x ^ 2` in the browser is `-(x ^ 2)`, as on the server | v0.9.0 | Nothing |
+| `Message:component()` sends mail; it raised an error | v0.9.0 | Nothing |
+| A `-- comment` after the code in `{...}` compiles, and a tag left open at the end of a file is a compile error that names it | v0.9.0 | Nothing |
+| `Request.new` without `raw_peer` or `ip` makes a request from nobody knows where, which Studio, hot reloading and the console's sign-in without a password refuse. It counted as one from this computer | v0.9.0 | An adapter of your own passes the address that connected as `raw_peer` |
+| `Permissions.save_group`, `save_role`, `assign_role_to_user` and `add_user_to_group` raise for a role or group that isn't there, and change nothing. They kept the unknown id | v0.9.0 | Create roles before the groups that have them |
+| In development, `lynlua serve`, `queue:work`, `schedule:work` and `schedule:run` keep the last 50 mails and each task's last run for Studio, in `.lyn-cache/studio`, for 24 hours after Studio was last used | v0.9.0 | Nothing. Never in production or tests. [What is kept](studio.md#what-is-kept-for-these-pages) |
+| `queue:work` sends queued mail without `Mailer.ensure_queue_handler()` in `app/boot.lua` | v0.9.0 | The call may stay |
+| Opening Access Control, `migrate:status` and Studio's pages make no tables. The first role, group or permission object saved makes the `lyn_*` tables | v0.9.0 | Call `Permissions.ensure_tables()` before reading them with SQL of your own |
+| Only roles and groups that are there give permissions. What was left in the other `lyn_*` tables after you deleted a role with SQL of your own still gave them | v0.9.0 | Nothing |
+| `auto_load = true` on an `action`, `form`, `import` or `custom` panel is ignored | v0.9.0 | Give what reads one of the types that read |
+| `app:admin({ prefix = ... })` raises unless it is a path on this site | v0.9.0 | Correct it |
+| `CronExpression:next_run_date` looks four years ahead (it was one), so the 29th of February is found | v0.9.0 | Nothing |
+| A task with a mistake in its cron expression, its time or its time zone doesn't run, and nothing else stops: `schedule:list`, the scheduler and Studio say what is wrong with it. `Schedule.call(...):cron("...")` raised for some of them, and some ran at a time nobody meant. A transaction that a task leaves open is rolled back before the next one | v0.9.0 | Run `lynlua schedule:list` once, on the server too, and look for `Never runs`. In a container without the `tzdata` package a task with a time zone ran by UTC, and doesn't run now: install the package |
+| Weekday `7` in a cron expression is Sunday, as `0` is | v0.9.0 | Nothing |
+| SMTP: a server that hangs up after it took a mail is no failure any more. The queue sent such a mail again | v0.9.0 | Nothing |
+| `Auth.impersonatable_accounts` gives what the configured `id_column` holds as `id`, also when the table has another column named `id`, and leaves out rows without one | v0.9.0 | Nothing |
+| The id of a live event is a time in milliseconds, or one more than the id before it (it was 1, 2, 3 in a database). Ids still only grow | v0.9.0 | Don't count events by their ids |
+| `Live.publish` inside a transaction sends the event after the `COMMIT`, and not at all after a `ROLLBACK`, also when the event is stored in another database than the one you write to | v0.9.0 | Nothing |
+| Commands work on the folder they are given (`lynlua schedule:run ../shop`). Some ignored it and worked on the current folder. An argument too many, a path as a model's name and a folder that isn't there are errors | v0.9.0 | Correct the calls in scripts and cron entries that relied on it |
+| An app that doesn't start, and a migration that fails, end the command with one line that names the file and exit code 1, without a stack | v0.9.0 | Nothing |
+| `queue:retry` without a number or `--all` is an error; `queue:failed` prints `[]` when there are none (it was `{}`) | v0.9.0 | Nothing |
+| `Message:header("Cc", ...)`, `Bcc`, `To`, `Reply-To`, `From` and `Subject` do what `:cc()`, `:bcc()` and the others do. A `Bcc` was shown to everyone and not delivered. A header name with a space or a colon raises | v0.9.0 | Nothing |
+| `Outbound.validate_url` refuses `http://localhost./` as it refuses `http://localhost/` (the call itself was refused before, after the name was looked up) | v0.9.0 | Nothing |
+| **`APP_ENV` or `LYN_ENV` with a name that isn't `development`, `dev`, `local`, `test` or `testing` is production** (`staging`, a misspelled `prodution`), and the terminal says so once. It was development, with Studio and hot reloading | v0.9.0 | Where you develop with a name of your own, write `local`. Check that a staging server has an `APP_KEY` |
+| A `.env` in UTF-16 stops the app. None of its lines were read | v0.9.0 | Save it as UTF-8 |
+| `Queue.progress()` and the `job:` channel say `The job failed` in development too (`Job failed`, in production, before) | v0.9.0 | Raise `RpcError` for a text the job's owner should read. Studio and the terminal have the reason |
+| `<meta name="lyn-permissions">` is only in pages whose browser code calls `is_allowed`; other pages don't ask the database for it | v0.9.0 | A script of your own that reads it needs a component on that page that asks |
+| With `--freeze` (or `project:freeze()`), `public/` is asked once for the address of a page or endpoint, not at every request | v0.9.0 | Restart the app when you add a file at such an address |
+| Pages of `make:crud` keep ids and whole numbers beyond 2^53, and say when no row was saved or deleted. Delete on 9007199254740993 deleted the row 9007199254740992 | v0.9.0 | Pages made before keep their code: make them again (`--force`) where ids are that long |
+| `make:crud` leaves out `role`, `roles`, `is_admin`, `is_staff`, `is_superuser`, `admin` and `permissions` too, and saving a row that is gone says so | v0.9.0 | Name them in `--fields` if the page should change them. Look at pages made before: they let everybody who may use them change `role` |
+| The rules `integer` and `numeric` refuse text with a line break or a tab in it | v0.9.0 | Nothing |
+| A page takes the number of the last live event before it reads its values. An event between the two was lost | v0.9.0 | Nothing |
+| What an error tells (its message, file, source, stack, SQL and headers) goes only to a browser on this computer, by the rule of Lyn Studio, whatever `debug` says; passwords in it are hidden. Others get a plain `500` | v0.9.0 | Read the terminal, or open the page on the computer that runs the server. [The error page](hot-reloading.md#ignition-style-dev-error-page-lyndeverror_page) |
+| An error in markup names the line it is on, also in an attribute, a loop or a tag over several lines. It named the first line of the `return` | v0.9.0 | Nothing |
+| Markup in a `local function` outside a component, or in a table, is compiled. Some of it rendered nothing | v0.9.0 | Look at pages that have such markup |
+| What a visitor typed before the page's JavaScript ran stays in fields the browser re-renders, and `<textarea value={...}>` keeps a line break at the start of its text; `value={true}` is `1` there | v0.9.0 | Nothing |
+| A redirect's `Location` goes out in ASCII: `Response.redirect("/č")` sends `/%C4%8D` | v0.9.0 | A test that compares the header sent over a connection expects the encoded address |
+| Files named `.llua` under a source folder are source files, as `.lynl` files are ([File extensions](project-structure.md#file-extensions)) | v0.9.0 | Move or rename a `.llua` file that isn't one |
+| Two layouts or two 404 pages in one folder are an error that names both files. One of them was used | v0.9.0 | Remove the other |
+| While the database with the accounts can't be read, the Admin Console stays closed: its pages answer `403` and its API `503`. In development it could take the app for one without accounts and let anyone at this computer in | v0.9.0 | Nothing |
+| Roles, groups, `can_view_job` and the console take a user's id from the configured `id_column` everywhere | v0.9.0 | Nothing, unless your accounts have both an `id` and another `id_column`: check their roles in Access Control |
+| A SQLite file that is replaced or repaired while the app runs is opened again by the next request, job or scheduled task. The app went on with the file that was deleted, or with its error | v0.9.0 | Nothing. A connection's `PRAGMA`s of your own are gone then: set them in the place that needs them |
+| With `ComponentRegistry.debug(true)`, only pages you open on this computer, at `localhost` or a loopback address, come with source maps, and no cache may keep them. Everybody got them, and they hold your `.lynl` files whole | v0.9.0 | Nothing |
 
 ### Reactive `if`s
 
@@ -318,10 +384,10 @@ Run `./bin/lynlua check` first: the first three rows can stop pages that worked 
 
 1. Run `LYN_ENV=production ./bin/lynlua serve examples/board --no-hot --port=8090` without `APP_KEY` and read the error.
    Run it again with `APP_KEY="$(openssl rand -hex 32)"` and stop it with `Ctrl+C`.
-2. With the server running in development, send a cross-site POST to one of your endpoints and watch the `403`:
+2. Start it in development (`./bin/lynlua serve examples/board`, port 8080), send a cross-site POST to one of your endpoints and watch the `403`:
 
    ```bash
-   curl -i -X POST http://127.0.0.1:8000/api/tasks -H 'Origin: https://evil.example' \
+   curl -i -X POST http://127.0.0.1:8080/api/tasks -H 'Origin: https://evil.example' \
      -H 'Sec-Fetch-Site: cross-site' -H 'Cookie: x=1' -H 'Content-Type: application/json' -d '{}'
    ```
 

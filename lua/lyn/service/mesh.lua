@@ -10,6 +10,7 @@ local str = require("lyn.util.str")
 local M = {}
 
 M.MAX_HOPS = 4
+M.TIMEOUT_SECONDS = 10 -- for one replica's answer; then the next one is asked
 
 local self_service = nil      -- nil = monolith/gateway, string = isolated service node
 local registry = {}           -- service_name -> { urls = { ... }, rr = 0 }
@@ -149,7 +150,8 @@ function M.call(service_name, fqn, args)
     if transport_fn then
       ok, res = pcall(transport_fn, "POST", target, headers, body)
     else
-      ok, res = pcall(Outbound.request, "POST", target, { headers = headers, body = body, allow_private = true })
+      ok, res = pcall(Outbound.request, "POST", target,
+        { headers = headers, body = body, allow_private = true, timeout = M.TIMEOUT_SECONDS })
     end
     if ok and res and res.status and res.status < 500 then
       local dec, derr = json.decode(res.body or "{}")

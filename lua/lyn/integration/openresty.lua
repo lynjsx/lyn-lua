@@ -45,7 +45,7 @@ M.MAX_HEADERS = 100
 local function send(ngx, method, res)
   ngx.status = res.status
   for k, v in pairs(res.headers or {}) do
-    ngx.header[k] = v
+    ngx.header[k] = Response.header_value(k, v)
   end
   if res.cookies and #res.cookies > 0 then
     ngx.header["Set-Cookie"] = res.cookies
@@ -107,15 +107,16 @@ function M.handle_ngx(app, ngx_obj)
   local headers, status, msg = read_headers(ngx)
   if not headers then return send(ngx, method, Response.json({ ok = false, error = msg }, status)) end
   local body = read_body(ngx, Request.body_limit_for(headers["content-type"]))
-  local remote = ngx.var and ngx.var.remote_addr or "127.0.0.1"
+  local remote = ngx.var and ngx.var.remote_addr or "" -- (nobody's address isn't this computer's)
 
   local req = Request.new({
     method = method,
     uri = uri,
     headers = headers,
     body = body,
-    ip = remote,
     raw_peer = remote,
+    -- With set_real_ip_from, remote_addr comes from a header: this is who really connected
+    connected_from = ngx.var and ngx.var.realip_remote_addr or nil,
     scheme = ngx.var and ngx.var.scheme or nil,
   })
   local lock = acquire(ngx)
