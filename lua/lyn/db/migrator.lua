@@ -9,6 +9,45 @@ M.__index = M
 
 M.TABLE = "_lyn_migrations"
 
+-- What a new migration's name begins with: the time (UTC), 2026_12_24_101500. They run in the order of their names, so
+-- when the newest of `names` isn't older, the second after it. (An older name, 20261224_101500_..., sorts before these.)
+function M.next_stamp(names, now)
+  local newest = ""
+  for _, name in ipairs(names) do
+    local stamp = name:match("^(%d%d%d%d_%d%d_%d%d_%d%d%d%d%d%d)_")
+    if stamp and stamp > newest then newest = stamp end
+  end
+  local stamp = os.date("!%Y_%m_%d_%H%M%S", now)
+  if newest < stamp then return stamp end
+  local y, mo, d, h, mi, s = newest:match("^(%d+)_(%d+)_(%d+)_(%d%d)(%d%d)(%d%d)$")
+  -- Days since 1970 of that date; what a name made by hand has too much (month 13) rolls over
+  local month = tonumber(mo) - 1
+  local year = tonumber(y) + math.floor(month / 12)
+  month = month % 12
+  local shifted = month < 2 and year - 1 or year
+  local day_of_year = math.floor((153 * ((month + 10) % 12) + 2) / 5) + tonumber(d) - 1
+  local era_years = shifted * 365 + math.floor(shifted / 4) - math.floor(shifted / 100) + math.floor(shifted / 400)
+  local seconds = (era_years + day_of_year - 719468) * 86400 + tonumber(h) * 3600 + tonumber(mi) * 60 + tonumber(s) + 1
+  return os.date("!%Y_%m_%d_%H%M%S", seconds)
+end
+
+-- The path of a new migration in this folder
+function M.new_file(directory, name, extension)
+  return fs.join(directory, M.next_stamp(fs.is_dir(directory) and fs.list_dir(directory) or {}) .. "_" .. name .. (extension or ".lua"))
+end
+
+-- fn(), in which migrate() does nothing: an app's bootstrap may call it, which is meant for serving the app. A command
+-- that is about migrations (migrate:rollback, make:crud) starts the app this way.
+local paused = false
+function M.without_migrating(fn)
+  local before = paused
+  paused = true
+  local ok, res = pcall(fn)
+  paused = before
+  if not ok then error(res, 0) end
+  return res
+end
+
 function M.new(directory, conn_name)
   return setmetatable({
     directory = directory,
@@ -89,6 +128,7 @@ function M:ran_map()
 end
 
 function M:migrate()
+  if paused then return {} end
   if type(self) == "string" then return M.new(self):migrate() end
   self:ensure_table()
   local ran, max_batch = self:ran_map()

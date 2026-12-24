@@ -215,15 +215,19 @@ The page of a demo is shown in a sandboxed frame with an origin of its own (`Con
 # 1. For a table that exists, whatever its name (its columns are read from the database):
 ./bin/lynlua make:crud tasks --dir=my-app
 
-# 2. Or with the fields you name, for people who are signed in (`-- @auth`):
-./bin/lynlua make:crud Book --dir=my-app --fields="title:string,author:string,pages:int:nullable" --auth
+# 2. Or with the fields you name, and the migration that makes the table:
+./bin/lynlua make:crud Book --dir=my-app title:string author:string pages:int:nullable
+./bin/lynlua migrate my-app
 ```
 
 ```text
 Created CRUD page /path/to/my-app/ui/pages/Books.lynl (/books)
+Created migration /path/to/my-app/database/migrations/2026_12_24_101500_create_books_table.lua
 ```
 
-It creates no table: make a migration for a new one (`./bin/lynlua make:migration create_books_table`). Field types are `string`, `text`, `int`, `float`, `bool` and `email`; `:nullable` makes one optional. `--virtual` shows a long list in a scrolling window instead of pages. Without `--auth` everyone who can open the page can change the rows.
+**Who may open it**: people who are signed in (`-- @auth` above the page and each of its functions). A page of the `users` table is for those whom the gate `admin` lets in. `--public` opens the page and its functions to everyone. The command says which it is, and the way in. An app without a page `/login` (`lynlua new --minimal`) needs one first, or `--public`.
+
+Field types are `string`, `text`, `int`, `float`, `bool` and `email`; `:nullable` makes one optional. `--fields=title:string,pages:int` says the same as the words. `--virtual` shows a long list in a scrolling window instead of pages.
 
 Rows are found by the table's primary key, whatever it is called; a key that the database doesn't make (`code TEXT PRIMARY KEY`) is typed in as the first field. A table without a primary key works too: its rows go by the number SQLite gives them. One that is `WITHOUT ROWID` needs a key of one column.
 

@@ -54,12 +54,12 @@ local function stamp(at_ms, random)
   return string.format("%016.0f-", math.floor(at_ms * 1000)) .. (random or crypto.random_hex(4))
 end
 
--- The files of a folder with this ending, oldest first
+-- The store's files in a folder with this ending, oldest first. ("cache" can be a folder where the app has a studio/ too)
 function M:_files(folder, ending)
   local dir, out = fs.join(self.dir, folder), {}
   if fs.is_dir(dir) then
     for _, name in ipairs(fs.list_dir(dir)) do
-      if str.ends_with(name, ending) then out[#out + 1] = fs.join(dir, name) end
+      if str.ends_with(name, ending) and (ending == ".tmp" or name:find("^" .. ("%d"):rep(16) .. "%-")) then out[#out + 1] = fs.join(dir, name) end
     end
   end
   return out

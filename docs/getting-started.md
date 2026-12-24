@@ -1,11 +1,11 @@
 # Getting Started, Config & `.env`
 
-Welcome to **Lyn Lua**. In this 15-minute tutorial you will install LuaJIT, generate a working project with `./bin/lynlua new`, explore every file created for you, configure `.env` and `lyn.json`, and build three real pages: a zero-JavaScript static page, a reactive interactive counter, and a page that calls Lua on the server without writing `fetch`, `async`, or `await`.
+Welcome to **Lyn Lua**. In this 15-minute tutorial you will install LuaJIT, generate a working project with `lynlua new`, explore every file created for you, configure `.env` and `lyn.json`, and build three real pages: a zero-JavaScript static page, a reactive interactive counter, and a page that calls Lua on the server without writing `fetch`, `async`, or `await`.
 
 ## What You Will Learn
 
 - Why Lyn Lua requires **LuaJIT 2.1+** and zero external LuaRocks packages.
-- How to scaffold and start a project using `./bin/lynlua new` and `./bin/lynlua serve`.
+- How to scaffold and start a project using `lynlua new` and `lynlua serve`.
 - What `lyn.json`, `app/boot.lua`, `ui/pages/`, and `public/` do.
 - How `.env` parsing, secret masking, and `Config` dot-notation settings work.
 - How to write your first static page, interactive page, server RPC, and URL-parameter page.
@@ -50,43 +50,47 @@ LuaJIT 2.1.1741730670 -- Copyright (C) 2005-2025 Mike Pall. https://luajit.org/
 If `luajit` is missing, install it with your system package manager:
 
 ```bash
-# macOS (Homebrew)
-brew install luajit sqlite
-
 # Ubuntu / Debian
-sudo apt-get update && sudo apt-get install -y luajit libsqlite3-dev
+sudo apt-get install -y git luajit libsqlite3-0 libssl3 curl
+
+# macOS (Homebrew)
+brew install luajit sqlite openssl@3
 
 # Fedora / RHEL
 sudo dnf install -y luajit sqlite-libs
 ```
 
-Verify the Lyn Lua CLI works from your checkout of `lyn-lua`:
+(OpenSSL makes hashing passwords fast, `curl` sends mail and calls other sites: everything else works without them.)
+
+Get Lyn Lua, and put its command on the `PATH` of this terminal:
 
 ```bash
-./bin/lynlua version
+git clone https://github.com/lynjsx/lyn-lua
+export PATH="$PWD/lyn-lua/bin:$PATH"
+lynlua version
 ```
 
 Expected output:
 
 ```text
-lyn-lua 0.9.0 (LuaJIT 2.1.1741730670)
+lyn-lua 0.10.0 (LuaJIT 2.1.1741730670)
 ```
 
-Tip: You can add `lyn-lua/bin` to your `PATH` (for example `export PATH="/path/to/lyn-lua/bin:$PATH"`) so you can type `lynlua` from any directory. Throughout these docs we show `./bin/lynlua` so commands work immediately from the repository root.
+To have it in every new terminal, put the `export` line with the whole path into `~/.profile` or `~/.zprofile`, or make a link: `sudo ln -s "$PWD/lyn-lua/bin/lynlua" /usr/local/bin/lynlua`. The other guides write `./bin/lynlua`, which is the same command from the folder of `lyn-lua`.
 
 ## Step 1: Scaffold Your First App
 
-Create a new project using `./bin/lynlua new`. Lyn Lua offers four presets:
+Create a new project using `lynlua new`. Lyn Lua offers four presets:
 
-- default (no flag): a home page with a counter, a sign-in and a dashboard, and the `users` table they need.
+- default (no flag): a home page with a counter, `/register`, `/login`, a dashboard for people who are signed in, and the `users` table they need.
 - `--minimal`: a layout, a home page and a counter, without a database.
 - `--api`: JSON endpoints in `ui/api/` (`GET /api/health`, `/api/items`) instead of pages.
-- `--saas`: the default plus projects (with a model in `app/models/`) and a settings page.
+- `--saas`: the default plus `/projects`, where everybody has their own, and `/settings` for the name and the password.
 
 Run the scaffold command:
 
 ```bash
-./bin/lynlua new my-app
+lynlua new my-app
 ```
 
 Expected output:
@@ -94,9 +98,13 @@ Expected output:
 ```text
 Created My App (default) in /path/to/my-app
 
+Next:
   cd my-app
-  lynlua serve      http://127.0.0.1:8080, with Lyn Studio at /_lyn/studio
-  lynlua test       its tests, in tests/
+  lynlua serve
+
+The app: http://127.0.0.1:8080 (sign up at http://127.0.0.1:8080/register)
+Studio:  http://127.0.0.1:8080/_lyn/studio
+Tests:   lynlua test
 ```
 
 Inspect the generated directory tree:
@@ -112,7 +120,7 @@ my-app/
 ├── public/
 │   └── style.css         # Static files, served at /style.css
 ├── tests/
-│   └── test_app.lua      # Run with ./bin/lynlua test
+│   └── test_app.lua      # Run with lynlua test
 └── ui/
     ├── components/
     │   └── Counter.lynl  # <Counter />, used on the home page
@@ -120,6 +128,7 @@ my-app/
         ├── Layout.lynl   # Wraps every page
         ├── index.lynl    # GET /
         ├── login.lynl    # GET /login
+        ├── register.lynl # GET /register
         └── dashboard.lynl
 ```
 
@@ -197,7 +206,8 @@ Notice four helpful details here:
 Start the built-in non-blocking HTTP + SSE Hot Module Replacement (HMR) server:
 
 ```bash
-./bin/lynlua serve my-app
+cd my-app
+lynlua serve
 ```
 
 Expected output:
@@ -217,7 +227,7 @@ Open these three URLs in your browser:
 - **Lyn Studio** (dev dashboard): `http://127.0.0.1:8080/_lyn/studio`
 - **Lyn Admin Console**: `http://127.0.0.1:8080/_lyn/admin`
 
-Click the counter button on the home page. Leave the server running while you edit files below — saving any `.lynl` or `public/*.css` file pushes an instant hot reload over Server-Sent Events (SSE) without restarting the server. Stop the server anytime with `Ctrl+C`.
+Click the counter button on the home page, and make an account at `/register`: nobody has one in advance. Leave the server running while you edit files below — saving any `.lynl` or `public/*.css` file pushes an instant hot reload over Server-Sent Events (SSE) without restarting the server. Stop the server anytime with `Ctrl+C`.
 
 ## Step 3: Build a Zero-JS Static Page
 
@@ -362,27 +372,28 @@ Visit `http://127.0.0.1:8080/greet/Ada`. Lyn Lua extracts `name = "Ada"` and pas
 Verify all routes your app has discovered using the CLI:
 
 ```bash
-./bin/lynlua check my-app
-./bin/lynlua list my-app
+lynlua check
+lynlua list
 ```
 
 Expected output:
 
 ```text
-OK — 0 problems across 8 file(s)
-Pages (6):
+OK — 0 problems across 9 file(s)
+Pages (7):
   GET  /  -> ui.pages.index.HomePage
   GET  /greet/{name}  -> ui.pages.greet.GreetPage
   GET  /about  -> ui.pages.about.AboutPage
   GET  /dashboard  -> ui.pages.dashboard.DashboardPage
   GET  /login  -> ui.pages.login.LoginPage
   GET  /notes  -> ui.pages.notes.NotesPage
+  GET  /register  -> ui.pages.register.RegisterPage
 Endpoints (0):
 RPC Functions (4):
   RPC  ui.pages.dashboard.sign_out
-  RPC  ui.pages.login.register_user
   RPC  ui.pages.login.sign_in
   RPC  ui.pages.notes.save_note
+  RPC  ui.pages.register.register_user
 ```
 
 ## Configuring `.env` and `Config`
@@ -470,7 +481,7 @@ local per_page = config("app.pagination.per_page", 15)
 
 ## Common Mistakes & Troubleshooting
 
-- **`luajit: command not found`**: Install LuaJIT via Homebrew (`brew install luajit`) or `apt install luajit`. Do not alias `lua` to `luajit` — PUC-Rio Lua lacks `ffi` and `bit`.
+- **`luajit: command not found`**: Install LuaJIT with the line for your system [above](#prerequisites--installing-luajit). Do not alias `lua` to `luajit` — PUC-Rio Lua lacks `ffi` and `bit`.
 - **HTML does not render or throws a syntax error near `<`**: Wrap multi-line JSX inside parentheses: `return (<main>...</main>)`. Also check that every opened tag is closed (self-closing tags need `/>`, such as `<input ... />`).
 - **Clicking a button does nothing**: Event handler props in JSX are camelCase (`onClick`, `onInput`, `onChange`, `onSubmit`), not lowercase (`onclick`). Also check that `<button type="button">` is used when the button is not meant to submit an HTML `<form>`.
 - **Variable does not update the page when changed**: Reactive state must be declared at the top level of the component function with `local`, not inside an `if` block or `for` loop, and not as a Lua global. (Values computed from it in an `if` do update: see [Conditions: `if`](components.md#conditions-if).)
@@ -480,7 +491,7 @@ local per_page = config("app.pagination.per_page", 15)
 ## Try It Yourself
 
 1. Add a shared header to `my-app` by giving `my-app/ui/pages/Layout.lynl` links to `/`, `/about`, and `/notes` around `{children}`.
-2. Run `./bin/lynlua list my-app` to confirm your layout and pages are detected.
+2. Run `lynlua list` in `my-app` to confirm your layout and pages are detected.
 3. Open `http://127.0.0.1:8080/_lyn/studio` and test `save_note` interactively in the **Routes & RPC** tab.
 
 ## Next Steps

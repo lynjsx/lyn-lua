@@ -72,7 +72,7 @@ easy to find and change. Paths are relative to the folder lyn.json is in (absolu
 | `components` | The components folder: where `lynlua make`, `ui:add`, Studio's UI kit and the Remote Library put components | `components` in the first source folder |
 | `extension` | What the generators name source files: `"lynl"` or `"llua"`. Files of both are always read | `"lynl"` |
 | `public` | Static files, served as they are (never dotfiles) | `public` |
-| `cache` | Compiled files, the profiler's requests, rate limits, the file cache, and in development the mails and task runs that Studio shows (`studio/`) | `.lyn-cache` |
+| `cache` | Compiled files, the profiler's requests, rate limits, the file cache, and in development the mails and task runs that Studio shows (`studio/`). Give it a folder of its own: `lynlua clear` deletes nothing in one that holds something of the app | `.lyn-cache` |
 | `navigation` | `"spa"`: links load the next page in the background and keep shared layouts alive; `"mpa"`: every link loads a whole page | `"spa"` |
 | `bootstrap` | The Lua file every entry point runs first: the database, auth, queues, the schedule, Admin groups | `app/boot.lua` when that file exists |
 | `database` | The default SQLite database: used when the bootstrap connects none. Opened by the first query | none |
@@ -121,10 +121,10 @@ only), `.gitignore`, `app/boot.lua`, a test, and the folders above (empty ones g
 
 | Preset | `ui/` | Other |
 | --- | --- | --- |
-| (default) | layout, home, `/login`, `/dashboard`, `<Counter>` | a `users` table, sign-in, the `admin` gate |
+| (default) | layout, home, `/login`, `/register`, `/dashboard`, `<Counter>` | a `users` table, sign-in, the `admin` gate |
 | `--minimal` | layout, home, `<Counter>` | no database code (`database` still works) |
 | `--api` | `ui/api/health.lynl`, `ui/api/items.lynl` | an `items` table |
-| `--saas` | the default ones, `/projects`, `/settings` | `users` and `projects` tables, `app/models/project.lua` |
+| `--saas` | the default ones, `/projects`, `/settings` | `users` and `projects` tables: everybody sees and changes their own projects only |
 
 The app's name comes from its folder: `lynlua new my-shop` names it "My Shop" in `lyn.json` and `.env`. The folder may
 exist when it is empty, or has only `.git`, `.gitignore`, `README.md` and `LICENSE`; nothing in it is written over.

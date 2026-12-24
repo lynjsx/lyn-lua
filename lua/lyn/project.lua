@@ -4,6 +4,7 @@ local fs = require("lyn.util.fs")
 local json = require("lyn.util.json")
 local str = require("lyn.util.str")
 local crypto = require("lyn.util.crypto")
+local CacheFolder = require("lyn.cache_folder")
 local FileCompiler = require("lyn.compiler.file_compiler")
 local CompileError = require("lyn.compiler.compile_error")
 local SourceFile = require("lyn.compiler.source_file")
@@ -777,9 +778,20 @@ function M:check()
   return problems
 end
 
+-- Whether an earlier freeze() wrote this file. A web app can have a manifest.json of its own.
+local function is_frozen_manifest(path)
+  local data = not fs.is_symlink(path) and fs.is_file(path) and json.decode(fs.read_file(path) or "")
+  return type(data) == "table" and data.frozen == true and type(data.version) == "string" and type(data.files) == "table"
+end
+
 function M:freeze()
   local problems = self:check()
   if #problems > 0 then return problems end
+  local manifest_path = fs.join(self.cache_dir, "manifest.json")
+  if fs.lstat(manifest_path) and not is_frozen_manifest(manifest_path) then
+    return { self:display(manifest_path) .. " isn't Lyn's, and a frozen app writes its list of compiled files there: give"
+      .. ' "cache" in lyn.json a folder of its own, such as ".lyn-cache"' }
+  end
   self._frozen = true
   fs.mkdir_p(self.cache_dir)
   local manifest = {
@@ -791,21 +803,23 @@ function M:freeze()
     local c = self._compiled[abs]
     manifest.files[self:display(abs)] = c and c.cache_path or ""
   end
-  fs.write_atomic(fs.join(self.cache_dir, "manifest.json"), json.encode(manifest, { pretty = true }))
+  fs.write_atomic(manifest_path, json.encode(manifest, { pretty = true }))
   return {}
 end
 
 -- Whether the source files are looked at no more
 function M:is_frozen() return self._frozen end
 
+-- What `lynlua clear` does. Raises (a text), with nothing deleted, when the cache folder holds something of the app; also
+-- when something in it can't be deleted.
 function M:clear()
+  CacheFolder.clear(self)
   self._frozen = false
   self._compiled = {}
   self._mtimes = {}
   self._scan = {}
   self._routes_built = false
   self._loaded_chunks = {}
-  fs.rm_rf(self.cache_dir)
 end
 
 function M:components()

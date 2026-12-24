@@ -1,12 +1,14 @@
-# Lyn Lua (.lynl · v0.9.0)
+# Lyn Lua (.lynl · v0.10.0)
 
-> Version: v0.9.0 · Canonical: https://lynjsx.com/lua/llms.txt · Pinned: https://lynjsx.com/lua/v0.9.0/llms.txt · Umbrella: https://lynjsx.com/llms.txt
+> Version: v0.10.0 · Canonical: https://lynjsx.com/lua/llms.txt · Pinned: https://lynjsx.com/lua/v0.10.0/llms.txt · Umbrella: https://lynjsx.com/llms.txt
 > Full-stack reactive web framework for **LuaJIT 2.1+** with **zero LuaRocks dependencies** and no bundler or Node.js required at runtime. Components are capitalized Lua functions returning inline JSX in `.lynl` files. Static components ship **0 bytes of JS**; interactive islands compile Lua handlers & derived locals to minimal tree-shaken JavaScript with SourceMap v3 VLQ maps, and backend functions called from event handlers become CSRF-protected server RPCs (`POST /_lyn/rpc`) with zero `async`/`await`.
 
 ## Quickstart
 
 ```bash
-./bin/lynlua new my-app --saas           # presets: default, --minimal, --api, --saas
+./bin/lynlua new my-app --saas           # presets: default, --minimal, --api, --saas (default and saas have /login, /register)
+./bin/lynlua make:crud Product name:string price:float --dir=my-app   # page + migration, for people who are signed in; --public for all
+./bin/lynlua migrate my-app
 ./bin/lynlua check my-app                # static-check all .lynl files
 ./bin/lynlua list my-app                 # inspect pages, endpoints, RPCs
 ./bin/lynlua serve my-app                # DevServer (lyn.json's port, 8080) + instant SSE HMR + Studio + Admin

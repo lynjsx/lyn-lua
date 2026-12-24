@@ -98,7 +98,7 @@ end
 T.test("guides: a new app and the tutorial's pages are as Getting Started says", function()
   require("lyn").reset_all() -- (`list` shows every server function this process knows)
   local guide, dir = fs.read_file(fs.join(ROOT, "docs/getting-started.md")), fs.realpath(fs.mkdtemp("lyn-guide"))
-  local made = lynlua(dir, "new", "my-app"):gsub(dir:gsub("%p", "%%%0"), "/path/to")
+  local made = lynlua(dir, "new", "my-app"):gsub(dir:gsub("%p", "%%%0"), "/path/to"):gsub("[^%s]*/bin/lynlua", "lynlua")
   T.contains(guide, made)
   local written = json.decode(fs.read_file(dir .. "/my-app/lyn.json"))
   for _, file in ipairs({ "docs/getting-started.md", "docs/project-structure.md" }) do
