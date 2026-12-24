@@ -31,7 +31,10 @@ local function with_app(cache, fn, database)
   end)
 end
 
-local function link(to, at) assert(os.execute("ln -s '" .. to .. "' '" .. at .. "'") == 0) end
+local function link(to, at)
+  local done = os.execute("ln -s '" .. to .. "' '" .. at .. "'")
+  assert(done == true or done == 0) -- (LuaJIT built for Lua 5.2 says true, any other 0)
+end
 
 -- Everything in the box, with what is in the files
 local function all(box)
