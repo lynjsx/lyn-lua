@@ -284,6 +284,8 @@ A component may be written on one line (`function Badge(text) return <span class
 
 ### Important Rule: Top-Level Declarations Only
 
+One `local` can declare several states, each name with a value of its own: `local a, b = state(0), state(1)`. `context()`, `live()` and `call()` need a line of their own.
+
 `state()`, `context()`, `live()`, and `call()` **must** be declared at the top level of a component function — never inside `if`, `for`, or `while` blocks, nor after a `return` that depends on state. The compiler raises a `CompileError` otherwise. (Reading state in an `if` is fine: see [Conditions: `if`](#conditions-if).) Also, reactive variable names cannot collide with a component parameter name. A declaration may span several lines (an options table, say), in a page or in any other component.
 
 ## Rule 4: Direct Server RPCs (Zero `async`/`await`)
