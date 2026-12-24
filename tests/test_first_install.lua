@@ -276,6 +276,7 @@ T.test("a command or option that isn't there is refused in one line, and nothing
     T.eq(select(2, run(app, "queue:failed")), "[]\nNo failed jobs")
     T.contains(select(2, run(app, "migrate:status")), "There are no migrations")
     T.eq((run(app, "make:page", "--help")), 0)
+    T.eq((run(app, "service:keygen", "--dir=" .. app)), 0, "as ./lynlua of build --out asks")
     -- The names every port has
     T.contains(select(2, run(app, "make:page", "price list")), "(/price-list)")
     T.contains(select(2, run(app, "make:component", "Badge")), "Badge.lynl")

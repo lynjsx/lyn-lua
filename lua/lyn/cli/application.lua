@@ -353,7 +353,8 @@ function M:run(argv)
     local names = str.keys(flags)
     table.sort(names)
     for _, name in ipairs(names) do
-      if not str.contains_value(OPTIONS[cmd], name) then
+      -- (--dir always: ./lynlua of `build --out` gives it to every command)
+      if name ~= "dir" and not str.contains_value(OPTIONS[cmd], name) then
         self.err("There is no option --" .. str.log_safe(name, 60) .. " for " .. cmd
           .. (#OPTIONS[cmd] == 0 and ", it has none" or "; it has --" .. table.concat(OPTIONS[cmd], ", --")) .. " (see " .. self.command .. " help)")
         return 1
