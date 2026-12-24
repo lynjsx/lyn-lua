@@ -73,7 +73,7 @@ lynlua version
 Expected output:
 
 ```text
-lyn-lua 0.9.0 (LuaJIT 2.1.1741730670)
+lyn-lua 0.10.0 (LuaJIT 2.1.1741730670)
 ```
 
 To have it in every new terminal, put the `export` line with the whole path into `~/.profile` or `~/.zprofile`, or make a link: `sudo ln -s "$PWD/lyn-lua/bin/lynlua" /usr/local/bin/lynlua`. The other guides write `./bin/lynlua`, which is the same command from the folder of `lyn-lua`.
