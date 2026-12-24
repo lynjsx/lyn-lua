@@ -2,6 +2,8 @@
 
 Full-stack **LuaJIT + JSX** web framework with zero LuaRocks dependencies — a complete Lua port of [Lyn PHP](https://lynjsx.com/php) featuring the same **Lyn Studio**, **Admin Console** and project layout as every other Lyn port, **instant SSE HMR**, full-stack backend batteries, LSP 3.17, CLI, and 7 complete demo applications.
 
+**[Lyn Lua on lynjsx.com](https://lynjsx.com/lua)** · [Guides](https://lynjsx.com/lua/docs) · [Live demos](https://lynjsx.com/lua/demo)
+
 ## Highlights
 
 - **`.lynl` JSX-in-Lua Compiler**: Server-renders HTML on LuaJIT, compiles reactive event handlers & derived state to minimal tree-shaken JavaScript, emits **0 bytes of JS** for static pages, and generates SourceMap v3 VLQ maps.
